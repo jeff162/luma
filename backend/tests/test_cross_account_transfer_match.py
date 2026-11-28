@@ -168,17 +168,15 @@ class CandidateAccountLabelTests(_WalletLedgerFixture):
                 (child_id, f"p_{child_id}", own_name, display_name, mask, SHARED_OWNER_ID),
             )
 
-    def test_a_candidate_on_a_merged_sibling_is_not_labeled_as_the_group(self):
-        # The reported shape: the twin arrived through a second provider onto a child account, which
-        # inherited the parent's display name on merge. Labeled by display name alone it read as the
-        # same account as the row it duplicated.
+    def test_a_candidate_on_a_merged_sibling_is_labeled_by_the_group(self):
+        # An account is named as the Accounts page names it, the group's name for a merged member, with no
+        # mask added (`data-model.md` → *Names and labels*).
         self._merged_child("card-child", "CREDIT CARD", "Rewards Card", "2741")
         self._txn("card-child", -95.00, "2026-07-01", "Annual Membership Fee")
         with self._use_db_path(), get_db() as conn:
             out = find_ledger_payment_match(conn, "paypal", "2026-07-01", -95.00, "Annual Membership Fee")
         self.assertIsNotNone(out)
-        self.assertEqual(out["account_name"], "Rewards Card ···2741",
-                         "the mask is what separates a merged child from the group it was merged into")
+        self.assertEqual(out["account_name"], "Rewards Card")
 
     def test_an_unmerged_account_keeps_its_plain_name(self):
         # No mask, no suffix — the label must not grow noise for the ordinary case.
@@ -193,7 +191,7 @@ class CandidateAccountLabelTests(_WalletLedgerFixture):
         self._txn("bank-child", -120.00, "2026-05-02", "PayPal Transfer")
         with self._use_db_path(), get_db() as conn:
             out = find_cross_account_transfer_candidates(conn, "paypal", "2026-05-01", 120.00)
-        self.assertEqual([c["account_name"] for c in out], ["Everyday Checking ···3506"])
+        self.assertEqual([c["account_name"] for c in out], ["Everyday Checking"])
 
 
 class LedgerPaymentMatchTests(_WalletLedgerFixture):

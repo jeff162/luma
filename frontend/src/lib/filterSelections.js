@@ -7,7 +7,9 @@
  * the picker would show today.
  */
 
-export const accountSelection = a => ({ type: 'account', id: a.id, label: `${a.name}${a.mask ? ` ···${a.mask}` : ''}` })
+import { accountLabel } from './accountLabel.js'
+
+export const accountSelection = a => ({ type: 'account', id: a.id, label: accountLabel(a) })
 export const groupSelection = g => ({ type: 'group', id: g.id, label: g.name })
 export const categorySelection = c => ({ type: 'category', id: c.id, label: c.name })
 export const ownerSelection = o => ({ type: 'owner', id: o.id, label: o.name })

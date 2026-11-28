@@ -300,8 +300,8 @@ describe('getAccountOptionLabel', () => {
   const child = { id: 'c', name: 'PayPal', parent_account_id: 'p' }
   const byId = new Map([['p', parent]])
 
-  it('leaves a root account as its plain name and mask', () => {
-    expect(getAccountOptionLabel({ name: 'Riverstone Summit Cash', mask: '5093' })).toBe('Riverstone Summit Cash ···5093')
+  it('labels a root account by its name alone, without the mask', () => {
+    expect(getAccountOptionLabel({ name: 'Riverstone Summit Cash', mask: '5093' })).toBe('Riverstone Summit Cash')
   })
 
   it('names the group a merged child sits in', () => {

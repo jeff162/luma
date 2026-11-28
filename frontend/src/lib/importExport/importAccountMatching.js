@@ -97,7 +97,7 @@ export function selectableAccountOptions(accounts, selectedId = '') {
 // selected value — but there the group suffix is load-bearing, since the child's own name is usually
 // its parent's and the entry would otherwise read as a duplicate of a root already in the list.
 export function getAccountOptionLabel(account, accountsById = null) {
-  const base = `${account?.name || ''}${account?.mask ? ` ···${account.mask}` : ''}${account?.closed_on ? ' (closed)' : ''}`
+  const base = `${account?.name || ''}${account?.closed_on ? ' (closed)' : ''}`
   const parentId = account?.parent_account_id
   if (!parentId) return base
   const parent = accountsById?.get?.(parentId) || null

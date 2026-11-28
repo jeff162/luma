@@ -5773,7 +5773,6 @@ def _rule_suggestion_matching_rows(conn, scope: _RuleSuggestionReviewScope, body
             COALESCE(a.parent_account_id, t.account_id) AS account_id,
             t.owner_id,
             COALESCE(a.display_name, a.name) AS account_name,
-            COALESCE(p.mask, a.mask) AS account_mask,
             o.name AS owner_name
         FROM txn t
         {scope.batch_join}

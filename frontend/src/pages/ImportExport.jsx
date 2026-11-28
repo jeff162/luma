@@ -144,7 +144,7 @@ import { formatDate } from '../lib/utils.js'
 
 // Custom dropdown that shows different text when closed vs open:
 //   Closed (column mode):  "↔ Column  AccountName"
-//   Closed (account mode): "AccountName ···mask"
+//   Closed (account mode): "AccountName"
 //   Open list:             plain "AccountName" and plain "HeaderName" (no prefix)
 
 // A PayPal monthly statement arrives as a PDF, or several in a zip; neither is a file the CSV importer

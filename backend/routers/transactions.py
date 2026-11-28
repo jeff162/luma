@@ -1260,9 +1260,7 @@ def list_transactions(
                 t.account_id  AS source_account_id,
                 t.owner_id,
                 COALESCE(a.display_name, a.name) AS account_name,
-                COALESCE(p.mask, a.mask)         AS account_mask,
                 a.name                            AS source_account_raw_name,
-                a.mask                            AS source_account_mask,
                 t.import_batch_id,
                 -- Whether the row came from a provider, which with `import_batch_id` is how a
                 -- hand-entered row is told apart (see `data-model.md` → *Transactions*). The detail
@@ -2378,7 +2376,7 @@ def list_trashed_transactions(limit: int = Query(200, le=1000), scope: str = "al
             SELECT t.id, t.date, t.amount, t.merchant_name, t.display_name, t.raw_name,
                    t.account_id, t.category_id, t.trashed_at, t.notes, t.is_pending,
                    t.dedupe_resolved_by, t.rejection_reason,
-                   a.name AS account_name, a.display_name AS account_display_name, a.mask AS account_mask,
+                   a.name AS account_name, a.display_name AS account_display_name,
                    c.name AS category_name,
                    p.name AS group_name, p.id AS group_id,
                    {card_title_sql("ib", "ibconn")} AS source_filename

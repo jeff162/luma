@@ -214,13 +214,17 @@ purchase has no same-time mirror on another account, and its later payment is an
 ### Names and labels
 
 `display_name` is the label used outside the Accounts page. A standalone account keeps it equal to
-`name`; a merged child inherits its parent's. Inside a group it therefore names the group, not the
-member, so anything that has to tell two members apart labels an account through `_account_label_sql`
-(display name plus masked suffix).
+`name`; a merged child inherits its parent's, so inside a group it names the group. A member is named by
+its own `name` where one has to be told from another, such as an account report's source column.
 
-A duplicate report labels the matched side with `_account_label_sql` and nothing richer. The incoming
-side of a hard reject shows the source's own label, so a richer label on one side would render one
-account as two different-looking ones.
+**An account is labelled by that name alone.** The mask is detail for the Accounts page, filter-list
+hints, suggested names and last-four matching; it is never appended to a name. Users put digits in names
+when they want them, and a suffix would repeat them or, on a merged member, add a number the group's name
+does not carry.
+
+A duplicate report names a ledger row's account the same way (`_account_label_sql`). The incoming side of
+a hard reject is not in the ledger and shows the source's own label, digits included, since that is all
+there is to identify it by.
 
 ### Account groups
 

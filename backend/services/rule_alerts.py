@@ -105,14 +105,12 @@ def open_alerts(conn: sqlite3.Connection, lens: Optional[list[str]] = None) -> l
                    cr.account_type, cr.match_source_text, cr.alert_message,
                    o.name AS owner_name,
                    COALESCE(a.display_name, a.name) AS account_name,
-                   COALESCE(ap.mask, a.mask)        AS account_mask,
                    COUNT(*) AS n
             FROM   rule_alert_hit h
             JOIN   txn t            ON t.id  = h.txn_id
             JOIN   category_rule cr ON cr.id = h.rule_id
             LEFT   JOIN owner   o  ON o.id  = cr.owner_id
             LEFT   JOIN account a  ON a.id  = cr.account_id
-            LEFT   JOIN account ap ON ap.id = a.parent_account_id
             WHERE  {' AND '.join(clauses)}
             GROUP  BY cr.id
             ORDER  BY cr.keyword, cr.id""",
@@ -155,8 +153,7 @@ def alert_condition_text(rule) -> str:
     if rule["owner_name"]:
         parts.append(f"owner {rule['owner_name']}")
     if rule["account_name"]:
-        mask = f" ••{rule['account_mask']}" if rule["account_mask"] else ""
-        parts.append(f"on {rule['account_name']}{mask}")
+        parts.append(f"on {rule['account_name']}")
     if rule["account_type"]:
         parts.append(f"on {rule['account_type']} accounts")
     return ", ".join(parts)

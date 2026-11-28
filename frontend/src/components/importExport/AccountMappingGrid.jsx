@@ -31,6 +31,7 @@ import {
   selectableAccountOptions,
 } from '../../lib/importExport/importAccountMatching.js'
 import { GENERIC_IMPORT_ACCOUNT_TYPES, isMarketplaceAccountType } from '../../lib/accountTypes.js'
+import { accountLabel } from '../../lib/accountLabel.js'
 
 const GRID = '1fr 16px 240px 52px'
 
@@ -291,7 +292,7 @@ export default function AccountMappingGrid({
                   // what exists and keeps the relationship editable.
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 }}>
                     <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {materialized.name}{materialized.mask ? ` ···${materialized.mask}` : ''}
+                      {accountLabel(materialized)}
                     </span>
                     <IconButton onClick={cancelNew} aria-label="Map to a different account instead" style={{ flexShrink: 0 }}>
                       ×

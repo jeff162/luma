@@ -22,17 +22,17 @@
 
 import { useState } from 'react'
 import { Button, Tooltip } from '../ui.jsx'
+import { accountLabel } from '../../lib/accountLabel.js'
 
-function accountLabel(account) {
-  const name = account?.name || 'this account'
-  return account?.mask ? `${name} ···${account.mask}` : name
+function accountName(account) {
+  return accountLabel(account) || 'this account'
 }
 
 export function AccountIdentityPrompt({ pair, onMerge, onMarkDistinct, onDismiss, busy = false }) {
   const [pending, setPending] = useState('')
   if (!pair) return null
-  const incoming = accountLabel(pair.incoming)
-  const matched = accountLabel(pair.matched)
+  const incoming = accountName(pair.incoming)
+  const matched = accountName(pair.matched)
   const n = Number(pair.flag_count || 0)
 
   async function run(kind, fn) {

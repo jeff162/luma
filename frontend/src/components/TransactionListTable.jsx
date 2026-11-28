@@ -34,12 +34,10 @@ import { ColumnsStrip } from './ColumnsMenu.jsx'
 import { TRANSACTION_TABLE_COLUMN_DEFS as COLUMN_DEFS } from '../lib/transactionTableColumns.js'
 
 
-// The account row a transaction was imported on, by its own name and mask. Members of a merged group
-// share the group's display name and often their own name too (a reissued card), so the mask is what
-// tells them apart.
+// The account row a transaction was imported on, by its own name: members of a merged group share the
+// group's display name, and the Accounts page is where each member's name is set.
 function sourceAccountLabel(txn) {
-  const name = txn.source_account_raw_name || ''
-  return txn.source_account_mask ? `${name} ···${txn.source_account_mask}` : name
+  return txn.source_account_raw_name || ''
 }
 
 function getAvailableColumns({ showCategory, showAccount, showSourceAccount, showRunningBalance, showPostedDate }) {
@@ -305,7 +303,7 @@ export default function TransactionListTable({
           />
         )
       case 'account': {
-        const accountLabel = `${txn.account_name}${txn.account_mask ? ` ···${txn.account_mask}` : ''}`
+        const accountLabel = txn.account_name || ''
         return (
           <Tooltip
             content={accountLabel}

@@ -34,6 +34,7 @@ import {
 } from '../lib/rulesFilter.js'
 import { sessionStore } from '../lib/browserStorage.js'
 import { vh } from '../lib/displaySize.js'
+import { accountLabel } from '../lib/accountLabel.js'
 
 // Search text + facet selections are session-scoped (persist while the app is open, reset on next launch)
 // — deliberately independent of the app-wide, cross-page FilterContext. Mirrors the Transactions
@@ -60,10 +61,7 @@ function describeRule(rule, owners, accounts) {
 
   if (rule.account_id) {
     const accountObj = accounts.find(a => a.id === rule.account_id)
-    if (accountObj) {
-      const mask = accountObj.mask ? ` •••${accountObj.mask}` : ''
-      parts.push(`account is ${accountObj.name}${mask}`)
-    }
+    if (accountObj) parts.push(`account is ${accountLabel(accountObj)}`)
   }
 
   if (rule.account_type) {
@@ -533,7 +531,7 @@ export default function Rules() {
       if (r.category_id) { usedCat.add(r.category_id); if (!catName.has(r.category_id)) catName.set(r.category_id, r.category_name || r.category_id) }
       for (const tag of (r.tags || [])) if (!tags.has(tag.id)) tags.set(tag.id, tag)
       if (r.owner_id && !owns.has(r.owner_id)) owns.set(r.owner_id, r.owner_name || r.owner_id)
-      if (r.account_id && !accts.has(r.account_id)) accts.set(r.account_id, r.account_mask ? `${r.account_name} ···${r.account_mask}` : (r.account_name || r.account_id))
+      if (r.account_id && !accts.has(r.account_id)) accts.set(r.account_id, r.account_name || r.account_id)
       if (r.account_type && !types.has(r.account_type)) types.set(r.account_type, ACCOUNT_TYPE_LABEL[r.account_type] ?? r.account_type)
     }
     const byLabel = (a, b) => a.label.localeCompare(b.label)

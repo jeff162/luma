@@ -7,7 +7,7 @@
  * (`RuleMatcherText`); the rule's actions — category, tags, rename, recurring, alert — follow as badges.
  *
  * It works from a rule row alone. Both `/rules` and the rule-display SQL behind the cleanup and overlap
- * endpoints return the resolved `owner_name` / `account_name` / `account_mask` / `category_name`
+ * endpoints return the resolved `owner_name` / `account_name` / `category_name`
  * alongside the ids, so nothing here needs the page's owners and accounts arrays — a presenter that had
  * to be handed those lists would render an empty scope when one of them had not loaded yet.
  *
@@ -29,7 +29,7 @@ function ruleConditionParts(rule) {
   const amount = amountConditionSummary(rule.amount_min, '>=', rule.amount_max, '<=', rule.debit_credit || 'both')
   if (amount) parts.push(amount)
   if (rule.owner_name) parts.push(`owner is ${rule.owner_name}`)
-  if (rule.account_name) parts.push(`account is ${rule.account_name}${rule.account_mask ? ` •••${rule.account_mask}` : ''}`)
+  if (rule.account_name) parts.push(`account is ${rule.account_name}`)
   if (rule.account_type) parts.push(`account type is ${ACCOUNT_TYPE_LABEL[rule.account_type] ?? rule.account_type}`)
   if (rule.match_source_text) parts.push('matches source text')
   return parts

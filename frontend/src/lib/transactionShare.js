@@ -23,7 +23,7 @@ import { splitCategoryNames } from './splitRows.js'
 export const TRANSACTION_COPY_ROW_LIMIT = 500
 
 function accountLabel(txn) {
-  return `${txn.account_name || ''}${txn.account_mask ? ` ···${txn.account_mask}` : ''}`.trim()
+  return txn.account_name || ''
 }
 
 // Ordered { label, value } records for one transaction: the ledger-visible fields first (what the

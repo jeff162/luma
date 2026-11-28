@@ -26,6 +26,7 @@ import { formatRuleMatcher, ruleMatcherLists, ruleMatcherTerms } from '../lib/ru
 import { RULE_PRIORITY_NORMAL } from '../lib/rulePriority.js'
 import RulePrioritySelect from './RulePrioritySelect.jsx'
 import { formatMoneyMagnitude } from '../lib/moneyDisplay.js'
+import { accountLabel } from '../lib/accountLabel.js'
 
 const sectionHeadStyle = {
   fontSize: 11, fontWeight: 700, color: 'var(--accent2)',
@@ -825,7 +826,7 @@ const RuleForm = forwardRef(function RuleForm({
             >
               <select name="rule-account" aria-label="Rule account" value={accountId} onChange={e => setAccountId(e.target.value)} style={{ width: '100%', ...getFormControlStyle({ size: 'md', clickable: true }) }}>
                 <option value="">— Select account —</option>
-                {accounts.map(a => <option key={a.id} value={a.id}>{a.name}{a.mask ? ` ···${a.mask}` : ''}</option>)}
+                {accounts.map(a => <option key={a.id} value={a.id}>{accountLabel(a)}</option>)}
               </select>
               <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 5 }}>Restrict this rule to one account only</div>
             </ConditionChip>

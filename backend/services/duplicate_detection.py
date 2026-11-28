@@ -221,17 +221,11 @@ def _placeholders(values) -> str:
 
 
 def _account_label_sql(alias: str) -> str:
-    """An account's label in a duplicate report: its display name plus the masked suffix.
-
-    One expression, used everywhere a report names an account, because the two sides of a match are read
-    against each other. The hard-reject incoming side shows the *source's* own label for the account
-    (`provider_account_label`, "Rewards Card ···4417"), which is not ours to restate — so the matched
-    side has to reach the same string by its own route, or one account renders as two different-looking
-    ones directly beside itself. The mask is what does that, and it is worth having regardless: it is the
-    thing that separates two cards a user has named alike.
+    """An account in the ledger as a duplicate report names it: the name the Accounts page shows, the
+    group's for a merged account, as everywhere else in the app. The hard-reject incoming side is not in
+    the ledger and keeps the source's own fuller label (`provider_account_label`, "Rewards Card ···4417").
     """
-    return (f"COALESCE(NULLIF({alias}.display_name, ''), {alias}.name)"
-            f" || COALESCE(' ···' || NULLIF({alias}.mask, ''), '')")
+    return f"COALESCE(NULLIF({alias}.display_name, ''), {alias}.name)"
 
 
 # A payment processor stamps its own tag on the front of the descriptor it forwards ("<tag> *MERCHANT"),
@@ -1033,13 +1027,8 @@ def _amount_window_rows(conn, receiving_account_id: str, on_date, window_days: i
     """
     low = (on_date - timedelta(days=window_days)).isoformat()
     high = (on_date + timedelta(days=window_days)).isoformat()
-    # `_account_label_sql`, not a bare display name: merging propagates the parent's display name onto
-    # every child (`_set_root_display_name`), so inside a linked group the display name identifies the
-    # *group*, not the member. A candidate on a sibling then renders with the same account label as the
-    # row it supposedly duplicates — erasing the one fact that explains the pair, that the twin arrived
-    # on a different underlying source. The mask is what separates them. Sharing the expression also
-    # keeps one report from carrying two label forms: every other account in it is named through
-    # `account_labels`, which skips a candidate that already carries an `account_name` of its own.
+    # `_account_label_sql`, so one report carries one label form: every other account in it is named
+    # through `account_labels`, which skips a candidate that already carries an `account_name` of its own.
     return conn.execute(
         f"""SELECT t.id, t.date, t.amount, t.account_id,
                   COALESCE(NULLIF(t.display_name,''), NULLIF(t.merchant_name,''), t.raw_name) AS merchant_name,
@@ -2544,10 +2533,8 @@ def list_distinct_account_pairs(conn: sqlite3.Connection) -> list[dict]:
             p.account_id_low, p.account_id_high, p.asserted_at,
             a_low.name           AS account_low_name,
             a_low.display_name   AS account_low_display_name,
-            a_low.mask           AS account_low_mask,
             a_high.name          AS account_high_name,
-            a_high.display_name  AS account_high_display_name,
-            a_high.mask          AS account_high_mask
+            a_high.display_name  AS account_high_display_name
         FROM   account_pair_distinct p
         JOIN   account a_low  ON a_low.id  = p.account_id_low
         JOIN   account a_high ON a_high.id = p.account_id_high

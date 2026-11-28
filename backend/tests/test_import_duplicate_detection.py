@@ -1329,9 +1329,8 @@ class ImportDuplicateDetectionTests(unittest.IsolatedAsyncioTestCase):
             candidates=[{"id": txn_id, "date": "2023-08-11", "amount": 20.22, "account_id": account}],
         )
         candidate = self._entry_for_row(batch, 1)["matched"]["candidates"][0]
-        # The mask rides along: the incoming side shows the *source's* label for the account, which
-        # carries one, so a bare name beside it renders one account as two different-looking ones.
-        self.assertEqual(candidate["account_name"], "Rewards Card ···4417")
+        # The name the rest of the app shows, without the mask.
+        self.assertEqual(candidate["account_name"], "Rewards Card")
 
     def test_a_matched_row_predating_the_stored_account_id_still_names_its_account(self):
         # Records written before `account_id` was stored keep only the matched transaction's id. The
@@ -1352,7 +1351,7 @@ class ImportDuplicateDetectionTests(unittest.IsolatedAsyncioTestCase):
             candidates=[{"id": txn_id, "date": "2023-08-11", "amount": 20.22}],
         )
         candidate = self._entry_for_row(batch, 1)["matched"]["candidates"][0]
-        self.assertEqual(candidate["account_name"], "Everyday Checking ···0091")
+        self.assertEqual(candidate["account_name"], "Everyday Checking")
         self.assertEqual(candidate["account_id"], account)
 
     def test_a_matched_row_whose_transaction_is_gone_simply_goes_unnamed(self):

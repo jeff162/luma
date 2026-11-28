@@ -184,7 +184,7 @@ export function MatchingTransactionsReport({ state, categories, onClose, onKeepC
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
           }}>
-            {[row.owner_name, row.account_name ? `${row.account_name}${row.account_mask ? ` ···${row.account_mask}` : ''}` : null].filter(Boolean).join(' · ')}
+            {[row.owner_name, row.account_name].filter(Boolean).join(' · ')}
           </div>
         </div>
       )

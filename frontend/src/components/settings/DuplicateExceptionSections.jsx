@@ -6,6 +6,7 @@ import { api } from '../../lib/api.js'
 import { Card, Button, Spinner, EmptyState } from '../ui.jsx'
 import { formatCurrency, formatDate } from '../../lib/utils.js'
 import { notifyAccountsChanged } from '../../App.jsx'
+import { accountLabel } from '../../lib/accountLabel.js'
 
 /*
  * Transaction pairs the user judged "not the same charge" by clicking Keep on a flagged duplicate.
@@ -159,10 +160,7 @@ export function DistinctAccountPairsSection() {
     }
   }
 
-  const label = (name, displayName, mask) => {
-    const base = (displayName || '').trim() || (name || '').trim() || 'Account'
-    return mask ? `${base} ···${mask}` : base
-  }
+  const label = (name, displayName) => accountLabel({ name, display_name: displayName }) || 'Account'
 
   return (
     <Card style={{ display: 'grid', gap: 14 }}>
@@ -190,9 +188,9 @@ export function DistinctAccountPairsSection() {
               >
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 14, fontWeight: 600 }}>
-                    {label(pair.account_low_name, pair.account_low_display_name, pair.account_low_mask)}
+                    {label(pair.account_low_name, pair.account_low_display_name)}
                     <span style={{ color: 'var(--muted)', fontWeight: 400 }}> and </span>
-                    {label(pair.account_high_name, pair.account_high_display_name, pair.account_high_mask)}
+                    {label(pair.account_high_name, pair.account_high_display_name)}
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
                     Marked distinct {formatDate(String(pair.asserted_at || '').slice(0, 10)) || 'recently'}.

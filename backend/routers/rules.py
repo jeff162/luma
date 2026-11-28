@@ -444,7 +444,6 @@ _RULE_PREVIEW_ROW_SQL = f"""
         COALESCE(a.parent_account_id, a.id) AS account_id,
         t.owner_id,
         COALESCE(a.display_name, a.name) AS account_name,
-        COALESCE(p.mask, a.mask)         AS account_mask,
         t.import_batch_id,
         t.category_id,
         c.name        AS category_name,
@@ -766,14 +765,12 @@ def list_rules(search: Optional[str] = Query(None)):
                 p.name  AS parent_name,
                 o.name  AS owner_name,
                 o.color AS owner_color,
-                COALESCE(a.display_name, a.name) AS account_name,
-                COALESCE(ap.mask, a.mask)        AS account_mask
+                COALESCE(a.display_name, a.name) AS account_name
             FROM   category_rule cr
             LEFT JOIN category c  ON c.id  = cr.category_id
             LEFT JOIN category p ON p.id = c.parent_id
             LEFT JOIN owner    o ON o.id = cr.owner_id
             LEFT JOIN account  a ON a.id = cr.account_id
-            LEFT JOIN account ap ON ap.id = a.parent_account_id
             {where}
             ORDER BY
                 cr.keyword ASC,
@@ -1496,13 +1493,12 @@ _TRASH_DISPLAY_SQL = """
            cr.priority_level, cr.alert, cr.alert_message, cr.last_effect_date, cr.is_managed, cr.deleted_at,
            c.name AS category_name, NULL AS category_color, p.name AS parent_name,
            o.name AS owner_name, o.color AS owner_color,
-           COALESCE(a.display_name, a.name) AS account_name, COALESCE(ap.mask, a.mask) AS account_mask
+           COALESCE(a.display_name, a.name) AS account_name
     FROM   category_rule cr
     LEFT JOIN category c  ON c.id  = cr.category_id
     LEFT JOIN category p  ON p.id  = c.parent_id
     LEFT JOIN owner    o  ON o.id  = cr.owner_id
     LEFT JOIN account  a  ON a.id  = cr.account_id
-    LEFT JOIN account  ap ON ap.id = a.parent_account_id
 """
 
 

@@ -88,7 +88,7 @@ describe('reconcileSelections', () => {
     const payee = { type: 'payee', id: 'payee:Coffee', label: 'Coffee', mode: 'include' }
     const result = await reconcileSelections([checking, groceries, untagged, payee])
     expect(result).toEqual([
-      { type: 'account', id: 'a1', label: 'Everyday Checking ···1234', mode: 'include' },
+      { type: 'account', id: 'a1', label: 'Everyday Checking', mode: 'include' },
       { ...groceries, missing: true },
       untagged,
       payee,

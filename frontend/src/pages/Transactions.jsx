@@ -83,7 +83,7 @@ function formatTransactionClipboardCell(key, txn) {
     case 'source':
       return getTxnImportSourceLabel(txn)
     case 'account':
-      return `${txn.account_name || ''}${txn.account_mask ? ` ···${txn.account_mask}` : ''}`.trim()
+      return txn.account_name || ''
     case 'tags':
       return (Array.isArray(txn.tags) ? txn.tags : []).map(tag => tag.name).join(', ')
     case 'amount':
@@ -669,7 +669,7 @@ export default function Transactions() {
           />
         )
       case 'account': {
-        const accountStr = `${txn.account_name}${txn.account_mask ? ` ···${txn.account_mask}` : ''}`
+        const accountStr = txn.account_name || ''
         return (
           <span
             title={accountStr}
@@ -687,7 +687,7 @@ export default function Transactions() {
               tone="accent"
               onClick={e => {
                 e.stopPropagation()
-                openDetailPanel('account', { id: txn.account_id, name: txn.account_name, mask: txn.account_mask })
+                openDetailPanel('account', { id: txn.account_id, name: txn.account_name })
               }}
               aria-label="View account detail"
               style={{ flexShrink: 0 }}

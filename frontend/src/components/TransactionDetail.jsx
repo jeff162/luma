@@ -543,7 +543,7 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
                   Account
                 </div>
                 <div style={{ fontSize: 13 }}>
-                  {detailTxn.account_name}{detailTxn.account_mask ? ` ···${detailTxn.account_mask}` : ''}
+                  {detailTxn.account_name}
                 </div>
               </div>
               <div>

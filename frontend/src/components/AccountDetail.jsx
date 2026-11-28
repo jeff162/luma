@@ -162,7 +162,7 @@ export default function AccountDetail({ account, categories = [], onClose, force
     showRunningBalance: !!balance,
     showPostedDate: !!balanceInfo?.posted_dates_differ,
   })
-  const displayName = `${account.name}${account.mask ? ` ···${account.mask}` : ''}`
+  const displayName = account.name
 
   // Explains an account with little/no visible activity: how many of its imported rows were skipped or
   // removed as duplicates of transactions already present elsewhere, with a deep-link into the duplicate
