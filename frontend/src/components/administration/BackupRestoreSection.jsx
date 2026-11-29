@@ -90,6 +90,15 @@ function restoreKindTitle(inspection) {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
+// Several separate facts, one per line, so none is lost in the middle of a paragraph.
+function FactList({ items }) {
+  return (
+    <ul style={{ margin: 0, paddingLeft: 16, listStyle: 'none', display: 'grid', gap: 4 }}>
+      {items.map(item => <li key={item}>{item}</li>)}
+    </ul>
+  )
+}
+
 // Human-readable explanation for the restore compatibility guard's 409 detail.
 function describeRestoreIncompatibility(detail) {
   const reasons = Array.isArray(detail?.reasons) ? detail.reasons : []
@@ -103,7 +112,8 @@ function describeRestoreIncompatibility(detail) {
   if (reasons.includes('newer_schema')) {
     parts.push(`This backup was made by a newer version of ${APP_NAME} (data format v${detail?.backup_schema_version ?? '?'}, this version reads v${detail?.target_schema_version ?? '?'}). Restoring it here may drop data this version can't represent — update ${APP_NAME} first if you can.`)
   }
-  return parts.join(' ') || 'This backup may not be compatible with the current system.'
+  if (parts.length > 1) return <FactList items={parts} />
+  return parts[0] || 'This backup may not be compatible with the current system.'
 }
 
 // What happened to the key a backup's credentials are under, for the choice the `credentials_retired`
@@ -613,14 +623,27 @@ export default function BackupRestoreSection() {
       const resetAt = relinkedSinceReset && parseTimestamp(relinkedSinceReset.reset_at)
       const relinkLost = resetAt && restoreReplacesCredentials && restoreInspection?.exported_at
         && parseTimestamp(restoreInspection.exported_at) < resetAt
-        ? ` The vault was reset after this backup was taken, so ${relinkedSinceReset.connections.join(', ')} lose${relinkedSinceReset.connections.length === 1 ? 's' : ''} the credentials reconnected since.`
+        ? `The vault was reset after this backup was taken, so ${relinkedSinceReset.connections.join(', ')} lose${relinkedSinceReset.connections.length === 1 ? 's' : ''} the credentials reconnected since.`
         : ''
-      const replaced = `${restoreReplacesData ? 'the ledger, ' : ''}the sign-in accounts and settings${restoreReplacesCredentials ? ', backup keys and data provider credentials' : ' and backup keys'}`
+      const replaced = [
+        restoreReplacesData ? 'The ledger' : null,
+        'The sign-in accounts and settings',
+        'The backup keys',
+        restoreReplacesCredentials ? 'The data provider credentials' : null,
+      ].filter(Boolean)
       setPendingConfirm({
         type: 'data',
         title: restoreReplacesEverything ? 'Replace everything with this backup?'
           : restoreReplacesData ? 'Replace the ledger, users & security with this backup?' : 'Replace users & security with this backup?',
-        message: `This replaces ${replaced}${name}, and signs everyone out.${restoreReplacesData ? '' : ' The ledger is not touched.'}${taken}${relinkLost}`,
+        message: (
+          <div style={{ display: 'grid', gap: 6 }}>
+            <div>Restoring{name} replaces:</div>
+            <FactList items={replaced} />
+            <div>Everyone will be signed out.{restoreReplacesData ? '' : ' The ledger is not touched.'}</div>
+            {taken ? <div>{taken.trim()}</div> : null}
+            {relinkLost ? <div>{relinkLost}</div> : null}
+          </div>
+        ),
         confirmLabel: restoreButtonLabel,
         variant: 'danger',
       })
@@ -629,7 +652,13 @@ export default function BackupRestoreSection() {
     setPendingConfirm(targetHasData ? {
       type: 'data',
       title: 'Replace the ledger with this backup?',
-      message: `This will replace accounts, categories, rules, import settings, and transactions${name}.${taken}`,
+      message: (
+        <div style={{ display: 'grid', gap: 6 }}>
+          <div>Restoring{name} replaces:</div>
+          <FactList items={['Accounts', 'Categories', 'Rules', 'Import settings', 'Transactions']} />
+          {taken ? <div>{taken.trim()}</div> : null}
+        </div>
+      ),
       confirmLabel: 'Restore ledger backup',
       variant: 'danger',
     } : {
@@ -1194,9 +1223,9 @@ export default function BackupRestoreSection() {
           >
             <div style={{ fontSize: 16, fontWeight: 600 }}>Restore completed</div>
             {restoreSuccess.length ? (
-              <ul style={{ margin: 0, paddingLeft: 16, listStyle: 'none', display: 'grid', gap: 4, fontSize: 13, color: 'var(--muted)', lineHeight: 1.5 }}>
-                {restoreSuccess.map(line => <li key={line}>{line}</li>)}
-              </ul>
+              <div style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.5 }}>
+                <FactList items={restoreSuccess} />
+              </div>
             ) : null}
             {restoreGaveNewIdentifier ? (
               <div style={{ fontSize: 13, lineHeight: 1.5 }}>This restore gave the system a new backup identifier.</div>
