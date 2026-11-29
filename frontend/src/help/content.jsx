@@ -3615,31 +3615,31 @@ export const HELP_TOPICS = [
     id: 'amazon-import-detail',
     section: 'importing',
     title: 'Amazon import detail report',
-    surfaces: ['Import history — outcome pills (orders / items matched / no matching order / …)'],
-    summary: 'The outcome pills on an Amazon file card open a report of what that import actually did: the orders it created, items matched into orders, items with no matching order yet, duplicates, and payments.',
+    surfaces: ['Import history — outcome pills (orders / items matched / items waiting for orders / …)'],
+    summary: 'The outcome pills on an Amazon file card open a report of what that import actually did: the orders it created, items matched to orders, items waiting for orders, duplicate orders, and card charges matched.',
     body: () => (
       <>
         <p>*needs review*</p>
         <p>
           Each Amazon file card carries outcome pills &mdash; <strong>orders</strong>, <strong>items
-            matched</strong>, <strong>already enriched</strong>, <strong>no matching order</strong>,{' '}
-          <strong>duplicates</strong>, <strong>payments</strong>. Clicking one opens the{' '}
+            matched</strong>, <strong>items already matched</strong>, <strong>items waiting for
+            orders</strong>, <strong>duplicate orders</strong>, <strong>card charges matched</strong>. Clicking one opens the{' '}
           <strong>import detail report</strong> on that view. Every row shows the <strong>source file</strong> it
           came from, which is what makes file mix-ups diagnosable:
         </p>
         <ul>
-          <li><strong>No matching order</strong> &mdash; the items had no order to attach to, usually because
+          <li><strong>Items waiting for orders</strong> &mdash; the items had no order to attach to, usually because
             the items file was imported before its orders file. Their detail is <em>saved</em>, not lost:
             importing the matching orders file later attaches it automatically (no need to re-import the items
-            file), and the pill flips to <strong>attached to orders</strong> once that happens. When every
+            file), and the pill flips to <strong>items matched later</strong> once that happens. When every
             waiting item has attached, the items file&apos;s card folds into the orders card, which then lists
             both files &mdash; the same single card as importing the two together. A card with items still
             waiting stays until their orders arrive. Undoing an orders import puts the items it took back to
             waiting, ready for the next import of those orders; undoing a card that holds both files undoes
             both. Undoing the items import discards the saved detail.</li>
-          <li><strong>Duplicates</strong> are orders a previous import already brought in &mdash; the file added
-            nothing new. <strong>Already enriched</strong> is the items-file flavor of the same thing.</li>
-          <li><strong>Payments</strong> tallies the matched card charges by the account they landed on.</li>
+          <li><strong>Duplicate orders</strong> are orders a previous import already brought in.{' '}
+            <strong>Items already matched</strong> is the same thing for an items file.</li>
+          <li><strong>Card charges matched</strong> tallies the matched card charges by the account they landed on.</li>
         </ul>
         <p>
           Files are recognized by <em>content</em>, not name: re-uploading a file a completed import already took

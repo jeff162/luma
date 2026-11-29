@@ -62,7 +62,7 @@ const CATEGORIES = [
     getRowId: (e) => e.id,
   },
   {
-    key: 'already_enriched', label: 'Already enriched', rows: (d) => d.already_enriched || [],
+    key: 'already_enriched', label: 'Items already matched', rows: (d) => d.already_enriched || [],
     columns: [
       { key: 'order', label: 'Amazon order', width: 380, render: (e) => <OrderCell txn={e} /> },
       { key: 'file', label: 'Source file', render: (e) => <SourceFile value={e.source_file} /> },
@@ -70,7 +70,7 @@ const CATEGORIES = [
     getRowId: (e, i) => e.id || `ae:${i}`,
   },
   {
-    key: 'items_discarded', label: 'No matching order', warn: true, rows: (d) => d.items_discarded || [],
+    key: 'items_discarded', label: 'Items imported before orders', warn: true, rows: (d) => d.items_discarded || [],
     columns: [
       { key: 'order_id', label: 'Order id', width: 220, render: (e) => <span style={{ fontSize: 12 }}>{e.order_id}</span> },
       { key: 'desc', label: 'Item', render: (e) => <span style={{ fontSize: 12 }}>{e.description || '—'}</span> },
@@ -80,7 +80,7 @@ const CATEGORIES = [
     getRowId: (e, i) => `${e.order_id}:${i}`,
   },
   {
-    key: 'duplicates', label: 'Duplicates', warn: true, rows: (d) => d.duplicate_orders || [],
+    key: 'duplicates', label: 'Duplicate orders', warn: true, rows: (d) => d.duplicate_orders || [],
     // Each row is the ledger order it duplicates when that order still exists (`id` set), else just the
     // recorded order id + date.
     columns: [
@@ -95,7 +95,7 @@ const CATEGORIES = [
     getRowId: (e, i) => `${e.order_id}:${i}`,
   },
   {
-    key: 'payments', label: 'Payments', rows: (d) => d.payments || [],
+    key: 'payments', label: 'Card charges matched', rows: (d) => d.payments || [],
     columns: [
       { key: 'account', label: 'Payment method', render: (e) => <span style={{ fontSize: 13 }}>{e.account}</span> },
       { key: 'count', label: 'Charges', width: 120, align: 'right', render: (e) => e.count },
