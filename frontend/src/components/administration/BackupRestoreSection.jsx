@@ -509,7 +509,9 @@ export default function BackupRestoreSection() {
         adminUsername: adminPrompt ? adminUsername.trim() : '',
         adminPassword: adminPrompt ? adminPassword : '',
       })
-      const sentences = []
+      // One line per outcome, listed under the panel's "Restore completed" title; signing everyone out is
+      // the consequence of the whole restore, so it comes last.
+      const lines = []
       if (result.restored_counts) {
         const counts = result.restored_counts
         const pieces = [
@@ -518,26 +520,27 @@ export default function BackupRestoreSection() {
           `${counts.categories ?? 0} categor${counts.categories === 1 ? 'y' : 'ies'}`,
           `${counts.transactions ?? 0} transaction${counts.transactions === 1 ? '' : 's'}`,
         ]
-        sentences.push(`Loaded ${pieces.join(', ')}.`)
+        lines.push(`Loaded ${pieces.join(', ')}.`)
       }
       if (result.accounts) {
         const users = result.accounts.users ?? 0
-        sentences.push(`Restored ${users} sign-in account${users === 1 ? '' : 's'}. Everyone has been signed out.`)
+        lines.push(`Restored ${users} sign-in account${users === 1 ? '' : 's'}.`)
       }
       if (result.credentials_withheld) {
-        sentences.push('The data provider credentials were not restored.')
+        lines.push('The data provider credentials were not restored.')
       }
       if (result.passkeys_elsewhere) {
-        sentences.push(describePasskeysLeftBehind(result.passkeys_elsewhere))
+        lines.push(describePasskeysLeftBehind(result.passkeys_elsewhere))
       }
       for (const name of result.removed_connections || []) {
-        sentences.push(`${name} connection removed.`)
+        lines.push(`${name} connection removed.`)
       }
+      if (result.accounts) lines.push('Everyone has been signed out.')
       setRestoreMsg(null)
       setAdminPassword('')
       setRestoreGaveNewIdentifier(!!result.restored_counts)
       setRestoreCheckFailed(result.database_check_passed === false)
-      setRestoreSuccess(`Restore completed. ${sentences.join(' ')}`)
+      setRestoreSuccess(lines)
     }
     catch (e) {
       holdSessionLost(false)
@@ -1190,7 +1193,11 @@ export default function BackupRestoreSection() {
             }}
           >
             <div style={{ fontSize: 16, fontWeight: 600 }}>Restore completed</div>
-            <div style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.5 }}>{restoreSuccess}</div>
+            {restoreSuccess.length ? (
+              <ul style={{ margin: 0, paddingLeft: 16, listStyle: 'none', display: 'grid', gap: 4, fontSize: 13, color: 'var(--muted)', lineHeight: 1.5 }}>
+                {restoreSuccess.map(line => <li key={line}>{line}</li>)}
+              </ul>
+            ) : null}
             {restoreGaveNewIdentifier ? (
               <div style={{ fontSize: 13, lineHeight: 1.5 }}>This restore gave the system a new backup identifier.</div>
             ) : null}
