@@ -120,6 +120,13 @@ export default function OwnerLensTab() {
     if (next && !chosen) setOpen(true)
   }
 
+  // Closing the menu with the switch on and still no owner chosen switches the view back off, so it is never
+  // left on while narrowing nothing.
+  function closeMenu() {
+    setOpen(false)
+    if (on && !chosen) setOn(false)
+  }
+
   return (
     <div ref={tabRef} style={{
       position: 'absolute', top: 0, right: 0, zIndex: 5,
@@ -143,7 +150,7 @@ export default function OwnerLensTab() {
         <Toggle checked={on} onChange={switchTo} ariaLabel="Owner view" size="compact" />
         <button
           type="button"
-          onClick={() => setOpen(v => !v)}
+          onClick={() => (open ? closeMenu() : setOpen(true))}
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-label="Choose the owners the owner view includes"
@@ -153,7 +160,7 @@ export default function OwnerLensTab() {
           <span aria-hidden="true" style={{ fontSize: 10, opacity: 0.8 }}>▾</span>
         </button>
       </Tooltip>
-      {open ? <LensPopover anchorRef={tabRef} onClose={() => setOpen(false)} /> : null}
+      {open ? <LensPopover anchorRef={tabRef} onClose={closeMenu} /> : null}
     </div>
   )
 }
