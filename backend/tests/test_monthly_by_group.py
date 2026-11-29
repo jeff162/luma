@@ -24,6 +24,7 @@ class MonthlyByGroupTests(unittest.TestCase):
         self.tempdir = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tempdir.name) / "monthly-by-group.db"
         init_db(str(self.db_path))
+        self.owner_accounts: dict[str, str] = {}
 
     def tearDown(self):
         self.tempdir.cleanup()
@@ -36,7 +37,7 @@ class MonthlyByGroupTests(unittest.TestCase):
         finally:
             reset_current_db_path(token)
 
-    def _insert_account(self, name: str) -> str:
+    def _insert_account(self, name: str, owner_id: str = SHARED_OWNER_ID) -> str:
         account_id = str(uuid.uuid4())
         with self._use_db_path():
             with get_db() as conn:
@@ -55,7 +56,7 @@ class MonthlyByGroupTests(unittest.TestCase):
                         "checking",
                         "checking",
                         "1234",
-                        SHARED_OWNER_ID,
+                        owner_id,
                     ),
                 )
         return account_id
@@ -78,19 +79,23 @@ class MonthlyByGroupTests(unittest.TestCase):
         with self._use_db_path():
             with get_db() as conn:
                 conn.execute("INSERT INTO owner (id, name) VALUES (?, ?)", (owner_id, name))
+        # A row's owner is its account's, so each owner holds an account of their own.
+        self.owner_accounts[owner_id] = self._insert_account(f"{name}'s", owner_id)
         return owner_id
 
-    def _insert_transaction(self, *, account_id: str, category_id: str | None, amount: float, date: str, owner_id: str = SHARED_OWNER_ID, merchant: str = "Fixture Merchant", is_pending: int = 0) -> None:
+    def _insert_transaction(self, *, account_id: str, category_id: str | None, amount: float, date: str, owner_id: str | None = None, merchant: str = "Fixture Merchant", is_pending: int = 0) -> None:
+        """`owner_id` places the row on that owner's account instead of `account_id`."""
         txn_id = str(uuid.uuid4())
         with self._use_db_path():
             with get_db() as conn:
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                      (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
                     """,
-                    (txn_id, account_id, owner_id, category_id, amount, merchant, merchant, merchant, date, is_pending),
+                    (txn_id, self.owner_accounts[owner_id] if owner_id else account_id, category_id, amount,
+                     merchant, merchant, merchant, date, is_pending),
                 )
 
     def _report_sum(self, *, view: str, date_start: str, date_end: str, facets: TransactionFacets) -> float:

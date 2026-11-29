@@ -64,9 +64,9 @@ class _WalletLedgerFixture(unittest.TestCase):
             evidence = json.dumps({"extra_text_fields": [{"header": "Original Description", "value": original_description}]})
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name, date, is_pending, import_evidence_json)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
-                (tid, account_id, SHARED_OWNER_ID, amount, name, name, raw if raw is not None else name,
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name, date, is_pending, import_evidence_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                (tid, account_id, amount, name, name, raw if raw is not None else name,
                  date, evidence),
             )
         return tid

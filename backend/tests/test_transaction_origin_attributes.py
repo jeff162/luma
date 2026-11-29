@@ -79,10 +79,10 @@ class TransactionOriginAttributeTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 """INSERT INTO txn
-                     (id, account_id, owner_id, category_id, amount, merchant_name, display_name,
+                     (id, account_id, category_id, amount, merchant_name, display_name,
                       raw_name, date, is_pending, external_transaction_id, import_batch_id)
-                   VALUES (?, ?, ?, NULL, 12.5, ?, ?, ?, ?, 0, ?, ?)""",
-                (txn_id, self.account_id, SHARED_OWNER_ID, merchant, merchant, merchant, date,
+                   VALUES (?, ?, NULL, 12.5, ?, ?, ?, ?, 0, ?, ?)""",
+                (txn_id, self.account_id, merchant, merchant, merchant, date,
                  external_id, batch_id),
             )
         return txn_id

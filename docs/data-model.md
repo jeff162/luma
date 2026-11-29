@@ -48,11 +48,17 @@ owner's uncategorized rows out of the count, older ones included, and switching 
 row with no owner always counts. The task's link carries an "is not" owner chip for each owner switched
 off (`link_filters`), so the list it opens holds the rows it counted.
 
-`txn.owner_id` is copied from the account when a row is created, so owner filters need no join. It is
-the owner axis every filter and task reads. Changing an account's owner rewrites every one of its rows
-in the same write, which is what keeps the stored axis and the account in step; the column exists so
-that every filter, summary and task reads one place rather than joining, and so a correction has one
-site to make.
+**A transaction's owner is its account group's**: the root's `owner_id`, read through the account and
+never stored on the row (`group_owner_sql` in `services/account_groups.py`). It is the owner axis every
+filter, summary, rule and task reads, so it cannot disagree with the account, and changing an owner
+rewrites nothing. A filter selects an owner's rows as a set of accounts (`owner_accounts_sql`), which
+keeps the transaction table's account index usable.
+
+- **An owner is set on the group's top account.** A member's own `owner_id` lies dormant, as its other
+  root-read settings do, and is its owner again once detached. Making a member the primary keeps the
+  group's owner (`ROOT_SETTINGS`).
+- **A change of owner re-applies the rules** to the group's rows, since a rule can be scoped by owner:
+  setting the top account's owner, and merging or detaching an account whose group owner differs.
 
 ### Owner lens
 
@@ -576,7 +582,6 @@ is its provenance:
 - `content_hash` from the importers' own `make_hash`, which is how a later import or sync of the same
   charge recognizes it. A second hash implementation would never match
 - an uncategorized entry is run through the rules, as an imported row is
-- the owner follows the account
 - `needs_review = 0`, since the person who would review it just typed it
 
 ### Editing amount and date
@@ -874,7 +879,7 @@ attribute) as an include set and an exclude set (`exclude_*` parameters). It fee
   match survives that facet's exclusion.
 - **Excluding a synthetic bucket is the inverse.** Excluding *Uncategorized* is `category IS NOT NULL`
   (sign-scoped for the expense and income buckets); excluding the owner `unassigned` bucket removes the
-  NULL-owner rows, since that is the set the user named.
+  rows of the account groups no one owns, since that is the set the user named.
 - **The tag facet's membership is an `EXISTS`** (`effective_tag_match_sql` in
   `services/transaction_tags.py`): the tag is direct, or inherited from the leaf, its group or the
   effective account, and is not blocked on the row. `EXISTS` is never NULL, so exclusion is a plain
@@ -3333,7 +3338,7 @@ short repayment cannot be told from an unpaid one by amount, so settling is an e
 - **The clock runs from the oldest expense's transaction date**, so recording a debt late or receiving a
   part payment does not postpone it.
 - **Only money still owed is due.** A surplus, an unmatched credit and a completed record raise nothing.
-- **The signal is grouped by `txn.owner_id` of the expense side**, and only where the household has more
+- **The signal is grouped by the owner of the expense side**, and only where the household has more
   than one personal owner.
 
 ## Open

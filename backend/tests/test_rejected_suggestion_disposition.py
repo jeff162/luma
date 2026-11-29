@@ -104,10 +104,10 @@ class RejectedSuggestionDispositionTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 """INSERT INTO txn
-                     (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name,
+                     (id, account_id, category_id, amount, merchant_name, display_name, raw_name,
                       imported_category, date, is_pending, category_overridden, category_source, import_batch_id)
-                   VALUES (?, ?, ?, ?, 42.00, ?, ?, ?, ?, '2026-04-23', 0, ?, ?, ?)""",
-                (txn_id, account_id, SHARED_OWNER_ID, category_id, merchant, merchant, merchant,
+                   VALUES (?, ?, ?, 42.00, ?, ?, ?, ?, '2026-04-23', 0, ?, ?, ?)""",
+                (txn_id, account_id, category_id, merchant, merchant, merchant,
                  imported_category, overridden, source, batch_id),
             )
         return txn_id

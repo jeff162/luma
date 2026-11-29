@@ -22,7 +22,7 @@ from datetime import date, timedelta
 from unittest import mock
 
 from backend.db import database
-from backend.db.database import SHARED_OWNER_ID, get_db, set_current_db_path, reset_current_db_path
+from backend.db.database import get_db, set_current_db_path, reset_current_db_path
 from backend.services.excluded_categories import find_reimbursable_group_id
 from backend.services.recurring_detection import scan_and_store
 from backend.services.reimbursements import create_reimbursement
@@ -78,10 +78,10 @@ def _seed(data_path, scale: int) -> None:
             def txn(payee, category_id, amount, when):
                 txn_id = str(uuid.uuid4())
                 conn.execute(
-                    """INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                    """INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                                         display_name, raw_name, date)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (txn_id, account_id, SHARED_OWNER_ID, category_id, amount, payee, payee, payee, when),
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (txn_id, account_id, category_id, amount, payee, payee, payee, when),
                 )
                 return txn_id
 

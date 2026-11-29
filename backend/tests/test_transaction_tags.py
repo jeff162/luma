@@ -107,10 +107,10 @@ class TransactionTagsTests(unittest.TestCase):
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
-                    VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, 0, 0)
+                      (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
+                    VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 0, 0)
                     """,
-                    (txn_id, account_id, SHARED_OWNER_ID, amount, merchant_name, merchant_name, merchant_name, date),
+                    (txn_id, account_id, amount, merchant_name, merchant_name, merchant_name, date),
                 )
         return txn_id
 

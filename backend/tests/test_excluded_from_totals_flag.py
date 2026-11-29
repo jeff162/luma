@@ -81,11 +81,11 @@ class ExcludedFromTotalsFlagTests(unittest.TestCase):
             with get_db() as conn:
                 conn.execute(
                     """
-                    INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                    INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                                      display_name, raw_name, date, is_pending)
-                    VALUES (?, ?, ?, ?, ?, 'M', 'M', 'M', '2026-05-10', 0)
+                    VALUES (?, ?, ?, ?, 'M', 'M', 'M', '2026-05-10', 0)
                     """,
-                    (txn_id, account_id, SHARED_OWNER_ID, category_id, amount),
+                    (txn_id, account_id, category_id, amount),
                 )
         return txn_id
 

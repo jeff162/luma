@@ -92,10 +92,10 @@ class CategoryTreeTestCase(unittest.TestCase):
         txn_id = str(uuid.uuid4())
         with self._db() as conn:
             conn.execute(
-                "INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, display_name, "
-                "raw_name, date, is_pending, category_overridden) VALUES (?, ?, ?, ?, ?, 'Box Office', "
+                "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, display_name, "
+                "raw_name, date, is_pending, category_overridden) VALUES (?, ?, ?, ?, 'Box Office', "
                 "'Box Office', 'Box Office', '2026-02-14', 0, 0)",
-                (txn_id, self.account, SHARED_OWNER_ID, category_id, amount),
+                (txn_id, self.account, category_id, amount),
             )
         return txn_id
 

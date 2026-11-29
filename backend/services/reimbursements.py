@@ -86,6 +86,7 @@ from datetime import date as date_cls, datetime, timedelta, timezone
 from typing import Iterable, Optional, Sequence
 
 from backend.json_utils import safe_json_dict
+from backend.services.account_groups import group_owner_sql
 from backend.services.categorizer import category_lock_for
 from backend.services.excluded_categories import reimbursable_leaf_ids
 from backend.services.preferences import get_shared_preference, set_shared_preference
@@ -541,13 +542,13 @@ def _member_rows(conn: sqlite3.Connection, links: Sequence[dict]) -> dict[str, l
         places = ",".join("?" for _ in chunk)
         for row in conn.execute(
             f"""
-            SELECT t.id AS txn_id, t.date, t.amount, t.trashed_at, t.owner_id,
+            SELECT t.id AS txn_id, t.date, t.amount, t.trashed_at, o.id AS owner_id,
                    COALESCE(NULLIF(t.display_name, ''), NULLIF(t.merchant_name, ''), NULLIF(t.raw_name, ''), '') AS payee,
                    COALESCE(a.display_name, a.name, '') AS account_name,
                    o.name AS owner_name, o.color AS owner_color
             FROM   txn t
             LEFT   JOIN account a ON a.id = t.account_id
-            LEFT   JOIN owner   o ON o.id = t.owner_id
+            LEFT   JOIN owner   o ON o.id = {group_owner_sql("t.account_id")}
             WHERE  t.id IN ({places})
             """,
             chunk,
@@ -569,10 +570,6 @@ def _member_rows(conn: sqlite3.Connection, links: Sequence[dict]) -> dict[str, l
                 "amount": row["amount"],
                 "payee": row["payee"],
                 "account_name": row["account_name"],
-                # `txn.owner_id`, not a join through to the account's: the transaction's own owner is what
-                # every owner filter in the app reads, and it is stamped from the account when the row is
-                # created. Reading the account here instead would disagree with the ledger the moment an
-                # owner had been corrected on a single row.
                 "owner_id": row["owner_id"],
                 "owner_name": row["owner_name"],
                 "owner_color": row["owner_color"],
@@ -1419,9 +1416,8 @@ def due_reminders(conn: sqlite3.Connection, *, today: Optional[str] = None) -> d
     changing that is what "Track this" is for. Only money still owed is ever due — see
     `_due_date_for_record`.
 
-    Grouping is by the owner of the transaction, which is `txn.owner_id` rather than a join through to
-    the account: it is stamped from the account when a row is created and it is the axis every owner
-    filter reads, so a task can deep-link to precisely the rows it counted.
+    Grouping is by the owner of the transaction, its account group's, which is the axis every owner filter
+    reads, so a task can deep-link to precisely the rows it counted.
     """
     now = today or _today()
     days = default_reminder_days(conn)
@@ -1483,13 +1479,13 @@ def _loose_rows(
     places = ",".join("?" for _ in txn_ids)
     rows = conn.execute(
         f"""
-        SELECT t.id AS txn_id, t.date, t.amount, t.owner_id,
+        SELECT t.id AS txn_id, t.date, t.amount, o.id AS owner_id,
                COALESCE(NULLIF(t.display_name, ''), NULLIF(t.merchant_name, ''), NULLIF(t.raw_name, ''), '') AS payee,
                COALESCE(a.display_name, a.name, '') AS account_name,
                o.name AS owner_name, o.color AS owner_color
         FROM   txn t
         LEFT   JOIN account a ON a.id = t.account_id
-        LEFT   JOIN owner   o ON o.id = t.owner_id
+        LEFT   JOIN owner   o ON o.id = {group_owner_sql("t.account_id")}
         WHERE  t.id IN ({places})
         ORDER  BY t.date DESC, t.id
         """,

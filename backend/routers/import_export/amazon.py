@@ -43,6 +43,7 @@ from pydantic import BaseModel
 from backend.app_logging import log_error
 from backend.db.database import get_db, get_tenant_workflow_state, set_tenant_workflow_state
 from backend.json_utils import safe_json_dict
+from backend.services.account_groups import group_owner_sql
 from backend.services import amazon_funding, rule_alerts, txn_links
 from backend.services.duplicate_detection import clear_flags_between_amazon_orders
 from backend.services.amazon_order_amount import ADDED_CHARGES_KEY, BASE_AMOUNT_KEY, added_charge_ids
@@ -109,7 +110,9 @@ def find_or_create_funding_category(conn: sqlite3.Connection) -> str:
 
 
 def _account_owner(conn: sqlite3.Connection, account_id: str) -> Optional[str]:
-    row = conn.execute("SELECT owner_id FROM account WHERE id = ?", (account_id,)).fetchone()
+    """The owner of the account's group, which owns the rows written to it."""
+    row = conn.execute(f"SELECT {group_owner_sql('a.id')} AS owner_id FROM account a WHERE a.id = ?",
+                       (account_id,)).fetchone()
     return row["owner_id"] if row else None
 
 
@@ -385,7 +388,7 @@ def _order_evidence(order: AmazonOrder) -> dict:
     return evidence
 
 
-def _create_order_txn(conn, order, amount, *, account_id, owner_id, batch_id, category_id,
+def _create_order_txn(conn, order, amount, *, account_id, batch_id, category_id,
                       flag_for_review: bool) -> str:
     """Create the single spending transaction for one order in the Amazon account (amount = net cash;
     the item list is the memo; per-item reference detail rides in evidence). One row per order — never
@@ -401,7 +404,6 @@ def _create_order_txn(conn, order, amount, *, account_id, owner_id, batch_id, ca
     label = _order_label(order)
     return _insert_imported_transaction(conn, batch_id, {
         "account_id": account_id,
-        "owner_id": owner_id,
         "category_id": category_id,
         "amount": amount,
         "merchant_name": label,
@@ -582,7 +584,6 @@ def apply_amazon_order(
     # Bare-card orders: let the ledger settle the undisclosed card/points split before honoring
     # non-cash. (The probe finds the same unique charge _match_charge then links — one extra read.)
     disposition = _resolve_bare_card_order(conn, order, account_id, disposition)
-    owner_id = _account_owner(conn, account_id)
     non_cash = disposition.kind == "non_cash"
 
     # Items parked by an earlier items-only import of this order attach now, so the order row is created
@@ -601,7 +602,7 @@ def apply_amazon_order(
     category_id = find_or_create_funding_category(conn) if non_cash else None
     order_txn_id = _create_order_txn(
         conn, order, disposition.net_cash,
-        account_id=account_id, owner_id=owner_id, batch_id=batch_id, category_id=category_id,
+        account_id=account_id, batch_id=batch_id, category_id=category_id,
         flag_for_review=flag_for_review,
     )
 
@@ -704,8 +705,9 @@ def _categorize_batch_orders(conn: sqlite3.Connection, batch_id: str) -> None:
     rule_tags_by_id = load_rule_tags_by_id(conn)
     needs_source_text = any(rule["match_source_text"] for rule in rules)
     rows = conn.execute(
-        """SELECT id, merchant_name, raw_name, display_name, amount, owner_id, account_id, import_evidence_json
-           FROM   txn WHERE import_batch_id = ? AND category_id IS NULL""",
+        f"""SELECT id, merchant_name, raw_name, display_name, amount, {group_owner_sql("t.account_id")} AS owner_id,
+                  account_id, import_evidence_json
+           FROM   txn t WHERE import_batch_id = ? AND category_id IS NULL""",
         (batch_id,),
     ).fetchall()
     results = []

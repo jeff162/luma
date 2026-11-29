@@ -69,10 +69,10 @@ class ExportMatchesLedgerTests(unittest.TestCase):
                     """
                     INSERT INTO txn
                       (id, account_id, date, amount, merchant_name, display_name, raw_name,
-                       category_id, owner_id, is_pending, needs_review, trashed_at)
-                    VALUES (?, ?, '2026-05-10', ?, ?, ?, ?, NULL, ?, 0, ?, ?)
+                       category_id, is_pending, needs_review, trashed_at)
+                    VALUES (?, ?, '2026-05-10', ?, ?, ?, ?, NULL, 0, ?, ?)
                     """,
-                    (txn_id, self.account, amount, merchant, merchant, merchant, SHARED_OWNER_ID, needs_review, trashed_at),
+                    (txn_id, self.account, amount, merchant, merchant, merchant, needs_review, trashed_at),
                 )
 
     def tearDown(self):

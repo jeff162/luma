@@ -60,7 +60,7 @@ class TasksFixtureTestCase(unittest.TestCase):
         finally:
             reset_current_db_path(token)
 
-    def _insert_account(self) -> str:
+    def _insert_account(self, owner_id: str | None = SHARED_OWNER_ID) -> str:
         account_id = str(uuid.uuid4())
         with self._use_db_path():
             with get_db() as conn:
@@ -72,7 +72,7 @@ class TasksFixtureTestCase(unittest.TestCase):
                     VALUES (?, ?, ?, 'Test Account', 'Test Account', 'credit', 'credit_card',
                             NULL, ?, NULL, NULL)
                     """,
-                    (account_id, f"plaid_{account_id}", "fixture", SHARED_OWNER_ID),
+                    (account_id, f"plaid_{account_id}", "fixture", owner_id),
                 )
         return account_id
 
@@ -86,18 +86,19 @@ class TasksFixtureTestCase(unittest.TestCase):
                 )
         return category_id
 
-    def _insert_txn(self, *, category_id: str | None, is_pending: int = 0, trashed_at: str | None = None) -> str:
+    def _insert_txn(self, *, category_id: str | None, is_pending: int = 0, trashed_at: str | None = None,
+                    account_id: str | None = None) -> str:
         txn_id = str(uuid.uuid4())
         with self._use_db_path():
             with get_db() as conn:
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, category_id, amount, merchant_name,
+                      (id, account_id, category_id, amount, merchant_name,
                        display_name, raw_name, date, is_pending, trashed_at)
-                    VALUES (?, ?, ?, ?, 12.00, 'Merchant', 'Merchant', 'Merchant', '2026-04-10', ?, ?)
+                    VALUES (?, ?, ?, 12.00, 'Merchant', 'Merchant', 'Merchant', '2026-04-10', ?, ?)
                     """,
-                    (txn_id, self.account, SHARED_OWNER_ID, category_id, is_pending, trashed_at),
+                    (txn_id, account_id or self.account, category_id, is_pending, trashed_at),
                 )
         return txn_id
 
@@ -148,11 +149,8 @@ class TasksUncategorizedOwnerSwitchTests(TasksFixtureTestCase):
             ensure_shared_owner(conn)
             conn.execute("INSERT INTO owner (id, name) VALUES (?, 'Alex')", (self.alex,))
         self._insert_txn(category_id=None)  # Shared's
-        alex_txn = self._insert_txn(category_id=None)
-        unowned_txn = self._insert_txn(category_id=None)
-        with self._use_db_path(), get_db() as conn:
-            conn.execute("UPDATE txn SET owner_id = ? WHERE id = ?", (self.alex, alex_txn))
-            conn.execute("UPDATE txn SET owner_id = NULL WHERE id = ?", (unowned_txn,))
+        self._insert_txn(category_id=None, account_id=self._insert_account(self.alex))
+        self._insert_txn(category_id=None, account_id=self._insert_account(None))
 
     def _set_counting(self, owner_id: str, on: bool):
         with self._use_db_path(), get_db() as conn:
@@ -223,11 +221,11 @@ class TasksSuspectDuplicateDescriptionTests(unittest.TestCase):
                     conn.execute(
                         """
                         INSERT INTO txn
-                          (id, account_id, owner_id, amount, merchant_name, display_name, raw_name,
+                          (id, account_id, amount, merchant_name, display_name, raw_name,
                            date, is_pending, trashed_at)
-                        VALUES (?, ?, ?, -20.00, 'Merchant', 'Merchant', 'Merchant', '2026-04-10', 0, NULL)
+                        VALUES (?, ?, -20.00, 'Merchant', 'Merchant', 'Merchant', '2026-04-10', 0, NULL)
                         """,
-                        (txn_id, account_id, SHARED_OWNER_ID),
+                        (txn_id, account_id),
                     )
                 conn.execute(
                     "UPDATE txn SET suspect_duplicate_of = ?, suspect_duplicate_reason = 'cross_account_fuzzy' WHERE id = ?",
@@ -418,9 +416,7 @@ class TaskOwnerLensTests(TasksFixtureTestCase):
             conn.execute("INSERT INTO owner (id, name) VALUES (?, 'Alex')", (self.alex,))
 
     def _alex_txn(self):
-        txn_id = self._insert_txn(category_id=None)
-        with self._use_db_path(), get_db() as conn:
-            conn.execute("UPDATE txn SET owner_id = ? WHERE id = ?", (self.alex, txn_id))
+        self._insert_txn(category_id=None, account_id=self._insert_account(self.alex))
 
     def _lensed(self, lens):
         with self._use_db_path():
@@ -483,11 +479,11 @@ class ReimbursementTaskTests(TasksFixtureTestCase):
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, category_id, amount, merchant_name,
+                      (id, account_id, category_id, amount, merchant_name,
                        display_name, raw_name, date, is_pending)
-                    VALUES (?, ?, ?, ?, 120.00, 'Tickets', 'Tickets', 'Tickets', ?, 0)
+                    VALUES (?, ?, ?, 120.00, 'Tickets', 'Tickets', 'Tickets', ?, 0)
                     """,
-                    (txn_id, self.account, owner_id, leaf, date),
+                    (txn_id, self.account if owner_id == SHARED_OWNER_ID else self._insert_account(owner_id), leaf, date),
                 )
         return txn_id
 

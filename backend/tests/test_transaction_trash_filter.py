@@ -92,11 +92,11 @@ class TrashFilterCoverageTests(unittest.TestCase):
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, category_id, amount, merchant_name,
+                      (id, account_id, category_id, amount, merchant_name,
                        display_name, raw_name, date, is_pending, trashed_at)
-                    VALUES (?, ?, ?, ?, ?, 'Merchant', 'Merchant', 'Merchant', ?, 0, NULL)
+                    VALUES (?, ?, ?, ?, 'Merchant', 'Merchant', 'Merchant', ?, 0, NULL)
                     """,
-                    (txn_id, account_id, SHARED_OWNER_ID, category_id, amount, date),
+                    (txn_id, account_id, category_id, amount, date),
                 )
         return txn_id
 

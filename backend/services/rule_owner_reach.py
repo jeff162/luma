@@ -6,8 +6,8 @@ Whose transactions each rule reaches, for the owner lens on the Rules page (`dat
 lens*).
 
 A rule has no owner of its own, so the lens asks what it touches. A rule scoped to an owner reaches that
-owner, and one scoped to an account reaches the account's owner, because a row's owner is copied from its
-account. Neither needs a scan. Every other rule (unscoped, or scoped only by account type) reaches the
+owner, and one scoped to an account reaches the account's owner, because a row's owner is its account
+group's. Neither needs a scan. Every other rule (unscoped, or scoped only by account type) reaches the
 owners of the rows it matches now, read through the shared matcher so "which rows a rule owns" keeps one
 definition.
 
@@ -29,6 +29,7 @@ import json
 import sqlite3
 
 from backend.db.database import RULE_REACH_EPOCH_KEY, db_meta_epoch
+from backend.services.account_groups import joined_group_owner_sql
 from backend.services.cache_fill import MISS, fill_once
 from backend.services.categorizer import row_match_texts, rule_matches_row_prepared, rule_scope_account_sql
 from backend.services.transaction_facets import UNASSIGNED_OWNER_ID
@@ -45,13 +46,14 @@ _EFFECTIVE_ACCOUNT = """
     COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
     COALESCE(p.type, a.type)                    AS effective_account_type
 """
+_OWNER = f"{joined_group_owner_sql()} AS owner_id"
 # Amount is a placeholder here: only rules with no amount condition are tested against these rows.
 _NAME_ROWS_SQL = f"""
-    SELECT DISTINCT t.owner_id, t.merchant_name, t.raw_name, 0 AS amount, {_EFFECTIVE_ACCOUNT}
+    SELECT DISTINCT {_OWNER}, t.merchant_name, t.raw_name, 0 AS amount, {_EFFECTIVE_ACCOUNT}
     {_ROW_SOURCE}
 """
 _FULL_ROWS_SQL = f"""
-    SELECT t.owner_id, t.merchant_name, t.raw_name, t.amount, t.import_evidence_json, {_EFFECTIVE_ACCOUNT}
+    SELECT {_OWNER}, t.merchant_name, t.raw_name, t.amount, t.import_evidence_json, {_EFFECTIVE_ACCOUNT}
     {_ROW_SOURCE}
 """
 
@@ -114,9 +116,7 @@ def compute_rule_owner_reach(conn: sqlite3.Connection) -> dict[str, list[str]]:
         else:
             by_name.append(rule)
     if by_name or by_row:
-        buckets = {_owner_key(row[0]) for row in conn.execute(
-            "SELECT DISTINCT owner_id FROM txn WHERE trashed_at IS NULL"
-        )}
+        buckets = {_owner_key(row[0]) for row in conn.execute(f"SELECT DISTINCT {_OWNER} {_ROW_SOURCE}")}
         if by_name:
             _scan(conn.execute(_NAME_ROWS_SQL), by_name, reach, buckets)
         if by_row:

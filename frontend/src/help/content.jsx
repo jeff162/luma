@@ -2048,7 +2048,8 @@ export const HELP_TOPICS = [
           account out to the top level detaches it.
         </p>
         <p>
-          A group&apos;s top account, its primary, is the one its name and settings come from. <strong>Make
+          A group&apos;s top account, its primary, is the one its name and settings come from, its owner
+          included: every transaction in the group belongs to the primary&apos;s owner. <strong>Make
           primary</strong> in an account&apos;s &#8943; menu, or dragging it onto the primary, puts it at the top;
           the group keeps its settings and takes that account&apos;s name, and no duplicates change. When a card
           is replaced, merging the new one into the group and making it the primary lets the old one be closed

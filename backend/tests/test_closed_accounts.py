@@ -56,12 +56,12 @@ class AfterCloseTests(_Ledger):
         self.assertEqual(after_close_count(self.conn), 0)
 
     def test_the_lens_counts_the_rows_owners(self):
-        self._account("card", kind="credit")
-        self._txn("card", "2026-07-01", 20.0)
+        self._account("card", kind="credit", owner="sam")
+        self._account("chk", owner="robin")
         self._txn("card", "2026-07-02", 30.0)
-        self.conn.execute("UPDATE txn SET owner_id = 'sam' WHERE date = '2026-07-02'")
-        self.conn.execute("UPDATE txn SET owner_id = 'robin' WHERE date = '2026-07-01'")
+        self._txn("chk", "2026-07-01", 20.0)
         self._close("card", "2026-06-30")
+        self._close("chk", "2026-06-30")
         self.assertEqual(after_close_count(self.conn, ["sam"]), 1)
 
 

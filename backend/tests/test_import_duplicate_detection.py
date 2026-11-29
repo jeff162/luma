@@ -140,13 +140,12 @@ class ImportDuplicateDetectionTests(unittest.IsolatedAsyncioTestCase):
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, amount, merchant_name, display_name, raw_name, date, is_pending, content_hash, import_batch_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL)
+                      (id, account_id, amount, merchant_name, display_name, raw_name, date, is_pending, content_hash, import_batch_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, NULL)
                     """,
                     (
                         txn_id,
                         account_id,
-                        SHARED_OWNER_ID,
                         amount,
                         merchant_name,
                         display_value,
@@ -1319,9 +1318,9 @@ class ImportDuplicateDetectionTests(unittest.IsolatedAsyncioTestCase):
         with self._use_db_path():
             with get_db() as conn:
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, raw_name, date, "
-                    "is_pending) VALUES (?,?,?,?,?,?,?,0)",
-                    (txn_id, account, SHARED_OWNER_ID, 20.22, "TOLL CO", "TOLL CO", "2023-08-11"),
+                    "INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date, "
+                    "is_pending) VALUES (?,?,?,?,?,?,0)",
+                    (txn_id, account, 20.22, "TOLL CO", "TOLL CO", "2023-08-11"),
                 )
         batch = "batch-matched-account"
         self._insert_coverage_reject(
@@ -1341,9 +1340,9 @@ class ImportDuplicateDetectionTests(unittest.IsolatedAsyncioTestCase):
         with self._use_db_path():
             with get_db() as conn:
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, raw_name, date, "
-                    "is_pending) VALUES (?,?,?,?,?,?,?,0)",
-                    (txn_id, account, SHARED_OWNER_ID, 20.22, "TOLL CO", "TOLL CO", "2023-08-11"),
+                    "INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date, "
+                    "is_pending) VALUES (?,?,?,?,?,?,0)",
+                    (txn_id, account, 20.22, "TOLL CO", "TOLL CO", "2023-08-11"),
                 )
         batch = "batch-legacy-account"
         self._insert_coverage_reject(

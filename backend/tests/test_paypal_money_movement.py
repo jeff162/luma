@@ -179,9 +179,9 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
         with self._use_db_path(), get_db() as conn:
             # A checking transaction whose text contains the same Type string.
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name, date, is_pending, import_evidence_json)
-                   VALUES (?, ?, ?, 5.00, 'ACME', 'ACME', 'ACME', '2019-12-25', 0, ?)""",
-                (str(uuid.uuid4()), other_account, SHARED_OWNER_ID,
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name, date, is_pending, import_evidence_json)
+                   VALUES (?, ?, 5.00, 'ACME', 'ACME', 'ACME', '2019-12-25', 0, ?)""",
+                (str(uuid.uuid4()), other_account, 
                  json.dumps({"extra_text_fields": [{"header": "Type", "value": "General Withdrawal"}]})),
             )
         with self._use_db_path(), get_db() as conn:
@@ -207,10 +207,10 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
         with self._use_db_path(), get_db() as conn:
             for merchant, overridden, source in (("Hertz", 0, "import"), ("Avis", 1, "manual")):
                 conn.execute(
-                    """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name, date,
+                    """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name, date,
                                         is_pending, category_overridden, category_source, import_evidence_json)
-                       VALUES (?, ?, ?, 9.0, ?, ?, ?, '2019-12-25', 0, ?, ?, ?)""",
-                    (str(uuid.uuid4()), self.account_id, SHARED_OWNER_ID, merchant, merchant, merchant,
+                       VALUES (?, ?, 9.0, ?, ?, ?, '2019-12-25', 0, ?, ?, ?)""",
+                    (str(uuid.uuid4()), self.account_id, merchant, merchant, merchant,
                      overridden, source, hold_evidence),
                 )
         # Separate block so the insert commits before the endpoint (its own connection) reads.
@@ -227,15 +227,15 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
             # A row bearing a distinctive Type, and a control row without it.
             match_id = str(uuid.uuid4())
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name, date, is_pending, import_evidence_json)
-                   VALUES (?, ?, ?, 1.0, 'X', 'X', 'X', '2019-12-25', 0, ?)""",
-                (match_id, self.account_id, SHARED_OWNER_ID,
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name, date, is_pending, import_evidence_json)
+                   VALUES (?, ?, 1.0, 'X', 'X', 'X', '2019-12-25', 0, ?)""",
+                (match_id, self.account_id, 
                  json.dumps({"extra_text_fields": [{"header": "Type", "value": "General Withdrawal"}]})),
             )
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name, date, is_pending, import_evidence_json)
-                   VALUES (?, ?, ?, 1.0, 'Y', 'Y', 'Y', '2019-12-25', 0, ?)""",
-                (str(uuid.uuid4()), self.account_id, SHARED_OWNER_ID,
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name, date, is_pending, import_evidence_json)
+                   VALUES (?, ?, 1.0, 'Y', 'Y', 'Y', '2019-12-25', 0, ?)""",
+                (str(uuid.uuid4()), self.account_id, 
                  json.dumps({"extra_text_fields": [{"header": "Type", "value": "Website Payment"}]})),
             )
             clauses, params = _build_transaction_filter(import_evidence_type="General Withdrawal")

@@ -85,10 +85,10 @@ class DisplayNameSourceTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 """INSERT INTO txn
-                     (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name,
+                     (id, account_id, category_id, amount, merchant_name, display_name, raw_name,
                       date, is_pending, category_overridden, category_source, display_name_source)
-                   VALUES (?, ?, ?, NULL, 12.00, ?, ?, ?, '2026-04-23', 0, ?, ?, ?)""",
-                (txn_id, account_id, SHARED_OWNER_ID, merchant, display_name if display_name is not None else merchant,
+                   VALUES (?, ?, NULL, 12.00, ?, ?, ?, '2026-04-23', 0, ?, ?, ?)""",
+                (txn_id, account_id, merchant, display_name if display_name is not None else merchant,
                  raw if raw is not None else merchant, category_overridden, category_source, display_name_source),
             )
         return txn_id

@@ -109,9 +109,9 @@ class AmazonOrdersTests(unittest.TestCase):
         txn_id = str(uuid.uuid4())
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name, date, is_pending)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)""",
-                (txn_id, account_id, SHARED_OWNER_ID, amount, name, name, name, date),
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name, date, is_pending)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 0)""",
+                (txn_id, account_id, amount, name, name, name, date),
             )
         return txn_id
 
@@ -520,9 +520,9 @@ class AmazonOrdersTests(unittest.TestCase):
         detailed = str(uuid.uuid4())
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name, date, is_pending)
-                   VALUES (?, 'card', ?, 37.32, 'AMAZON.COM', 'AMAZON.COM', 'AMAZON MKTPLACE PMTS AMZN.COM/BILL WA — LONGER DETAIL', '2024-11-19', 0)""",
-                (detailed, SHARED_OWNER_ID),
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name, date, is_pending)
+                   VALUES (?, 'card', 37.32, 'AMAZON.COM', 'AMAZON.COM', 'AMAZON MKTPLACE PMTS AMZN.COM/BILL WA — LONGER DETAIL', '2024-11-19', 0)""",
+                (detailed,),
             )
             applied = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             result = merge_duplicate_charges(conn, applied["link_id"])
@@ -537,9 +537,9 @@ class AmazonOrdersTests(unittest.TestCase):
     def _insert_charge(self, txn_id, raw_name, amount=37.32, date="2024-11-19"):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name, date, is_pending)
-                   VALUES (?, 'card', ?, ?, 'AMAZON.COM', 'AMAZON.COM', ?, ?, 0)""",
-                (txn_id, SHARED_OWNER_ID, amount, raw_name, date),
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name, date, is_pending)
+                   VALUES (?, 'card', ?, 'AMAZON.COM', 'AMAZON.COM', ?, ?, 0)""",
+                (txn_id, amount, raw_name, date),
             )
 
     def _folded_detail(self, txn_id):
@@ -1694,9 +1694,9 @@ class AmazonOrdersTests(unittest.TestCase):
             # The next sync brings another row of that amount; the declined charge stays declined.
             other = str(uuid.uuid4())
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, raw_name, date, is_pending)
-                   VALUES (?, 'card', ?, 37.32, 'CORNER CAFE', 'CORNER CAFE', '2024-12-30', 0)""",
-                (other, SHARED_OWNER_ID),
+                """INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date, is_pending)
+                   VALUES (?, 'card', 37.32, 'CORNER CAFE', 'CORNER CAFE', '2024-12-30', 0)""",
+                (other,),
             )
             self.assertEqual(link_orders_to_new_charges(conn, [other, charge]), 0)
             # Linking it by hand is the user's choice, and clears the decline.
@@ -2304,9 +2304,9 @@ class AmazonOrdersTests(unittest.TestCase):
         order_txn = str(uuid.uuid4())
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name, date, is_pending, import_batch_id)
-                   VALUES (?, 'amazon', ?, ?, 'Amazon order', 'Amazon order', 'Amazon order', ?, 0, ?)""",
-                (order_txn, SHARED_OWNER_ID, amount, order_date, self.batch_id),
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name, date, is_pending, import_batch_id)
+                   VALUES (?, 'amazon', ?, 'Amazon order', 'Amazon order', 'Amazon order', ?, 0, ?)""",
+                (order_txn, amount, order_date, self.batch_id),
             )
             link_id = txn_links.create_link(
                 conn, LINK_KIND, [(order_txn, "order")], external_ref=str(uuid.uuid4()),

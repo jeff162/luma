@@ -88,9 +88,9 @@ class CrossAccountWindowEvidenceTests(unittest.TestCase):
     def _row(self, conn, *, account_id, batch_id, on_date, amount, text) -> str:
         txn_id = str(uuid.uuid4())
         conn.execute(
-            "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name,"
-            " date, is_pending, content_hash, import_batch_id) VALUES (?,?,?,?,?,?,?,?,0,?,?)",
-            (txn_id, account_id, SHARED_OWNER_ID, amount, text, text, text,
+            "INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name,"
+            " date, is_pending, content_hash, import_batch_id) VALUES (?,?,?,?,?,?,?,0,?,?)",
+            (txn_id, account_id, amount, text, text, text,
              on_date.isoformat(), f"hash-{txn_id}", batch_id),
         )
         return txn_id

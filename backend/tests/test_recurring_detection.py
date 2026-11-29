@@ -43,8 +43,9 @@ class RecurringDetectionTests(unittest.TestCase):
         with self._use_db_path():
             with get_db() as conn:
                 conn.execute(
-                    "INSERT INTO account (id, provider, name, display_name) VALUES (?, 'fixture', 'Checking', 'Checking')",
-                    (self.account_id,),
+                    "INSERT INTO account (id, provider, name, display_name, owner_id) "
+                    "VALUES (?, 'fixture', 'Checking', 'Checking', ?)",
+                    (self.account_id, SHARED_OWNER_ID),
                 )
                 unassigned = conn.execute("SELECT id FROM category WHERE system_key = 'unassigned'").fetchone()["id"]
                 for label in ("Streaming", "Property Tax", "Excise", "Water"):
@@ -76,11 +77,11 @@ class RecurringDetectionTests(unittest.TestCase):
                     amt = amount + amount_step * i
                     conn.execute(
                         """
-                        INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                        INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                                          display_name, raw_name, date)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (str(uuid.uuid4()), self.account_id, SHARED_OWNER_ID,
+                        (str(uuid.uuid4()), self.account_id, 
                          self.cats[category] if category is not None else None,
                          amt, payee, payee, payee, d),
                     )
@@ -95,11 +96,11 @@ class RecurringDetectionTests(unittest.TestCase):
                     d = (end - timedelta(days=offset)).isoformat()
                     conn.execute(
                         """
-                        INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                        INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                                          display_name, raw_name, date)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (str(uuid.uuid4()), self.account_id, SHARED_OWNER_ID, self.cats[category],
+                        (str(uuid.uuid4()), self.account_id, self.cats[category],
                          amt, payee, payee, payee, d),
                     )
 
@@ -259,11 +260,11 @@ class RecurringDetectionTests(unittest.TestCase):
                 # The next month's charge arrives 10% higher.
                 conn.execute(
                     """
-                    INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                    INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                                      display_name, raw_name, date)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (str(uuid.uuid4()), self.account_id, SHARED_OWNER_ID, self.cats["Streaming"],
+                    (str(uuid.uuid4()), self.account_id, self.cats["Streaming"],
                      -4.40, "Harborline Digest", "Harborline Digest", "Harborline Digest",
                      (date.today() + timedelta(days=30)).isoformat()),
                 )
@@ -294,11 +295,11 @@ class RecurringDetectionTests(unittest.TestCase):
                 # A charge just outside the pinned band, but well inside a 25% grace on the derived one.
                 conn.execute(
                     """
-                    INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                    INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                                      display_name, raw_name, date)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (str(uuid.uuid4()), self.account_id, SHARED_OWNER_ID, self.cats["Water"], -118.0,
+                    (str(uuid.uuid4()), self.account_id, self.cats["Water"], -118.0,
                      "Northgate Township", "Northgate Township", "Northgate Township",
                      date.today().isoformat()),
                 )
@@ -689,11 +690,11 @@ class RecurringDetectionTests(unittest.TestCase):
             for i in range(10):
                 d = (date.today() - timedelta(days=30 * i)).isoformat()
                 counted, shadow = str(uuid.uuid4()), str(uuid.uuid4())
-                insert = ("INSERT INTO txn (id, account_id, owner_id, category_id, category_source, amount, "
-                          "merchant_name, display_name, raw_name, date) VALUES (?,?,?,?,?,?,?,?,?,?)")
-                conn.execute(insert, (counted, other_account, SHARED_OWNER_ID, self.cats["Streaming"], "rule",
+                insert = ("INSERT INTO txn (id, account_id, category_id, category_source, amount, "
+                          "merchant_name, display_name, raw_name, date) VALUES (?,?,?,?,?,?,?,?,?)")
+                conn.execute(insert, (counted, other_account, self.cats["Streaming"], "rule",
                                       -14.95, counted_payee, counted_payee, counted_payee, d))
-                conn.execute(insert, (shadow, self.account_id, SHARED_OWNER_ID, excluded, "enrichment",
+                conn.execute(insert, (shadow, self.account_id, excluded, "enrichment",
                                       -14.95, shadow_payee, shadow_payee, shadow_payee, d))
                 txn_links.create_link(conn, kind, [(counted, counted_role), (shadow, shadow_role)])
 
@@ -719,9 +720,9 @@ class RecurringDetectionTests(unittest.TestCase):
         with self._use_db_path():
             with get_db() as conn:
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, "
-                    "display_name, raw_name, date) VALUES (?,?,?,?,?,?,?,?,?)",
-                    (tid, self.account_id, SHARED_OWNER_ID, self.cats[category], amount, payee,
+                    "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, "
+                    "display_name, raw_name, date) VALUES (?,?,?,?,?,?,?,?)",
+                    (tid, self.account_id, self.cats[category], amount, payee,
                      display or payee, payee, d),
                 )
         return tid

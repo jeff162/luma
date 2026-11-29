@@ -64,10 +64,10 @@ class PurchaseLinkTests(unittest.TestCase):
         txn_id = str(uuid.uuid4())
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name,
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name,
                                     raw_name, date, is_pending, category_id)
-                   VALUES (?, 'acct', ?, ?, ?, ?, ?, ?, 0, ?)""",
-                (txn_id, SHARED_OWNER_ID, amount, name, name, name, date, category_id),
+                   VALUES (?, 'acct', ?, ?, ?, ?, ?, 0, ?)""",
+                (txn_id, amount, name, name, name, date, category_id),
             )
         return txn_id
 

@@ -30,7 +30,7 @@ from backend.services.import_batch_totals import delete_transactions
 from backend.services.storage_summary import TRASH_DELETED_SQL, TRASH_DUPLICATES_SQL
 from backend.services.txn_trash import restore_txns, trash_txns
 from backend.services.account_balances import BALANCE_DAY_SQL, IN_DAY_ORDER_SQL, running_balances
-from backend.services.account_groups import effective_account_id, effective_account_id_sql
+from backend.services.account_groups import effective_account_id, effective_account_id_sql, joined_group_owner_sql
 from backend.services.transaction_attributes import attribute_require_all_sql, attribute_vocabulary
 from backend.services.transaction_facets import (
     AMOUNT_PARAM_NAMES,
@@ -1258,7 +1258,7 @@ def list_transactions(
                 t.is_pending, t.category_overridden, t.category_source, t.notes,
                 COALESCE(a.parent_account_id, a.id) AS account_id,
                 t.account_id  AS source_account_id,
-                t.owner_id,
+                o.id          AS owner_id,
                 COALESCE(a.display_name, a.name) AS account_name,
                 a.name                            AS source_account_raw_name,
                 t.import_batch_id,
@@ -1312,7 +1312,8 @@ def list_transactions(
                 FROM   recurring_membership_override WHERE state = 'excluded' GROUP BY txn_id
             ) rex ON rex.txn_id = t.id
             LEFT JOIN recurring_series rxs ON rxs.id = rex.series_id
-            LEFT JOIN owner    o ON o.id = t.owner_id
+            -- The group's owner is the row's (`docs/data-model.md` -> *Owners*).
+            LEFT JOIN owner    o ON o.id = {joined_group_owner_sql()}
             {where}
             ORDER BY {order_by}
             LIMIT ? OFFSET ?
@@ -1515,7 +1516,7 @@ def create_transaction(body: TransactionCreate):
 
     with get_db() as conn:
         account = conn.execute(
-            "SELECT id, owner_id, trashed_at FROM account WHERE id = ?", (body.account_id,)
+            "SELECT id, trashed_at FROM account WHERE id = ?", (body.account_id,)
         ).fetchone()
         if not account:
             raise HTTPException(status_code=404, detail="Account not found")
@@ -1538,16 +1539,14 @@ def create_transaction(body: TransactionCreate):
         conn.execute(
             """
             INSERT INTO txn
-              (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name,
+              (id, account_id, category_id, amount, merchant_name, display_name, raw_name,
                date, is_pending, content_hash, category_overridden, category_source,
                display_name_source, needs_review)
-            VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?,'manual',0)
+            VALUES (?,?,?,?,?,?,?,?,0,?,?,?,'manual',0)
             """,
             (
                 txn_id,
                 account["id"],
-                # The owner follows the account, the same rule the importers apply.
-                account["owner_id"],
                 category_id,
                 amount,
                 payee,

@@ -66,11 +66,11 @@ class TransactionListLimitTests(unittest.TestCase):
                     conn.execute(
                         """
                         INSERT INTO txn
-                          (id, account_id, owner_id, category_id, amount, merchant_name,
+                          (id, account_id, category_id, amount, merchant_name,
                            display_name, raw_name, date, is_pending, trashed_at)
-                        VALUES (?, ?, ?, NULL, ?, 'Merchant', 'Merchant', 'Merchant', ?, 0, NULL)
+                        VALUES (?, ?, NULL, ?, 'Merchant', 'Merchant', 'Merchant', ?, 0, NULL)
                         """,
-                        (str(uuid.uuid4()), account_id, SHARED_OWNER_ID, 10.0 + i, f"2026-04-{(i % 28) + 1:02d}"),
+                        (str(uuid.uuid4()), account_id, 10.0 + i, f"2026-04-{(i % 28) + 1:02d}"),
                     )
         return account_id
 

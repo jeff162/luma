@@ -31,6 +31,7 @@ from backend.db.database import (
     reset_current_db_path,
     set_current_db_path,
 )
+from backend.services.account_groups import group_owner_sql
 from backend.services.categorizer import (
     PreparedRules,
     categorize_transaction,
@@ -97,10 +98,10 @@ class CategorizerPerfContractTests(unittest.TestCase):
         txn_id = str(uuid.uuid4())
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                """INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                    display_name, raw_name, date, is_pending, category_overridden, trashed_at)
-                   VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, 0, 0, NULL)""",
-                (txn_id, account_id, SHARED_OWNER_ID, amount, merchant, merchant, merchant, date),
+                   VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 0, 0, NULL)""",
+                (txn_id, account_id, amount, merchant, merchant, merchant, date),
             )
         return txn_id
 
@@ -132,7 +133,8 @@ class CategorizerPerfContractTests(unittest.TestCase):
             rules = load_categorization_rules(conn)
             rule_tags_by_id = load_rule_tags_by_id(conn)
             txns = conn.execute(
-                "SELECT merchant_name, raw_name, display_name, amount, owner_id, account_id FROM txn"
+                f"SELECT merchant_name, raw_name, display_name, amount, {group_owner_sql('t.account_id')} AS owner_id, "
+                "account_id FROM txn t"
             ).fetchall()
             self.assertEqual(len(txns), TXN_COUNT)
             for t in txns:
@@ -163,7 +165,10 @@ class CategorizerPerfContractTests(unittest.TestCase):
             )
             rules = load_categorization_rules(conn)
             prepared = PreparedRules(rules)
-            rows = conn.execute("SELECT merchant_name, raw_name, amount, owner_id, account_id FROM txn").fetchall()
+            rows = conn.execute(
+                f"SELECT merchant_name, raw_name, amount, {group_owner_sql('t.account_id')} AS owner_id, account_id "
+                "FROM txn t"
+            ).fetchall()
             for i, t in enumerate(rows):
                 source_text = "Fuel Stop 12" if i % 3 == 0 else "card purchase"
                 args = (t["merchant_name"], t["raw_name"], t["amount"], conn)

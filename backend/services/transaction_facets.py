@@ -39,7 +39,7 @@ from fastapi import Query
 from fastapi import params as fastapi_params
 from pydantic.fields import FieldInfo
 
-from backend.services.account_groups import group_accounts_sql
+from backend.services.account_groups import group_accounts_sql, owner_accounts_sql
 from backend.services.transaction_attributes import attribute_membership
 from backend.services.transaction_tags import tag_filter_membership_sql
 
@@ -53,7 +53,7 @@ UNCATEGORIZED_CATEGORY_ID = "__uncategorized__"
 UNCATEGORIZED_EXPENSE_CATEGORY_ID = "__uncategorized_expense__"
 UNCATEGORIZED_INCOME_CATEGORY_ID = "__uncategorized_income__"
 
-# The owner facet's first-class unowned bucket, expressed as `owner_id IS NULL`.
+# The owner facet's first-class unowned bucket: the rows of the account groups no one owns.
 UNASSIGNED_OWNER_ID = "unassigned"
 
 
@@ -195,19 +195,14 @@ def group_membership(ids: list[str]) -> Optional[tuple[str, list]]:
 
 
 def owner_membership(ids: list[str]) -> Optional[tuple[str, list]]:
-    # 'unassigned' expresses the first-class unowned bucket as `owner_id IS NULL`. Returning the
-    # inclusion expression is what lets exclude negate it NULL-safely — which is why a NULL owner_id
-    # survives "not owned by X" but *is* removed by "not unassigned": that is the set the user named.
+    # A row's owner is its account group's (`account_groups.owner_accounts_sql`), so membership is a set of
+    # accounts. 'unassigned' names the groups no one owns: "not owned by X" keeps them, and "not
+    # unassigned" removes them, since that is the set the user named.
     if not ids:
         return None
-    if UNASSIGNED_OWNER_ID in ids:
-        other_ids = [i for i in ids if i != UNASSIGNED_OWNER_ID]
-        if other_ids:
-            placeholders = ','.join('?' * len(other_ids))
-            return f"(t.owner_id IS NULL OR t.owner_id IN ({placeholders}))", other_ids
-        return "t.owner_id IS NULL", []
-    placeholders = ','.join('?' * len(ids))
-    return f"t.owner_id IN ({placeholders})", list(ids)
+    owner_ids = [i for i in ids if i != UNASSIGNED_OWNER_ID]
+    accounts = owner_accounts_sql(len(owner_ids), unowned=UNASSIGNED_OWNER_ID in ids)
+    return f"t.account_id IN {accounts}", owner_ids
 
 
 # Matched case-insensitively (`COLLATE NOCASE`), because the same merchant is routinely spelled several

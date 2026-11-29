@@ -78,7 +78,7 @@ from backend.services.categorizer import (
 from backend.services import rule_alerts, rule_conflicts
 from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
 from backend.services.txn_trash import restore_txns
-from backend.services.account_groups import set_account_parent
+from backend.services.account_groups import group_owner_sql, joined_group_owner_sql, set_account_parent
 from backend.services.import_evidence import (
     EVIDENCE_ROLE_CATEGORICAL,
     EVIDENCE_ROLE_DESCRIPTIVE,
@@ -929,13 +929,12 @@ def _insert_imported_transaction(conn, batch_id: str, payload: dict, *, flag_for
     evidence = held_payload_evidence(payload)
     conn.execute("""
         INSERT INTO txn
-          (id, account_id, owner_id, category_id, amount, merchant_name,
+          (id, account_id, category_id, amount, merchant_name,
            display_name, raw_name, date, posted_date, is_pending, content_hash, import_evidence_json, import_batch_id, imported_category, notes, category_overridden, category_source, display_name_source, source_transaction_id, external_transaction_id, needs_review)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (
         txn_id,
         payload.get("account_id"),
-        payload.get("owner_id"),
         payload.get("category_id"),
         payload.get("amount"),
         payload.get("merchant_name"),
@@ -1491,7 +1490,7 @@ class _RuleSuggestionReviewScope:
                 t.id,
                 t.date,
                 COALESCE(a.parent_account_id, t.account_id) AS account_id,
-                t.owner_id,
+                o.id AS owner_id,
                 t.amount,
                 t.merchant_name,
                 t.display_name,
@@ -1507,7 +1506,7 @@ class _RuleSuggestionReviewScope:
             FROM txn t
             {self.batch_join}
             LEFT JOIN account a ON a.id = t.account_id
-            LEFT JOIN owner o ON o.id = t.owner_id
+            LEFT JOIN owner o ON o.id = {group_owner_sql("t.account_id")}
             WHERE {self.txn_filter}
               -- 'manual' counts rows the user reconciled toward the suggestion, like the matching-rows report
               AND t.category_source IN ('import', 'manual')
@@ -2101,7 +2100,8 @@ def _build_rule_suggestion_response(conn, rows, review_state: dict, selected_own
             owner_by_row_id.update(
                 (str(row["id"]), row["owner_id"])
                 for row in conn.execute(
-                    "SELECT id, owner_id FROM txn WHERE id IN (SELECT value FROM json_each(?))",
+                    f"SELECT t.id, {group_owner_sql('t.account_id')} AS owner_id FROM txn t "
+                    "WHERE t.id IN (SELECT value FROM json_each(?))",
                     (json.dumps(unseen_row_ids),),
                 )
             )
@@ -2831,7 +2831,8 @@ def stamp_batch_rule_effects(conn, batch_id: str) -> None:
     rule_tags_by_id = load_rule_tags_by_id(conn)
     needs_source_text = any(r["match_source_text"] for r in rules)
     rows = conn.execute(
-        """SELECT t.id, t.date, t.merchant_name, t.display_name, t.raw_name, t.amount, t.owner_id, t.account_id,
+        f"""SELECT t.id, t.date, t.merchant_name, t.display_name, t.raw_name, t.amount,
+                  {joined_group_owner_sql()} AS owner_id, t.account_id,
                   t.import_evidence_json, COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
                   COALESCE(p.type, a.type) AS effective_account_type
            FROM   txn t
@@ -2894,8 +2895,8 @@ def _adopt_batch_file_labels(conn, batch_id: str, txn_ids: Optional[list[str]] =
         row_params = list(txn_ids)
     rows = conn.execute(
         f"""
-        SELECT id, imported_category, owner_id, account_id, category_source
-        FROM   txn
+        SELECT id, imported_category, {group_owner_sql("t.account_id")} AS owner_id, account_id, category_source
+        FROM   txn t
         WHERE  import_batch_id = ?
           AND  imported_category IS NOT NULL
           AND  TRIM(imported_category) <> ''
@@ -2991,9 +2992,10 @@ def _set_batch_imported_category_usage(conn, batch_id: str, is_enabled: bool) ->
         )
         if snapshot.get("apply_categorization", True):
             uncategorized_rows = conn.execute(
-                """
-                SELECT id, owner_id, account_id, amount, merchant_name, display_name, raw_name, import_evidence_json
-                FROM   txn
+                f"""
+                SELECT id, {group_owner_sql("t.account_id")} AS owner_id, account_id, amount, merchant_name,
+                       display_name, raw_name, import_evidence_json
+                FROM   txn t
                 WHERE  import_batch_id = ?
                   AND  category_id IS NULL
                   AND  category_overridden = 0
@@ -3324,7 +3326,7 @@ def run_import_parsed(
         if created_account_ids:
             placeholders = ",".join("?" * len(set(created_account_ids.values())))
             owner_rows = conn.execute(
-                f"SELECT id, owner_id FROM account WHERE id IN ({placeholders})",
+                f"SELECT a.id, {group_owner_sql('a.id')} AS owner_id FROM account a WHERE a.id IN ({placeholders})",
                 list(set(created_account_ids.values())),
             ).fetchall()
             created_account_owner_map = {
@@ -3335,23 +3337,20 @@ def run_import_parsed(
         effective_map.update(account_map_cfg)
         effective_map.update(created_account_ids)
 
+        # Each account with its group's owner, which owns the rows written to it.
+        account_sql = f"SELECT a.id, {group_owner_sql('a.id')} AS owner_id, a.name FROM account a WHERE a.id = ?"
         fallback_acc = None
         if account_id:
-            fallback_acc = conn.execute(
-                "SELECT id, owner_id, name FROM account WHERE id = ?", (account_id,)
-            ).fetchone()
+            fallback_acc = conn.execute(account_sql, (account_id,)).fetchone()
             if not fallback_acc:
                 raise HTTPException(status_code=400, detail="Account not found")
         elif created_account_ids.get("__single_account__"):
-            fallback_acc = conn.execute(
-                "SELECT id, owner_id, name FROM account WHERE id = ?",
-                (created_account_ids["__single_account__"],)
-            ).fetchone()
+            fallback_acc = conn.execute(account_sql, (created_account_ids["__single_account__"],)).fetchone()
 
         account_cache: dict = {}
         def get_account(aid):
             if aid not in account_cache:
-                r = conn.execute("SELECT id, owner_id, name FROM account WHERE id = ?", (aid,)).fetchone()
+                r = conn.execute(account_sql, (aid,)).fetchone()
                 account_cache[aid] = dict(r) if r else None
             return account_cache[aid]
 
@@ -3902,7 +3901,6 @@ def run_import_parsed(
             name_effects = rule_scalar_effects(rule_effects, fallback_name=display_desc)
             txn_payload = {
                 "account_id": acc["id"],
-                "owner_id": acc["owner_id"],
                 "category_id": cat_id,
                 "amount": amount,
                 "merchant_name": display_desc,
@@ -3981,7 +3979,7 @@ def run_import_parsed(
 
             txn_id = _insert_imported_transaction(
                 conn, batch_id, txn_payload,
-                flag_for_review=txn_payload.get("owner_id") not in unflagged_owner_ids,
+                flag_for_review=acc["owner_id"] not in unflagged_owner_ids,
             )
             sync_rule_tags_for_transaction(conn, txn_id, rule_tag_ids)
             if parsed_date:
@@ -4837,16 +4835,13 @@ def import_held_rows(conn, batch_id: str, row_numbers: Optional[set[int]]) -> di
             not_importable_count += 1
             remaining_rows.append(entry)
             continue
-        # A synced row held before its payload named an owner takes its account's, as every import does.
-        if "owner_id" not in payload:
-            owner = conn.execute(
-                "SELECT owner_id FROM account WHERE id = ?", (payload.get("account_id"),)
-            ).fetchone()
-            payload = {**payload, "owner_id": owner["owner_id"] if owner else None}
-
+        # Flagged by the owner the row has now, its account group's: an owner a held payload recorded may
+        # since have changed.
+        owner = conn.execute(f"SELECT {group_owner_sql('a.id')} AS owner_id FROM account a WHERE a.id = ?",
+                             (payload.get("account_id"),)).fetchone()
         txn_id = _insert_imported_transaction(
             conn, batch_id, payload,
-            flag_for_review=payload.get("owner_id") not in unflagged_owner_ids,
+            flag_for_review=(owner["owner_id"] if owner else None) not in unflagged_owner_ids,
         )
         imported_ids.append(txn_id)
         imported_rows.append(row_number)
@@ -5549,9 +5544,10 @@ def apply_batch_category_mappings(batch_id: str, body: BatchCategoryMappingApply
 
         categorized_by_rules = 0
         if snapshot.get("apply_categorization", True):
-            uncategorized_rows = conn.execute("""
-                SELECT id, owner_id, account_id, amount, merchant_name, display_name, raw_name, import_evidence_json
-                FROM   txn
+            uncategorized_rows = conn.execute(f"""
+                SELECT id, {group_owner_sql("t.account_id")} AS owner_id, account_id, amount, merchant_name,
+                       display_name, raw_name, import_evidence_json
+                FROM   txn t
                 WHERE  import_batch_id = ?
                   AND  category_id IS NULL
                   AND  category_overridden = 0
@@ -5771,14 +5767,14 @@ def _rule_suggestion_matching_rows(conn, scope: _RuleSuggestionReviewScope, body
             t.category_source,
             t.import_evidence_json,
             COALESCE(a.parent_account_id, t.account_id) AS account_id,
-            t.owner_id,
+            o.id AS owner_id,
             COALESCE(a.display_name, a.name) AS account_name,
             o.name AS owner_name
         FROM txn t
         {scope.batch_join}
         LEFT JOIN account a ON a.id = t.account_id
         LEFT JOIN account p ON p.id = a.parent_account_id
-        LEFT JOIN owner o ON o.id = t.owner_id
+        LEFT JOIN owner o ON o.id = {joined_group_owner_sql()}
         WHERE {scope.txn_filter}
           {row_scope_clause}
           {candidate_source_clause}

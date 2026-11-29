@@ -210,7 +210,6 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
         category_id: str,
         merchant_name: str,
         amount: float,
-        owner_id: str = SHARED_OWNER_ID,
         imported_category: str = "Groceries",
         import_evidence_json: str | None = None,
     ) -> str:
@@ -220,13 +219,12 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, imported_category, date, is_pending, category_overridden, category_source, import_batch_id, import_evidence_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-04-27', 0, 0, 'import', ?, ?)
+                      (id, account_id, category_id, amount, merchant_name, display_name, raw_name, imported_category, date, is_pending, category_overridden, category_source, import_batch_id, import_evidence_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2026-04-27', 0, 0, 'import', ?, ?)
                     """,
                     (
                         txn_id,
                         account_id,
-                        owner_id,
                         category_id,
                         amount,
                         merchant_name,
@@ -249,13 +247,12 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
                     conn.execute(
                         """
                         INSERT INTO txn
-                          (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, imported_category, date, is_pending, category_overridden, category_source, import_batch_id)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'import', ?)
+                          (id, account_id, category_id, amount, merchant_name, display_name, raw_name, imported_category, date, is_pending, category_overridden, category_source, import_batch_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'import', ?)
                         """,
                         (
                             txn_id,
                             account_id,
-                            SHARED_OWNER_ID,
                             category_id,
                             amount,
                             merchant_name,
@@ -818,7 +815,6 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
             self._insert_import_transaction(
                 batch_id=batch_id,
                 account_id=account_a,
-                owner_id=owner_a,
                 category_id=payment,
                 imported_category="FixtureCardPayment",
                 merchant_name="Riverstone",
@@ -828,7 +824,6 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
             self._insert_import_transaction(
                 batch_id=batch_id,
                 account_id=account_b,
-                owner_id=owner_b,
                 category_id=payment,
                 imported_category="FixtureCardPayment",
                 merchant_name="Riverstone",
@@ -837,7 +832,6 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
         self._insert_import_transaction(
             batch_id=batch_id,
             account_id=account_b,
-            owner_id=owner_b,
             category_id=membership,
             imported_category="FixtureMembership",
             merchant_name="Riverstone",
@@ -908,7 +902,6 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
             self._insert_import_transaction(
                 batch_id=batch_id,
                 account_id=account_a,
-                owner_id=owner_a,
                 category_id=pharmacy,
                 imported_category="FixturePharmacy",
                 merchant_name="Walgreens",
@@ -918,7 +911,6 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
             self._insert_import_transaction(
                 batch_id=batch_id,
                 account_id=account_b,
-                owner_id=owner_b,
                 category_id=pharmacy,
                 imported_category="FixturePharmacy",
                 merchant_name="WALGREENS #13081",
@@ -1011,12 +1003,12 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
         batch_id = self._insert_import_batch()
         for _ in range(2):
             self._insert_import_transaction(
-                batch_id=batch_id, account_id=account_a, owner_id=owner_a, category_id=household,
+                batch_id=batch_id, account_id=account_a, category_id=household,
                 imported_category="FixtureHouseholdScope", merchant_name="Northgate Drug", amount=25,
             )
         for amount in (10, 20, 20):
             self._insert_import_transaction(
-                batch_id=batch_id, account_id=account_b, owner_id=owner_b, category_id=pharmacy,
+                batch_id=batch_id, account_id=account_b, category_id=pharmacy,
                 imported_category="FixturePharmacyScope", merchant_name="Northgate Drug", amount=amount,
             )
 
@@ -1047,7 +1039,7 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
             account_id = self._insert_account(account_name, owner_id)
             for _ in range(2):
                 self._insert_import_transaction(
-                    batch_id=batch_id, account_id=account_id, owner_id=owner_id, category_id=category_id,
+                    batch_id=batch_id, account_id=account_id, category_id=category_id,
                     imported_category=category_id, merchant_name=merchant, amount=30,
                 )
         return owner_a, owner_b
@@ -1190,7 +1182,6 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
             self._insert_import_transaction(
                 batch_id=batch_id,
                 account_id=account_a,
-                owner_id=owner_a,
                 category_id=payment,
                 imported_category="FixtureCardPaymentBroaden",
                 merchant_name="Riverstone",
@@ -1200,7 +1191,6 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
             self._insert_import_transaction(
                 batch_id=batch_id,
                 account_id=account_b,
-                owner_id=owner_b,
                 category_id=payment,
                 imported_category="FixtureCardPaymentBroaden",
                 merchant_name="Riverstone",
@@ -1209,7 +1199,6 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
         self._insert_import_transaction(
             batch_id=batch_id,
             account_id=account_b,
-            owner_id=owner_b,
             category_id=membership,
             imported_category="FixtureMembershipBroaden",
             merchant_name="Riverstone",

@@ -87,10 +87,10 @@ class ReportSignFiltersTests(unittest.TestCase):
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
-                    VALUES (?, ?, ?, ?, ?, 'Fixture Merchant', 'Fixture Merchant', 'Fixture Merchant', ?, 0, 0)
+                      (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
+                    VALUES (?, ?, ?, ?, 'Fixture Merchant', 'Fixture Merchant', 'Fixture Merchant', ?, 0, 0)
                     """,
-                    (txn_id, account_id, SHARED_OWNER_ID, category_id, amount, date),
+                    (txn_id, account_id, category_id, amount, date),
                 )
 
     def _insert_uncategorized_transaction(self, *, account_id: str, amount: float, date: str) -> None:
@@ -100,10 +100,10 @@ class ReportSignFiltersTests(unittest.TestCase):
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
-                    VALUES (?, ?, ?, NULL, ?, 'Fixture Merchant', 'Fixture Merchant', 'Fixture Merchant', ?, 0, 0)
+                      (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
+                    VALUES (?, ?, NULL, ?, 'Fixture Merchant', 'Fixture Merchant', 'Fixture Merchant', ?, 0, 0)
                     """,
-                    (txn_id, account_id, SHARED_OWNER_ID, amount, date),
+                    (txn_id, account_id, amount, date),
                 )
 
     # --- A leaf whose `category_type` is NULL takes its group's -------------------------------

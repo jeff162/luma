@@ -876,11 +876,11 @@ class SyncPeriodCardTests(unittest.TestCase):
             )
             conn.execute(
                 """
-                INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name,
+                INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name,
                                  date, import_batch_id)
-                VALUES ('csv-txn', ?, ?, ?, ?, ?, ?, ?, 'csvb')
+                VALUES ('csv-txn', ?, ?, ?, ?, ?, ?, 'csvb')
                 """,
-                (account_id, SHARED_OWNER_ID, amount, name, name, name, day),
+                (account_id, amount, name, name, name, day),
             )
 
     def test_sync_soft_flags_a_cross_account_duplicate_on_its_card(self):

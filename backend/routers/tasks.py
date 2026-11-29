@@ -66,6 +66,7 @@ from backend.services import (
     closed_accounts, crypto_service, group_primary, proxy_certificate, rule_alerts, rule_conflicts, update_check,
     wallet_pairs,
 )
+from backend.services.account_groups import group_owner_sql
 from backend.services.preferences import get_preferences, set_preference
 from backend.services.connection_mapping import unmapped_count
 from backend.services.recurring_detection import overdue_owed_rescan_count, series_shown_under_lens, transfer_review
@@ -533,7 +534,7 @@ def security_tasks(request: Request | None) -> list[dict]:
 def _uncategorized_count(conn, lens: list[str] | None = None) -> int:
     clauses = [
         "t.category_id IS NULL", "t.is_pending = 0", "t.trashed_at IS NULL",
-        "(t.owner_id IS NULL OR t.owner_id NOT IN (SELECT id FROM owner WHERE count_uncategorized_in_tasks = 0))",
+        f"COALESCE({group_owner_sql('t.account_id')}, '') NOT IN (SELECT id FROM owner WHERE count_uncategorized_in_tasks = 0)",
     ]
     params: list = []
     member = owner_membership(lens or [])

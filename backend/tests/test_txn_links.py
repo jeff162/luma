@@ -62,10 +62,10 @@ class TxnLinkTests(unittest.TestCase):
         txn_id = str(uuid.uuid4())
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name,
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name,
                                     raw_name, date, is_pending)
-                   VALUES (?, 'acct', ?, ?, ?, ?, ?, '2024-11-19', 0)""",
-                (txn_id, SHARED_OWNER_ID, amount, name, name, name),
+                   VALUES (?, 'acct', ?, ?, ?, ?, '2024-11-19', 0)""",
+                (txn_id, amount, name, name, name),
             )
         return txn_id
 

@@ -145,10 +145,10 @@ class SyncDedupeTests(unittest.TestCase):
             )
             for i, (day, amount, text) in enumerate(rows):
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name,"
+                    "INSERT INTO txn (id, account_id, amount, merchant_name, display_name,"
                     " raw_name, date, is_pending, content_hash, import_batch_id, import_evidence_json)"
-                    " VALUES (?,?,?,?,?,?,?,?,0,?, 'b-csv', ?)",
-                    (f"csv-{i}", self.CSV_ACCOUNT, SHARED_OWNER_ID, amount, text, text, text, day,
+                    " VALUES (?,?,?,?,?,?,?,0,?, 'b-csv', ?)",
+                    (f"csv-{i}", self.CSV_ACCOUNT, amount, text, text, text, day,
                      f"csvhash-{i}",
                      json.dumps({"account": {"header": "Account", "value": "CREDIT CARD (...4103)"}})),
                 )
@@ -214,10 +214,9 @@ class SyncDedupeTests(unittest.TestCase):
                 "INSERT INTO account (id, name, display_name, type, owner_id)"
                 " VALUES ('acct-other', 'Other card', 'Other card', 'credit', ?)", (SHARED_OWNER_ID,))
             conn.execute(
-                "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name,"
-                " date, is_pending, content_hash) VALUES ('held-pending', 'acct-other', ?, -21.25,"
-                " 'Lakeside Grill', 'Lakeside Grill', 'LAKESIDE GRILL', '2026-07-12', 1, 'h-pending')",
-                (SHARED_OWNER_ID,))
+                "INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name,"
+                " date, is_pending, content_hash) VALUES ('held-pending', 'acct-other', -21.25,"
+                " 'Lakeside Grill', 'Lakeside Grill', 'LAKESIDE GRILL', '2026-07-12', 1, 'h-pending')")
         self._map("existing")
         res = self._sync([self._synced("p1", "2026-07-13", -21.25, "Lakeside Grill", "LAKESIDE GRILL")])
         self.assertEqual((res["added"], res["deduped"]), (1, 0))

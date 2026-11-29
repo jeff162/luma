@@ -88,10 +88,10 @@ class CategoryGroupNameUniquenessTests(unittest.IsolatedAsyncioTestCase):
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending)
-                    VALUES (?, ?, ?, NULL, 5.00, 'Merchant', 'Merchant', 'Merchant', '2026-01-02', 0)
+                      (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending)
+                    VALUES (?, ?, NULL, 5.00, 'Merchant', 'Merchant', 'Merchant', '2026-01-02', 0)
                     """,
-                    (txn_id, account_id, SHARED_OWNER_ID),
+                    (txn_id, account_id),
                 )
         return txn_id
 

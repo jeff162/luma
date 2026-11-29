@@ -107,10 +107,10 @@ class _ReissuedCardFixture(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 """INSERT INTO txn
-                     (id, account_id, owner_id, category_id, amount, merchant_name, display_name,
+                     (id, account_id, category_id, amount, merchant_name, display_name,
                       raw_name, date, is_pending, category_overridden)
-                   VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, 0, 0)""",
-                (txn_id, account_id, SHARED_OWNER_ID, amount, name, name, name, date),
+                   VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 0, 0)""",
+                (txn_id, account_id, amount, name, name, name, date),
             )
         return txn_id
 

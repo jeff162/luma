@@ -37,6 +37,7 @@ from pydantic import BaseModel
 from backend.app_logging import log_error, log_warning
 from backend.db.database import get_db, refresh_planner_statistics
 from backend.db.demo_data import is_demo_data_loaded
+from backend.services.account_groups import group_owner_sql
 from backend.services.restore_state import require_no_pending_restore
 from backend.services import connection_log, crypto_service, rule_alerts, rule_conflicts
 from backend.services.connection_names import card_title, connection_display_name, nicknamed_connections
@@ -396,7 +397,7 @@ def _write_sync_diagnostics(conn, rows: list[dict]) -> None:
 
 
 def record_sync_duplicate(conn, *, batch_id: str, txn: dict, merchant_name, content_hash: str,
-                          evidence_json, verdict, account_id: str, owner_id, source_label: str) -> None:
+                          evidence_json, verdict, account_id: str, source_label: str) -> None:
     """Persist a hard-rejected synced row into its card's duplicate report, through the *same* writer a
     CSV import uses — so the existing per-batch report, "Import anyway", and Restore all work on a sync
     card with no changes.
@@ -430,7 +431,6 @@ def record_sync_duplicate(conn, *, batch_id: str, txn: dict, merchant_name, cont
         # miss (the provider id) are named there.
         "txn_payload": {
             "account_id": account_id,
-            "owner_id": owner_id,
             "date": txn["date"],
             "posted_date": txn.get("posted_date"),
             "amount": txn["amount"],
@@ -1019,9 +1019,10 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
         needs_source_text = any(rule["match_source_text"] for rule in rules)
         unflagged_owner_ids = owners_not_flagging(conn)
 
+        # With its group's owner, which owns the rows written to it.
         def _account_for(external_account_id):
             return conn.execute(
-                "SELECT id, owner_id FROM account WHERE external_account_id = ?",
+                f"SELECT a.id, {group_owner_sql('a.id')} AS owner_id FROM account a WHERE a.external_account_id = ?",
                 (external_account_id,),
             ).fetchone()
 
@@ -1298,7 +1299,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 record_sync_duplicate(
                     conn, batch_id=card_id, txn=t, merchant_name=merchant_name,
                     content_hash=content_hash, evidence_json=evidence_json, verdict=verdict,
-                    account_id=acc["id"], owner_id=acc["owner_id"], source_label=source_label,
+                    account_id=acc["id"], source_label=source_label,
                 )
                 deduped += 1
                 cards_touched.add(card_id)
@@ -1320,16 +1321,16 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             conn.execute(
                 """
                 INSERT INTO txn
-                    (id, external_transaction_id, account_id, owner_id, category_id, category_source,
+                    (id, external_transaction_id, account_id, category_id, category_source,
                      amount, merchant_name, display_name, raw_name, date, posted_date, is_pending,
                      display_name_source, content_hash, import_evidence_json, import_batch_id,
                      suspect_duplicate_of, suspect_duplicate_reason, needs_review)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 # A rule is the only thing that can categorize a synced row, so its provenance is `rule`
                 # whenever a category was set — the same stamp the CSV import writes, which is what the
                 # row's "Categorized by" line reads.
-                (txn_id, t["external_transaction_id"], acc["id"], acc["owner_id"], cat_id,
+                (txn_id, t["external_transaction_id"], acc["id"], cat_id,
                  "rule" if cat_id else None, t["amount"],
                  merchant_name, display_name, t["raw_name"], t["date"], t.get("posted_date"),
                  1 if t["is_pending"] else 0, display_name_source, content_hash, evidence_json, card_id,

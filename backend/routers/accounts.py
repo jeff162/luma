@@ -63,7 +63,9 @@ from backend.services.account_references import (
 from backend.services.account_balances import (
     balance_checks, current_balances, delete_manual_balance, manual_balances, record_manual_balance,
 )
-from backend.services.account_groups import effective_account_id, group_accounts_sql, make_root, set_account_parent
+from backend.services.account_groups import (
+    effective_account_id, group_accounts_sql, group_owner_sql, make_root, set_account_parent,
+)
 from backend.services.balance_totals import (
     HISTORY_FLAG_KIND, account_history_flag, any_balance_stated, balance_totals_by_day, balance_totals_by_month,
     balance_totals_on, history_flag_key, history_flags,
@@ -233,6 +235,13 @@ def _get_child_count(conn, account_id: str) -> int:
         "SELECT COUNT(*) FROM account WHERE parent_account_id = ? AND trashed_at IS NULL",
         (account_id,),
     ).fetchone()[0]
+
+
+def _group_owner(conn, account_id: str) -> Optional[str]:
+    """The owner of the account's group, which owns its rows."""
+    row = conn.execute(f"SELECT {group_owner_sql('a.id')} AS owner_id FROM account a WHERE a.id = ?",
+                       (account_id,)).fetchone()
+    return row["owner_id"] if row else None
 
 
 def _assert_owner_exists(conn, owner_id: Optional[str]) -> Optional[str]:
@@ -526,16 +535,13 @@ def update_account(account_id: str, body: AccountUpdate):
             conn.execute("UPDATE account SET closed_on = ? WHERE id = ?", (closed_on, account_id))
 
         if body.owner_id is not None:
+            # Read from the group root, as the exclusion is: the root's owner owns every member's rows.
+            if acc["parent_account_id"]:
+                raise HTTPException(status_code=400, detail="Set this on the group's top account")
             owner_val = _assert_owner_exists(conn, body.owner_id if body.owner_id != "" else None)
             settings_changed = settings_changed or owner_val != acc["owner_id"]
             conn.execute(
                 "UPDATE account SET owner_id = ? WHERE id = ?",
-                (owner_val, account_id),
-            )
-            # Account ownership is the default source of truth for imported rows, so
-            # historical transactions stay aligned when the account owner changes.
-            conn.execute(
-                "UPDATE txn SET owner_id = ? WHERE account_id = ?",
                 (owner_val, account_id),
             )
     if settings_changed:
@@ -841,6 +847,7 @@ def attach_account(account_id: str, body: AccountAttachRequest):
             raise HTTPException(status_code=400, detail="An account group cannot be merged into itself")
 
         target_display_name = parent["display_name"] or parent["name"]
+        owner_before = _group_owner(conn, account["id"])
         set_account_parent(conn, group_member_ids, parent["id"])
         # A whole group merged in takes the target's root, and its series keys go with it. A member moved out
         # of another group takes none: they stay with the group it left (`services/group_root_change.py`).
@@ -864,6 +871,9 @@ def attach_account(account_id: str, body: AccountAttachRequest):
         scan_scope_for_cross_account_duplicates(conn, affected_ids)
         promote_in_group_suspects_to_confirmed(conn, affected_ids)
         clear_account_pair_distinct_for_merge(conn, affected_ids)
+    # The moved rows now belong to the target group's owner, which a shared group can make a different one.
+    if owner_before != parent["owner_id"]:
+        settle_account_change(group_member_ids)
     settle_owed_rescans()
     return {"ok": True}
 
@@ -899,9 +909,13 @@ def detach_account(account_id: str):
                 (parent_id, account_id),
             ).fetchall()
             remaining_group_ids.extend(str(row["id"]) for row in sibling_rows)
+        owner_before = _group_owner(conn, account_id)
         set_account_parent(conn, [account_id], None)
         conn.execute("UPDATE account SET display_name = name, trashed_at = NULL WHERE id = ?", (account_id,))
         restored = restore_auto_merged_after_detach(conn, account_id, remaining_group_ids)
+    # Out of the group its rows are its own owner's again.
+    if owner_before != account["owner_id"]:
+        settle_account_change([account_id])
     settle_owed_rescans()
     return {"ok": True, "restored_count": restored}
 

@@ -95,10 +95,10 @@ class RuleSourceTextMatchTests(unittest.TestCase):
         txn_id = str(uuid.uuid4())
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                """INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                    display_name, raw_name, date, is_pending, category_overridden, import_evidence_json, trashed_at)
-                   VALUES (?, ?, ?, NULL, ?, ?, NULL, ?, '2026-04-26', 0, 0, ?, NULL)""",
-                (txn_id, self.account, SHARED_OWNER_ID, amount, merchant, raw, evidence_json),
+                   VALUES (?, ?, NULL, ?, ?, NULL, ?, '2026-04-26', 0, 0, ?, NULL)""",
+                (txn_id, self.account, amount, merchant, raw, evidence_json),
             )
         return txn_id
 

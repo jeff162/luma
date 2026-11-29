@@ -42,7 +42,9 @@ from typing import NamedTuple
 
 from backend.app_logging import log_error
 from backend.db.database import get_db
-from backend.services.account_groups import effective_account_id_sql, replace_account_token
+from backend.services.account_groups import (
+    effective_account_id_sql, group_owner_sql, joined_group_owner_sql, replace_account_token,
+)
 from backend.services.categorizer import rule_matches_row, rule_scope_account_sql, rule_specificity_order_sql
 from backend.services.excluded_categories import money_movement_sql
 from backend.services.link_held_rows import second_record_txn_ids_sql
@@ -109,9 +111,9 @@ _AUTO_SCAN_MIN_INTERVAL_HOURS = 20.0
 # `UNASSIGNED_OWNER_ID` stands for a row with no owner, as in the owner facet. Two subqueries rather than one OR, so
 # the linked-row half keeps `idx_txn_recurring`.
 SERIES_OWNERS_SQL = f"""
-    (SELECT group_concat(DISTINCT COALESCE(t.owner_id, '{UNASSIGNED_OWNER_ID}')) FROM txn t
+    (SELECT group_concat(DISTINCT COALESCE({group_owner_sql("t.account_id")}, '{UNASSIGNED_OWNER_ID}')) FROM txn t
      WHERE  t.recurring_series_id = s.id AND t.trashed_at IS NULL) AS linked_owner_ids,
-    (SELECT group_concat(DISTINCT COALESCE(t.owner_id, '{UNASSIGNED_OWNER_ID}')) FROM txn t
+    (SELECT group_concat(DISTINCT COALESCE({group_owner_sql("t.account_id")}, '{UNASSIGNED_OWNER_ID}')) FROM txn t
      WHERE  s.suppressed_member_ids IS NOT NULL
        AND  t.id IN (SELECT value FROM json_each(s.suppressed_member_ids))) AS suppressed_owner_ids
 """
@@ -194,7 +196,7 @@ _POOL_SQL = """
            COALESCE(p.type, a.type) AS effective_account_type,
            t.category_id, t.category_source, t.amount, t.date,
            t.merchant_name, t.display_name, t.raw_name,
-           t.owner_id, t.import_evidence_json,
+           {owner} AS owner_id, t.import_evidence_json,
            -- Whether the row is money movement rather than spending or income
            -- (excluded_categories.money_movement_sql). Carried on the pool because transfer pairing is
            -- gated on it (services/transfer_pairs.py) and re-querying per row would turn one scan into
@@ -217,7 +219,8 @@ def _pool_sql(conn: sqlite3.Connection) -> tuple[str, tuple]:
     row counts (`services/link_held_rows.py`): the counted row carries the series, and the second record
     would surface the same obligation again as money movement. Its parameters follow the cutoff."""
     second_records, params = second_record_txn_ids_sql()
-    return _POOL_SQL.format(second_records=second_records, money_movement=money_movement_sql(conn, "c", "pc")), params
+    return _POOL_SQL.format(second_records=second_records, money_movement=money_movement_sql(conn, "c", "pc"),
+                            owner=joined_group_owner_sql()), params
 
 
 def _money_movement_where(conn: sqlite3.Connection) -> str:

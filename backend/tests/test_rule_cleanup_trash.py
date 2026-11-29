@@ -53,9 +53,9 @@ class RuleCleanupTrashTests(unittest.TestCase):
         tid = str(uuid.uuid4())
         with self._use_db(), get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name, date, is_pending)
-                   VALUES (?, 'acc', ?, 5.00, ?, ?, ?, ?, 0)""",
-                (tid, SHARED_OWNER_ID, merchant, merchant, merchant, d),
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name, date, is_pending)
+                   VALUES (?, 'acc', 5.00, ?, ?, ?, ?, 0)""",
+                (tid, merchant, merchant, merchant, d),
             )
         return tid
 
@@ -150,9 +150,9 @@ class RuleCleanupTrashTests(unittest.TestCase):
                 """INSERT INTO import_batch (id, filename, imported_at, row_count, skipped_count, deduped_count, status, use_imported_categories)
                    VALUES ('b1', 'f.csv', datetime('now'), 1, 0, 0, 'complete', 0)""")
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name, date, is_pending, import_batch_id)
-                   VALUES (?, 'acc', ?, 5.00, 'Amazon Prime', 'Amazon Prime', 'Amazon Prime', '2025-03-03', 0, 'b1')""",
-                (tid, SHARED_OWNER_ID))
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name, date, is_pending, import_batch_id)
+                   VALUES (?, 'acc', 5.00, 'Amazon Prime', 'Amazon Prime', 'Amazon Prime', '2025-03-03', 0, 'b1')""",
+                (tid,))
         rid = self._rule("amazon")["id"]
         with self._use_db(), get_db() as conn:
             stamp_batch_rule_effects(conn, "b1")

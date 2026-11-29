@@ -28,6 +28,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Iterable, Optional
 
+from backend.services.account_groups import joined_group_owner_sql
 from backend.services.categorizer import (
     PreparedRules,
     bump_rule_effect_dates,
@@ -62,7 +63,8 @@ def record_arrivals(conn: sqlite3.Connection, txn_ids: Iterable[str]) -> None:
     for start in range(0, len(ids), _ID_CHUNK):
         chunk = ids[start:start + _ID_CHUNK]
         rows = conn.execute(
-            f"""SELECT t.id, t.date, t.amount, t.owner_id, t.account_id, t.merchant_name, t.raw_name,
+            f"""SELECT t.id, t.date, t.amount, {joined_group_owner_sql()} AS owner_id, t.account_id, t.merchant_name,
+                       t.raw_name,
                        t.import_evidence_json,
                        COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
                        COALESCE(p.type, a.type)                    AS effective_account_type

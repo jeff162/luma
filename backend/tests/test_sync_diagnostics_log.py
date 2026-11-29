@@ -635,10 +635,10 @@ class SyncDiagnosticsLogTests(unittest.TestCase):
                 "VALUES ('other-card', 'Other Bank', 'connection_sync', 'conn-2')"
             )
             conn.execute(
-                "INSERT INTO txn (id, external_transaction_id, account_id, owner_id, amount, merchant_name,"
+                "INSERT INTO txn (id, external_transaction_id, account_id, amount, merchant_name,"
                 " raw_name, date, is_pending, import_batch_id)"
-                " VALUES ('t-pre', ?, 'a1', ?, 1.0, 'x', 'x', '2026-08-09', 0, 'other-card')",
-                (f"{self.EXTERNAL_ACCOUNT_ID}-dup", SHARED_OWNER_ID),
+                " VALUES ('t-pre', ?, 'a1', 1.0, 'x', 'x', '2026-08-09', 0, 'other-card')",
+                (f"{self.EXTERNAL_ACCOUNT_ID}-dup",),
             )
         collide = dict(self._txn("t1"))
         collide["external_transaction_id"] = f"{self.EXTERNAL_ACCOUNT_ID}-dup"

@@ -128,8 +128,8 @@ class NeedsReviewTests(unittest.TestCase):
         manual = str(uuid.uuid4())
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                "INSERT INTO txn (id, account_id, owner_id, amount, date) VALUES (?, ?, ?, 5.0, '2026-04-11')",
-                (manual, self.account, SHARED_OWNER_ID),
+                "INSERT INTO txn (id, account_id, amount, date) VALUES (?, ?, 5.0, '2026-04-11')",
+                (manual, self.account),
             )
         self.assertEqual(self._needs_review(imported), 1)
         self.assertEqual(self._needs_review(manual), 0)

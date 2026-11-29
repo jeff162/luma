@@ -109,6 +109,7 @@ from backend.services.restore_state import (
     set_restore_state,
 )
 from backend.routers.transactions import transaction_list_filters, transaction_list_scope
+from backend.services.account_groups import joined_group_owner_sql
 from backend.services.transaction_facets import TransactionFacets
 from backend.services.txn_splits import txn_effective_sql
 
@@ -513,7 +514,7 @@ def export_transactions_csv(
                 LEFT JOIN account  p ON p.id  = a.parent_account_id
                 LEFT JOIN category c ON c.id  = t.category_id
                 LEFT JOIN category pc ON pc.id = c.parent_id
-                LEFT JOIN owner    o ON o.id  = t.owner_id
+                LEFT JOIN owner    o ON o.id  = {joined_group_owner_sql()}
                 {where}
                 ORDER  BY {order_by}
             """, params):
@@ -624,7 +625,7 @@ BACKUP_SECTIONS = (
     # the ledger as a live transaction. The coverage test compares this list with the table, column by
     # column, so a column added later fails the suite until it is named here.
     ("transactions", "txn",
-     "SELECT id, external_transaction_id, source_transaction_id, account_id, owner_id, "
+     "SELECT id, external_transaction_id, source_transaction_id, account_id, "
      "category_id, amount, merchant_name, display_name, display_name_source, raw_name, date, "
      "posted_date, is_pending, category_overridden, category_source, imported_category, notes, "
      "content_hash, import_evidence_json, needs_review, recurring_series_id, is_split, import_batch_id, "
@@ -1785,7 +1786,6 @@ _RESTORE_NULLIFY = (
     ("import_batch", "connection_id", "connection"),
     ("recurring_series", "category_id", "category"),
     ("recurring_series", "account_id", "account"),
-    ("txn", "owner_id", "owner"),
     ("txn", "category_id", "category"),
     ("txn", "import_batch_id", "import_batch"),
     ("txn", "recurring_series_id", "recurring_series"),

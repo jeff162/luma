@@ -32,6 +32,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Iterable
 
+from backend.services.account_groups import joined_group_owner_sql
 from backend.services import rule_overlaps
 from backend.services.categorizer import (
     PreparedRules,
@@ -45,7 +46,8 @@ from backend.services.categorizer import (
 # Ids per statement, since one statement can bind only so many values.
 _ID_CHUNK = 500
 
-_ROW_COLUMNS = """t.id, t.date, t.amount, t.owner_id, t.account_id, t.merchant_name, t.raw_name,
+_ROW_COLUMNS = f"""t.id, t.date, t.amount, {joined_group_owner_sql()} AS owner_id, t.account_id, t.merchant_name,
+                  t.raw_name,
                   t.import_evidence_json,
                   COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
                   COALESCE(p.type, a.type)                    AS effective_account_type"""

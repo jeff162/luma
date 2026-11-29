@@ -71,6 +71,32 @@ def group_accounts_sql(roots: str) -> str:
     return f"(SELECT id FROM account WHERE COALESCE(parent_account_id, id) {roots})"
 
 
+def group_owner_sql(account_expr: str) -> str:
+    """The owner of the group `account_expr` belongs to, as a SQL scalar: its root's owner, which is a
+    transaction's owner (`docs/data-model.md` -> *Owners*). A member's own `owner_id` lies dormant until
+    it is detached, as its other root-read settings do. `account_expr` must not be a bare column of an
+    `account` row in the enclosing query, which the subquery's own `account` would capture; alias it."""
+    return f"(SELECT owner_id FROM account WHERE id = {effective_account_id_sql(account_expr)})"
+
+
+def joined_group_owner_sql(member: str = "a", parent: str = "p") -> str:
+    """:func:`group_owner_sql` for a query that already joins the row's account as `member` and its parent
+    as `parent` (a LEFT JOIN on `member.parent_account_id`). Not a COALESCE: an unowned root owns its
+    members' rows too."""
+    return f"CASE WHEN {member}.parent_account_id IS NULL THEN {member}.owner_id ELSE {parent}.owner_id END"
+
+
+def owner_accounts_sql(owner_count: int, unowned: bool = False) -> str:
+    """Every account whose group is owned by one of `owner_count` owners bound as parameters, or by no one
+    where `unowned`, as a subquery for `t.account_id IN ...` — the form for selecting an owner's rows from
+    a large table, for the reason :func:`group_accounts_sql` gives."""
+    owned = [f"r.owner_id IN ({','.join('?' * owner_count)})"] if owner_count else []
+    if unowned:
+        owned.append("r.owner_id IS NULL")
+    return ("(SELECT m.id FROM account m JOIN account r ON r.id = COALESCE(m.parent_account_id, m.id) "
+            f"WHERE {' OR '.join(owned) or '0'})")
+
+
 def effective_account_id(conn: sqlite3.Connection, account_id: Optional[str]) -> Optional[str]:
     """The group root of one account id, or None for a blank id. An id with no `account` row is
     returned unchanged — a dangling reference is the caller's business, not this function's, and
@@ -162,7 +188,7 @@ def set_account_parent(conn: sqlite3.Connection, account_ids: Iterable[str], par
 # The group's own settings. Each is read from the root, so a member's copy lies dormant until it is the root
 # (`closed_on` is the exception: a member's own close is live, but a closed member is never made the root, so
 # its copy is always empty when this applies).
-ROOT_SETTINGS = ("exclude_from_balance_totals", "balance_totals_from", "wallet_match_text", "closed_on")
+ROOT_SETTINGS = ("owner_id", "exclude_from_balance_totals", "balance_totals_from", "wallet_match_text", "closed_on")
 
 
 def make_root(conn: sqlite3.Connection, account_id: str) -> Optional[str]:

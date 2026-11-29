@@ -71,10 +71,10 @@ class SummaryBucketDateTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 """INSERT INTO txn
-                     (id, account_id, owner_id, category_id, amount, merchant_name, display_name,
+                     (id, account_id, category_id, amount, merchant_name, display_name,
                       raw_name, date, is_pending, category_overridden)
-                   VALUES (?, ?, ?, ?, ?, 'Fablemart', 'Fablemart', 'Fablemart', ?, 0, 0)""",
-                (str(uuid.uuid4()), self.account_id, SHARED_OWNER_ID, self.leaf_id, amount, date),
+                   VALUES (?, ?, ?, ?, 'Fablemart', 'Fablemart', 'Fablemart', ?, 0, 0)""",
+                (str(uuid.uuid4()), self.account_id, self.leaf_id, amount, date),
             )
 
     # The month holds rows on the 11th and the 25th, so a bucket-boundary answer (the 1st and the 31st)
@@ -104,10 +104,10 @@ class SummaryBucketDateTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 """INSERT INTO txn
-                     (id, account_id, owner_id, category_id, amount, merchant_name, display_name,
+                     (id, account_id, category_id, amount, merchant_name, display_name,
                       raw_name, date, is_pending, category_overridden)
-                   VALUES (?, ?, ?, ?, 40.0, 'Fablepower', 'Fablepower', 'Fablepower', '2026-03-04', 0, 0)""",
-                (str(uuid.uuid4()), self.account_id, SHARED_OWNER_ID, other_leaf),
+                   VALUES (?, ?, ?, 40.0, 'Fablepower', 'Fablepower', 'Fablepower', '2026-03-04', 0, 0)""",
+                (str(uuid.uuid4()), self.account_id, other_leaf),
             )
         with self._use_db_path():
             rows = monthly_cash_flow(months=24, account_id=None, facets=TransactionFacets(),

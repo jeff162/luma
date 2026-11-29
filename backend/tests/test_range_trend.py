@@ -75,10 +75,10 @@ class RangeTrendTests(unittest.TestCase):
             conn.execute(
                 """
                 INSERT INTO txn
-                  (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
-                VALUES (?, ?, ?, ?, ?, 'Fixture Merchant', 'Fixture Merchant', 'Fixture Merchant', ?, ?, 0)
+                  (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
+                VALUES (?, ?, ?, ?, 'Fixture Merchant', 'Fixture Merchant', 'Fixture Merchant', ?, ?, 0)
                 """,
-                (txn_id, self.account_id, SHARED_OWNER_ID, category_id, amount, date, pending),
+                (txn_id, self.account_id, category_id, amount, date, pending),
             )
         return txn_id
 

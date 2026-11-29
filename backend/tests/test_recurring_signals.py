@@ -39,9 +39,9 @@ class RecurringSignalsTests(unittest.TestCase):
         with self._use_db_path():
             with get_db() as conn:
                 conn.execute(
-                    "INSERT INTO account (id, provider, name, display_name, type) "
-                    "VALUES (?, 'fixture', 'Checking', 'Checking', 'depository')",
-                    (self.account_id,),
+                    "INSERT INTO account (id, provider, name, display_name, type, owner_id) "
+                    "VALUES (?, 'fixture', 'Checking', 'Checking', 'depository', ?)",
+                    (self.account_id, SHARED_OWNER_ID),
                 )
                 unassigned = conn.execute("SELECT id FROM category WHERE system_key = 'unassigned'").fetchone()["id"]
                 for label in ("Streaming", "Water", "Insurance", "Misc"):
@@ -68,11 +68,11 @@ class RecurringSignalsTests(unittest.TestCase):
             with get_db() as conn:
                 conn.execute(
                     """
-                    INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                    INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                                      display_name, raw_name, date)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (txn_id, self.account_id, SHARED_OWNER_ID,
+                    (txn_id, self.account_id, 
                      category_id if category_id is not None else self.cats[category],
                      amount, payee, payee, payee, when.isoformat()),
                 )

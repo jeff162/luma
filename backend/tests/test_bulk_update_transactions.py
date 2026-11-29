@@ -85,10 +85,10 @@ class BulkUpdateTransactionTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 """
-                INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, needs_review, content_hash, import_batch_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                INSERT INTO txn (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, needs_review, content_hash, import_batch_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
                 """,
-                (txn_id, self.account_id, SHARED_OWNER_ID, category_id, amount, merchant, merchant, merchant, date, needs_review, content_hash, import_batch_id),
+                (txn_id, self.account_id, category_id, amount, merchant, merchant, merchant, date, needs_review, content_hash, import_batch_id),
             )
         return txn_id
 

@@ -35,6 +35,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import date, timedelta
 
+from backend.services.account_groups import joined_group_owner_sql
 from backend.services import signal_dismissals
 from backend.services.categorizer import rule_matches_row
 
@@ -82,8 +83,8 @@ def _load_recent_rows(conn: sqlite3.Connection, window_days: int) -> list[sqlite
     decided by the same predicate that decides a match."""
     cutoff = (date.today() - timedelta(days=window_days)).isoformat()
     return conn.execute(
-        """
-        SELECT t.id, t.date, t.amount, t.category_id, t.owner_id, t.recurring_series_id,
+        f"""
+        SELECT t.id, t.date, t.amount, t.category_id, {joined_group_owner_sql()} AS owner_id, t.recurring_series_id,
                t.merchant_name, t.display_name, t.raw_name, t.import_evidence_json,
                COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
                COALESCE(p.type, a.type) AS effective_account_type,

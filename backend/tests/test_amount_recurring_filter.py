@@ -73,11 +73,11 @@ class AmountRecurringFilterTests(unittest.TestCase):
             conn.execute(
                 """
                 INSERT INTO txn
-                  (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name,
+                  (id, account_id, category_id, amount, merchant_name, display_name, raw_name,
                    date, is_pending, category_overridden, recurring_series_id)
-                VALUES (?, ?, ?, NULL, ?, ?, ?, ?, '2026-04-10', 0, 0, ?)
+                VALUES (?, ?, NULL, ?, ?, ?, ?, '2026-04-10', 0, 0, ?)
                 """,
-                (txn_id, account_id, SHARED_OWNER_ID, amount, merchant, merchant, merchant, recurring_series_id),
+                (txn_id, account_id, amount, merchant, merchant, merchant, recurring_series_id),
             )
 
     def _seed(self):

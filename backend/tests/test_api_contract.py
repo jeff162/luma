@@ -86,11 +86,11 @@ class ApiContractTests(unittest.TestCase):
                     ("dep", 2400.0, "2026-03-04"), ("bal", 3600.0, "2026-05-19"), ("other", 12.0, "2026-05-20"),
                 ):
                     conn.execute(
-                        """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name,
+                        """INSERT INTO txn (id, account_id, amount, merchant_name, display_name,
                                             raw_name, date, is_pending)
-                           VALUES (?, 'acct', ?, ?, 'Riverstone Joinery', 'Riverstone Joinery',
+                           VALUES (?, 'acct', ?, 'Riverstone Joinery', 'Riverstone Joinery',
                                    'Riverstone Joinery', ?, 0)""",
-                        (txn_id, SHARED_OWNER_ID, amount, date),
+                        (txn_id, amount, date),
                     )
 
             created = client.post("/api/purchases", json={

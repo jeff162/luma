@@ -111,10 +111,10 @@ class MultiClauseMatchTests(unittest.TestCase):
         tid = str(uuid.uuid4())
         with self._use_db(), get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name,
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name,
                                     date, is_pending, import_evidence_json)
-                   VALUES (?, 'acc', ?, ?, ?, ?, ?, '2026-01-01', 0, ?)""",
-                (tid, SHARED_OWNER_ID, amount, merchant, merchant, merchant, evidence_json),
+                   VALUES (?, 'acc', ?, ?, ?, ?, '2026-01-01', 0, ?)""",
+                (tid, amount, merchant, merchant, merchant, evidence_json),
             )
         return tid
 

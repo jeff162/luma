@@ -257,8 +257,8 @@ class BackupFixtureTestCase(unittest.TestCase):
 
                 txn = str(uuid.uuid4())
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden) VALUES (?, ?, ?, ?, 10.0, 'M', 'M', 'M', '2026-04-15', 0, 0)",
-                    (txn, a1, SHARED_OWNER_ID, leaf),
+                    "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden) VALUES (?, ?, ?, 10.0, 'M', 'M', 'M', '2026-04-15', 0, 0)",
+                    (txn, a1, leaf),
                 )
                 conn.execute("INSERT INTO txn_tag (txn_id, tag_id, rule_present, manual_state) VALUES (?, ?, 0, 1)", (txn, tag))
                 conn.execute("INSERT INTO category_tag (category_id, tag_id) VALUES (?, ?)", (leaf, tag))
@@ -278,20 +278,20 @@ class BackupFixtureTestCase(unittest.TestCase):
                 # because a round trip that dropped one would otherwise pass by coincidence — which is how a
                 # backup that restored confirmed duplicates as live transactions went unnoticed.
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, display_name, "
+                    "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, display_name, "
                     "display_name_source, raw_name, date, posted_date, is_pending, category_overridden, "
                     "category_source, needs_review, trashed_at, rejection_reason, dedupe_resolved_by, "
                     "suspect_duplicate_of, suspect_duplicate_reason, suspect_resolved_at) "
-                    "VALUES (?, ?, ?, ?, 10.0, 'M', 'Renamed M', 'user', 'M', '2026-04-15', '2026-04-14', 0, 1, "
+                    "VALUES (?, ?, ?, 10.0, 'M', 'Renamed M', 'user', 'M', '2026-04-15', '2026-04-14', 0, 1, "
                     "'manual', 1, '2026-04-17T10:00:00Z', 'duplicate_confirmed', 'user', ?, 'cross_account', "
                     "'2026-04-17T10:00:00Z')",
-                    (str(uuid.uuid4()), a1, SHARED_OWNER_ID, leaf, txn),
+                    (str(uuid.uuid4()), a1, leaf, txn),
                 )
                 # A second txn so the charge-level "not duplicates" pair table can hold a row.
                 txn2 = str(uuid.uuid4())
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden) VALUES (?, ?, ?, ?, 10.0, 'M2', 'M2', 'M2', '2026-04-16', 0, 0)",
-                    (txn2, a1, SHARED_OWNER_ID, leaf),
+                    "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden) VALUES (?, ?, ?, 10.0, 'M2', 'M2', 'M2', '2026-04-16', 0, 0)",
+                    (txn2, a1, leaf),
                 )
                 t_low, t_high = sorted([txn, txn2])
                 conn.execute("INSERT INTO amazon_charge_distinct (txn_id_low, txn_id_high, asserted_at) VALUES (?, ?, '2026-04-16')", (t_low, t_high))
@@ -367,8 +367,8 @@ class BackupFixtureTestCase(unittest.TestCase):
                 # to be its 'charge' member, so the round trip covers txn_link + txn_link_member.
                 charge = str(uuid.uuid4())
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden) VALUES (?, ?, ?, ?, 37.32, 'AMAZON.COM', 'AMAZON.COM', 'AMAZON.COM', '2026-04-15', 0, 0)",
-                    (charge, a1, SHARED_OWNER_ID, leaf),
+                    "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden) VALUES (?, ?, ?, 37.32, 'AMAZON.COM', 'AMAZON.COM', 'AMAZON.COM', '2026-04-15', 0, 0)",
+                    (charge, a1, leaf),
                 )
                 link = str(uuid.uuid4())
                 conn.execute(

@@ -124,10 +124,10 @@ class ReimbursementTestCase(unittest.TestCase):
     def _txn(self, conn, *, amount, date="2026-02-14", category=None, name="Concert Tickets"):
         txn_id = str(uuid.uuid4())
         conn.execute(
-            "INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, "
+            "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, "
             "display_name, raw_name, date, is_pending, category_overridden) "
-            "VALUES (?,?,?,?,?,?,?,?,?,0,0)",
-            (txn_id, self.account, SHARED_OWNER_ID, category, amount, name, name, name, date),
+            "VALUES (?,?,?,?,?,?,?,?,0,0)",
+            (txn_id, self.account, category, amount, name, name, name, date),
         )
         return txn_id
 
@@ -708,10 +708,10 @@ class ApiContractTests(unittest.TestCase):
         def txn(amount, date, category, name):
             txn_id = str(uuid.uuid4())
             conn.execute(
-                "INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, "
+                "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, "
                 "display_name, raw_name, date, is_pending, category_overridden) "
-                "VALUES (?,?,?,?,?,?,?,?,?,0,0)",
-                (txn_id, account, SHARED_OWNER_ID, category, amount, name, name, name, date),
+                "VALUES (?,?,?,?,?,?,?,?,0,0)",
+                (txn_id, account, category, amount, name, name, name, date),
             )
             return txn_id
 
@@ -1167,7 +1167,7 @@ class ReminderTests(ReimbursementTestCase):
 
 
 class ReminderOwnerTests(ReimbursementTestCase):
-    """Whose reminder it is. Grouping reads `txn.owner_id` — the axis every owner filter uses — and
+    """Whose reminder it is. Grouping reads a row's owner — the axis every owner filter uses — and
     attributes a record to the owners of its **expense** side, since the question is who is owed."""
 
     def setUp(self):
@@ -1177,21 +1177,25 @@ class ReminderOwnerTests(ReimbursementTestCase):
             self.robin = str(uuid.uuid4())
             conn.execute("INSERT INTO owner (id, name) VALUES (?, 'Alex')", (self.alex,))
             conn.execute("INSERT INTO owner (id, name) VALUES (?, 'Robin')", (self.robin,))
-            self.alex_account = str(uuid.uuid4())
-            conn.execute(
-                "INSERT INTO account (id, external_account_id, provider, name, display_name, type, "
-                "subtype, mask, owner_id) VALUES (?, ?, 'fixture_reimb', 'Harborline Card', "
-                "'Harborline Card', 'credit', 'credit card', '1111', ?)",
-                (self.alex_account, f"acct_{self.alex_account}", self.alex),
-            )
+            # A row's owner is its account's, so each owner (and no one) holds a card.
+            self.owner_accounts = {}
+            for owner_id in (self.alex, self.robin, None):
+                account_id = str(uuid.uuid4())
+                conn.execute(
+                    "INSERT INTO account (id, external_account_id, provider, name, display_name, type, "
+                    "subtype, mask, owner_id) VALUES (?, ?, 'fixture_reimb', 'Harborline Card', "
+                    "'Harborline Card', 'credit', 'credit card', '1111', ?)",
+                    (account_id, f"acct_{account_id}", owner_id),
+                )
+                self.owner_accounts[owner_id] = account_id
 
     def _owned_txn(self, conn, owner_id, *, amount, date="2026-02-14"):
         txn_id = str(uuid.uuid4())
         conn.execute(
-            "INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, "
+            "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, "
             "display_name, raw_name, date, is_pending, category_overridden) "
-            "VALUES (?,?,?,?,?,'Tickets','Tickets','Tickets',?,0,0)",
-            (txn_id, self.alex_account, owner_id, self.receivable, amount, date),
+            "VALUES (?,?,?,?,'Tickets','Tickets','Tickets',?,0,0)",
+            (txn_id, self.owner_accounts[owner_id], self.receivable, amount, date),
         )
         return txn_id
 
@@ -1252,13 +1256,16 @@ class OutstandingFilterTests(unittest.TestCase):
         alex, robin = str(uuid.uuid4()), str(uuid.uuid4())
         conn.execute("INSERT INTO owner (id, name) VALUES (?, 'Alex')", (alex,))
         conn.execute("INSERT INTO owner (id, name) VALUES (?, 'Robin')", (robin,))
-        account = str(uuid.uuid4())
-        conn.execute(
-            "INSERT INTO account (id, external_account_id, provider, name, display_name, type, "
-            "subtype, mask, owner_id) VALUES (?,?,'fixture_reimb_filter','Everyday','Everyday',"
-            "'checking','checking','0000',?)",
-            (account, f"acct_{account}", SHARED_OWNER_ID),
-        )
+        # A row's owner is its account's, so each owner holds an account.
+        accounts = {}
+        for owner in (alex, robin):
+            accounts[owner] = str(uuid.uuid4())
+            conn.execute(
+                "INSERT INTO account (id, external_account_id, provider, name, display_name, type, "
+                "subtype, mask, owner_id) VALUES (?,?,'fixture_reimb_filter','Everyday','Everyday',"
+                "'checking','checking','0000',?)",
+                (accounts[owner], f"acct_{accounts[owner]}", owner),
+            )
         receivable_group = conn.execute(
             "SELECT id FROM category WHERE system_key = ?", (REIMBURSABLE_SYSTEM_KEY,)
         ).fetchone()["id"]
@@ -1272,10 +1279,10 @@ class OutstandingFilterTests(unittest.TestCase):
         def txn(owner, amount, date):
             txn_id = str(uuid.uuid4())
             conn.execute(
-                "INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, "
+                "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, "
                 "display_name, raw_name, date, is_pending, category_overridden) "
-                "VALUES (?,?,?,?,?,'Tickets','Tickets','Tickets',?,0,0)",
-                (txn_id, account, owner, receivable, amount, date),
+                "VALUES (?,?,?,?,'Tickets','Tickets','Tickets',?,0,0)",
+                (txn_id, accounts[owner], receivable, amount, date),
             )
             return txn_id
 
@@ -1414,10 +1421,10 @@ class ClaimOutlivingItsReceivableTests(unittest.TestCase):
         txn_id = str(uuid.uuid4())
         conn = sqlite3.connect(path)
         conn.execute(
-            "INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, "
+            "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, "
             "display_name, raw_name, date, is_pending, category_overridden) "
-            "VALUES (?,?,?,?,?,'Concert Tickets','Concert Tickets','Concert Tickets','2026-02-14',0,0)",
-            (txn_id, account, SHARED_OWNER_ID, category, amount),
+            "VALUES (?,?,?,?,'Concert Tickets','Concert Tickets','Concert Tickets','2026-02-14',0,0)",
+            (txn_id, account, category, amount),
         )
         conn.commit()
         conn.close()

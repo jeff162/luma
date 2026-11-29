@@ -411,13 +411,14 @@ def refresh_planner_statistics(db_path: str | None = None, *, reason: str) -> No
 # counts a group from. v101 renames those two `exclude_from_balance_totals` and `balance_totals_from`, and
 # the Dashboard's saved `net_worth` view `balances`. v102 adds `account.closed_on`, the last day an account
 # was open. v103 adds `owner.count_uncategorized_in_tasks`, whether an owner's uncategorized transactions
-# count toward the Tasks reminder.
+# count toward the Tasks reminder. v104 drops `txn.owner_id`, a copy of the
+# owner a row's account group already decides.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 103
+CURRENT_VERSION = 104
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports this module.
 # It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the reasoning; the same
@@ -497,6 +498,7 @@ def _backfill_display_name_source(conn):
     # Reuses the live categorizer so step (1) matches exactly what an actual rule apply would do (no
     # drift). Imported lazily to keep database.py free of a service-layer import cycle; the pass is
     # one-time (only when advancing past v6) and mirrors recategorize_all's shape.
+    from backend.services.account_groups import group_owner_sql
     from backend.services.categorizer import (
         categorize_transaction,
         load_categorization_rules,
@@ -504,7 +506,8 @@ def _backfill_display_name_source(conn):
     )
 
     rows = conn.execute(
-        """SELECT t.id, t.merchant_name, t.display_name, t.raw_name, t.amount, t.owner_id,
+        f"""SELECT t.id, t.merchant_name, t.display_name, t.raw_name, t.amount,
+                  {group_owner_sql("t.account_id")} AS owner_id,
                   t.account_id, COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
                   t.import_evidence_json
            FROM   txn t
@@ -742,6 +745,7 @@ def _backfill_rule_last_effect_date(conn):
     # winning rename rule (display_name_source='rule'), and any rule contributing a live tag — keeping the max
     # date per rule. Reuses the live categorizer so attribution matches what an apply would do (no drift).
     # One-time (only when advancing past v15); O(txns × rules), acceptable as an upgrade step.
+    from backend.services.account_groups import group_owner_sql
     from backend.services.categorizer import (
         categorize_transaction,
         effect_rule_ids,
@@ -755,10 +759,11 @@ def _backfill_rule_last_effect_date(conn):
     # next Run categorization populate last_effect_date anyway.
     txn_cols = {r["name"] for r in conn.execute("PRAGMA table_info(txn)")}
     rule_cols = {r["name"] for r in conn.execute("PRAGMA table_info(category_rule)")}
-    required_txn = {"date", "merchant_name", "display_name", "raw_name", "amount", "owner_id",
+    account_cols = {r["name"] for r in conn.execute("PRAGMA table_info(account)")}
+    required_txn = {"date", "merchant_name", "display_name", "raw_name", "amount",
                     "account_id", "category_id", "category_source", "display_name_source", "import_evidence_json"}
     required_rule = {"amount_min", "amount_max", "debit_credit", "owner_id", "clean_name", "account_type", "match_expr"}
-    if not (required_txn <= txn_cols and required_rule <= rule_cols):
+    if not (required_txn <= txn_cols and required_rule <= rule_cols and "owner_id" in account_cols):
         return
 
     rules = load_categorization_rules(conn)
@@ -769,7 +774,8 @@ def _backfill_rule_last_effect_date(conn):
     needs_source_text = any(r["match_source_text"] for r in rules)
 
     rows = conn.execute(
-        """SELECT t.id, t.date, t.merchant_name, t.display_name, t.raw_name, t.amount, t.owner_id,
+        f"""SELECT t.id, t.date, t.merchant_name, t.display_name, t.raw_name, t.amount,
+                  {group_owner_sql("t.account_id")} AS owner_id,
                   t.account_id, t.category_id, t.category_source, t.display_name_source, t.import_evidence_json,
                   COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
                   COALESCE(p.type, a.type) AS effective_account_type
@@ -3039,6 +3045,28 @@ def _add_owner_uncategorized_task_counting(conn):
         conn.execute("ALTER TABLE owner ADD COLUMN count_uncategorized_in_tasks INTEGER NOT NULL DEFAULT 1")
 
 
+@migration(104)
+def _drop_txn_owner(conn):
+    """A transaction's owner is its account group's, read through the account
+    (`account_groups.group_owner_sql`), so the copy `txn.owner_id` kept could only disagree with it. Rows
+    whose copy had drifted take their group's owner, which is the owner every other row of the group
+    already has. A trigger naming the column would stop the drop; the epoch triggers are created again at
+    each start, and the epochs move because cached answers were worked out from the copy."""
+    if "txn" not in _table_names(conn):
+        return
+    if "owner_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(txn)")}:
+        return
+    for trigger in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'txn' AND sql LIKE '%owner_id%'"
+    ).fetchall():
+        conn.execute(f"DROP TRIGGER {trigger['name']}")
+    conn.execute("DROP INDEX IF EXISTS idx_txn_owner")
+    conn.execute("ALTER TABLE txn DROP COLUMN owner_id")
+    if "db_meta" in _table_names(conn):
+        for key in ("ledger_epoch", RULE_REACH_EPOCH_KEY):
+            _bump_epoch(conn, key)
+
+
 def get_db_version(conn) -> int:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS db_meta (
@@ -3683,7 +3711,6 @@ def init_db(db_path: str | None = None):
                 display_name_source  TEXT,
                 imported_category    TEXT,
                 notes                TEXT,
-                owner_id             TEXT REFERENCES owner(id) ON DELETE SET NULL,
                 content_hash         TEXT,
                 -- When the charge POSTED, where `date` is when it was made wherever the source says so.
                 -- Providers supply both; a CSV usually carries only one, and which one differs by source.
@@ -3955,7 +3982,6 @@ def init_db(db_path: str | None = None):
             CREATE INDEX IF NOT EXISTS idx_txn_date        ON txn(date);
             CREATE INDEX IF NOT EXISTS idx_txn_account     ON txn(account_id);
             CREATE INDEX IF NOT EXISTS idx_txn_category    ON txn(category_id);
-            CREATE INDEX IF NOT EXISTS idx_txn_owner       ON txn(owner_id);
             CREATE INDEX IF NOT EXISTS idx_txn_batch       ON txn(import_batch_id);
             CREATE INDEX IF NOT EXISTS idx_txn_hash        ON txn(content_hash);
             -- An EXPRESSION index, and it has to be: the cross-account duplicate sweep pairs rows on
@@ -4610,7 +4636,7 @@ RULE_REACH_EPOCH_KEY = "rule_reach_epoch"
 _RULE_REACH_EPOCH_SOURCES = {
     "category_rule": None,
     "account": ("owner_id", "parent_account_id", "type"),
-    "txn": ("merchant_name", "raw_name", "amount", "owner_id", "account_id", "trashed_at", "import_evidence_json"),
+    "txn": ("merchant_name", "raw_name", "amount", "account_id", "trashed_at", "import_evidence_json"),
 }
 
 

@@ -13,6 +13,7 @@ from fastapi import APIRouter, Query, HTTPException
 from pydantic import BaseModel
 from typing import Literal, Optional
 from backend.db.database import get_db
+from backend.services.account_groups import joined_group_owner_sql
 from backend.services.connection_names import card_title_sql
 from backend.services.link_held_rows import held_txn_ids_sql
 from backend.services.categorizer import (
@@ -256,7 +257,8 @@ def _rule_affected_txn_ids(conn, rule) -> list[str]:
     re-derives each row against the remaining rules (a fell-out row clears or moves to another rule; a
     still-matched row is unchanged)."""
     rows = conn.execute(
-        """SELECT t.id, t.merchant_name, t.display_name, t.raw_name, t.amount, t.owner_id, t.account_id,
+        f"""SELECT t.id, t.merchant_name, t.display_name, t.raw_name, t.amount,
+                  {joined_group_owner_sql()} AS owner_id, t.account_id,
                   t.import_evidence_json, COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
                   COALESCE(p.type, a.type) AS effective_account_type
            FROM   txn t JOIN account a ON a.id = t.account_id
@@ -315,7 +317,7 @@ def _apply_rule_to_existing(conn, rule_id: str, *, preserve_manual: bool = False
                t.display_name,
                t.raw_name,
                t.amount,
-               t.owner_id,
+               {joined_group_owner_sql()} AS owner_id,
                t.account_id,
                t.import_evidence_json,
                t.category_id,
@@ -442,7 +444,7 @@ _RULE_PREVIEW_ROW_SQL = f"""
         t.is_pending, t.is_split, t.trashed_at, t.category_overridden, t.category_source, t.display_name_source,
         t.notes, t.import_evidence_json,
         COALESCE(a.parent_account_id, a.id) AS account_id,
-        t.owner_id,
+        o.id          AS owner_id,
         COALESCE(a.display_name, a.name) AS account_name,
         t.import_batch_id,
         t.category_id,
@@ -460,7 +462,7 @@ _RULE_PREVIEW_ROW_SQL = f"""
     LEFT JOIN category c ON c.id = t.category_id
     LEFT JOIN import_batch b ON b.id = t.import_batch_id
     LEFT JOIN connection bconn ON bconn.id = b.connection_id
-    LEFT JOIN owner o ON o.id = t.owner_id
+    LEFT JOIN owner o ON o.id = {joined_group_owner_sql()}
     ORDER BY t.date DESC
 """
 
@@ -795,14 +797,14 @@ def list_rules(search: Optional[str] = Query(None)):
 def match_rule_for_transaction(txn_id: str):
     with get_db() as conn:
         txn = conn.execute(
-            """
+            f"""
             SELECT
                 t.id,
                 t.merchant_name,
                 t.display_name,
                 t.raw_name,
                 t.amount,
-                t.owner_id,
+                {joined_group_owner_sql()} AS owner_id,
                 t.account_id,
                 t.import_evidence_json,
                 COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,

@@ -173,10 +173,10 @@ class BuilderThreadsTheWindowThroughTests(unittest.TestCase):
             # One prior row on each soft day, so a widened window has something to reconcile against.
             for i, day in enumerate(("2026-07-25", "2026-07-26", "2026-07-27")):
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name,"
+                    "INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name,"
                     " date, is_pending, content_hash, import_batch_id, import_evidence_json)"
-                    " VALUES (?,?,?,?,?,?,?,?,0,?, 'b1', ?)",
-                    (f"t{i}", "a1", owner, -10.0, "Store", "Store", "STORE",
+                    " VALUES (?,?,?,?,?,?,?,0,?, 'b1', ?)",
+                    (f"t{i}", "a1", -10.0, "Store", "Store", "STORE",
                      day, f"hash-{i}",
                      json.dumps({"account": {"header": "Account", "value": "Checking"}})),
                 )

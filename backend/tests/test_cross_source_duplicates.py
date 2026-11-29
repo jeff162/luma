@@ -118,10 +118,10 @@ class _LedgerTestCase(unittest.TestCase):
     def _row(self, txn_id, batch_id, *, label, date, amount, text, account_id=ACCOUNT, hash_=None):
         with self._db() as conn:
             conn.execute(
-                "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name,"
+                "INSERT INTO txn (id, account_id, amount, merchant_name, display_name,"
                 " raw_name, date, is_pending, content_hash, import_batch_id, import_evidence_json)"
-                " VALUES (?,?,?,?,?,?,?,?,0,?,?,?)",
-                (txn_id, account_id, SHARED_OWNER_ID, amount, text, text, text, date,
+                " VALUES (?,?,?,?,?,?,?,0,?,?,?)",
+                (txn_id, account_id, amount, text, text, text, date,
                  hash_ or f"hash-{txn_id}", batch_id,
                  json.dumps({"account": {"header": "Account", "value": label},
                              "description": {"header": "Description", "value": text}})),

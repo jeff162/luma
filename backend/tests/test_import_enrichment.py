@@ -91,10 +91,10 @@ class EngineTests(unittest.TestCase):
         txn_id = str(uuid.uuid4())
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name,
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name,
                                     date, is_pending, import_evidence_json)
-                   VALUES (?, 'acct', ?, 1275.0, ?, ?, ?, '2024-05-14', 0, ?)""",
-                (txn_id, SHARED_OWNER_ID, merchant, merchant, merchant,
+                   VALUES (?, 'acct', 1275.0, ?, ?, ?, '2024-05-14', 0, ?)""",
+                (txn_id, merchant, merchant, merchant,
                  json.dumps(evidence) if evidence is not None else None),
             )
         return txn_id
@@ -186,11 +186,11 @@ class EndpointTests(unittest.TestCase):
             )
             conn.execute("INSERT INTO import_batch (id, filename) VALUES (?, 'paypal.csv')", (self.batch_id,))
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name,
+                """INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name,
                                     date, is_pending, import_evidence_json)
-                   VALUES (?, 'acct', ?, 1275.0, 'Payment to Robin Vale', 'Payment to Robin Vale',
+                   VALUES (?, 'acct', 1275.0, 'Payment to Robin Vale', 'Payment to Robin Vale',
                            'Payment to Robin Vale', '2024-05-14', 0, ?)""",
-                (self.txn_id, SHARED_OWNER_ID,
+                (self.txn_id, 
                  json.dumps({"description": {"header": "Merchant", "value": "Payment to Robin Vale"}})),
             )
 

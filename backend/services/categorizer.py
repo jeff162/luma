@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import NamedTuple, Optional
 
-from backend.services.account_groups import effective_account_id_sql
+from backend.services.account_groups import effective_account_id_sql, joined_group_owner_sql
 from backend.services.transaction_tags import (
     load_rule_tag_sync_rows,
     sync_rule_tags_for_transaction,
@@ -785,14 +785,14 @@ def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] =
     only differ on the no-match case."""
     if txn_ids is not None and not txn_ids:
         return 0
-    txns = _recategorize_candidates(conn, txn_ids, """
+    txns = _recategorize_candidates(conn, txn_ids, f"""
                t.id,
                t.date,
                t.merchant_name,
                t.display_name,
                t.raw_name,
                t.amount,
-               t.owner_id,
+               {joined_group_owner_sql()} AS owner_id,
                t.account_id,
                COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
                t.category_id,
@@ -906,13 +906,13 @@ def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] =
 def preview_recategorize_count(conn: sqlite3.Connection) -> int:
     # The count on the rule-suggestions page's apply button: how many rows a run would change. It must
     # mirror the real recategorize pass: the same rows, the same hand-edit decision, the same matching.
-    txns = _recategorize_candidates(conn, None, """
+    txns = _recategorize_candidates(conn, None, f"""
                t.id,
                t.merchant_name,
                t.display_name,
                t.raw_name,
                t.amount,
-               t.owner_id,
+               {joined_group_owner_sql()} AS owner_id,
                t.account_id,
                COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
                t.category_id,

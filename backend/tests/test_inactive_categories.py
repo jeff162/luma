@@ -120,11 +120,11 @@ class InactiveCategoryTests(unittest.IsolatedAsyncioTestCase):
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending,
+                      (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending,
                        category_overridden, category_source, imported_category)
-                    VALUES (?, ?, ?, ?, 5.0, 'M', 'M', 'M', '2026-01-02', 0, 1, ?, ?)
+                    VALUES (?, ?, ?, 5.0, 'M', 'M', 'M', '2026-01-02', 0, 1, ?, ?)
                     """,
-                    (txn_id, account_id, SHARED_OWNER_ID, category_id, source, imported_category),
+                    (txn_id, account_id, category_id, source, imported_category),
                 )
         return txn_id
 

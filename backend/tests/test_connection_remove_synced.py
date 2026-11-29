@@ -246,15 +246,15 @@ class RemoveSyncedTransactionsTests(unittest.TestCase):
                                               ("csv-2", synced[1], "auto_merge")):
                 conn.execute(
                     """
-                    INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name,
+                    INSERT INTO txn (id, account_id, amount, merchant_name, display_name,
                                      raw_name, date, import_batch_id, trashed_at, rejection_reason,
                                      dedupe_resolved_by, suspect_duplicate_of, suspect_duplicate_reason,
                                      suspect_resolved_at)
-                    VALUES (?, 'a2', ?, -10.0, 'Coffee', 'Coffee', 'Coffee', '2026-07-05', 'csvb',
+                    VALUES (?, 'a2', -10.0, 'Coffee', 'Coffee', 'Coffee', '2026-07-05', 'csvb',
                             strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'duplicate_confirmed', ?, ?,
                             'cross_account', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
                     """,
-                    (csv_id, SHARED_OWNER_ID, marker, canonical),
+                    (csv_id, marker, canonical),
                 )
 
         res = self._remove()

@@ -42,9 +42,9 @@ class SyncCardProviderTests(unittest.TestCase):
         period = resolve_sync_period_batch(conn, connection, date(2026, 5, 15))
         for txn_id, batch_id in (("t-initial", initial), ("t-period", period)):
             conn.execute(
-                "INSERT INTO txn (id, account_id, amount, date, merchant_name, raw_name, import_batch_id, owner_id) "
-                "VALUES (?, 'a1', 20.0, '2026-05-15', 'Store', 'STORE', ?, ?)",
-                (txn_id, batch_id, SHARED_OWNER_ID),
+                "INSERT INTO txn (id, account_id, amount, date, merchant_name, raw_name, import_batch_id) "
+                "VALUES (?, 'a1', 20.0, '2026-05-15', 'Store', 'STORE', ?)",
+                (txn_id, batch_id),
             )
         conn.commit()
         conn.close()

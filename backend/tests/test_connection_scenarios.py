@@ -522,11 +522,11 @@ class ConnectionScenarioTests(unittest.TestCase):
             # *within* an account, so the ledger's `external_transaction_id` is `<namespaced account>:<id>`
             # (see `_normalize_txn`). Built from the account constant so it stays honest if that changes.
             conn.execute(
-                """INSERT INTO txn (id, external_transaction_id, account_id, owner_id, amount,
+                """INSERT INTO txn (id, external_transaction_id, account_id, amount,
                                     merchant_name, display_name, raw_name, date, is_pending, import_batch_id)
-                   VALUES ('planted', ?, ?, ?, -12.00, 'Grocery store', 'Grocery store',
+                   VALUES ('planted', ?, ?, -12.00, 'Grocery store', 'Grocery store',
                            'Grocery store', '2026-07-20', 0, 'planted-card')""",
-                (f"{CHECKING}:only-1", local, SHARED_OWNER_ID),
+                (f"{CHECKING}:only-1", local),
             )
 
     def test_a_restored_ledger_is_not_a_contradiction_on_the_next_pull(self):
@@ -1226,12 +1226,12 @@ class ConnectionScenarioTests(unittest.TestCase):
         held = self._held("pend-meat")
         with self._db() as conn:
             conn.execute(
-                "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name,"
+                "INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name,"
                 " date, posted_date, is_pending, trashed_at, rejection_reason, dedupe_resolved_by,"
                 " suspect_duplicate_of, suspect_duplicate_reason)"
-                " VALUES ('csv-meat', ?, ?, 90.0, 'Valley Butcher', 'Valley Butcher', 'VALLEY BUTCHER',"
+                " VALUES ('csv-meat', ?, 90.0, 'Valley Butcher', 'Valley Butcher', 'VALLEY BUTCHER',"
                 " ?, ?, 0, '2026-08-10T00:00:00Z', 'duplicate_confirmed', 'user', ?, 'cross_account')",
-                (held["account_id"], held["owner_id"], today, today, held["id"]),
+                (held["account_id"], today, today, held["id"]),
             )
             conn.execute("UPDATE txn SET notes = 'half for the freezer' WHERE id = ?", (held["id"],))
         self.sim.advance_days(1)

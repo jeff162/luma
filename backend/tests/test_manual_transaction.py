@@ -107,16 +107,6 @@ class ManualTransactionTests(unittest.TestCase):
             row = self._row(path, created.json()["id"])
         self.assertEqual(row["content_hash"], make_hash("2026-08-14", 12.5, "Corner Cafe"))
 
-    def test_the_owner_follows_the_account(self):
-        with api_client() as (client, path):
-            seeded = self._seed(path)
-            created = client.post("/api/transactions", json={
-                "account_id": seeded["account"], "date": "2026-08-14",
-                "amount": 12.5, "payee": "Corner Cafe",
-            })
-            row = self._row(path, created.json()["id"])
-        self.assertEqual(row["owner_id"], SHARED_OWNER_ID)
-
     def test_an_uncategorized_entry_is_run_through_the_rules(self):
         with api_client() as (client, path):
             seeded = self._seed(path)
@@ -225,9 +215,9 @@ class ManualTransactionTests(unittest.TestCase):
         batch, txn_id = str(uuid.uuid4()), str(uuid.uuid4())
         conn.execute("INSERT INTO import_batch (id, filename) VALUES (?, 'statement.csv')", (batch,))
         conn.execute(
-            "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name,"
-            " date, is_pending, content_hash, import_batch_id) VALUES (?,?,?,?,?,?,?,?,0,?,?)",
-            (txn_id, seeded["account"], SHARED_OWNER_ID, 12.5, "Corner Cafe", "Corner Cafe",
+            "INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name,"
+            " date, is_pending, content_hash, import_batch_id) VALUES (?,?,?,?,?,?,?,0,?,?)",
+            (txn_id, seeded["account"], 12.5, "Corner Cafe", "Corner Cafe",
              "Corner Cafe", "2026-08-14", make_hash("2026-08-14", 12.5, "Corner Cafe"), batch),
         )
         conn.commit()

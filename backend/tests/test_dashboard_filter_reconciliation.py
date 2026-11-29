@@ -113,11 +113,11 @@ class DashboardFilterReconciliationTests(unittest.TestCase):
         txn_id = self._id()
         conn.execute(
             """
-            INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+            INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                              display_name, raw_name, date, is_pending)
-            VALUES (?, ?, ?, ?, ?, 'M', 'M', 'M', ?, 0)
+            VALUES (?, ?, ?, ?, 'M', 'M', 'M', ?, 0)
             """,
-            (txn_id, self.account, SHARED_OWNER_ID, category_id, amount, f"{MONTH}-10"),
+            (txn_id, self.account, category_id, amount, f"{MONTH}-10"),
         )
         return txn_id
 
@@ -210,11 +210,11 @@ class GroupDrillReconciliationTests(unittest.TestCase):
             for category_id, amount in ((parked, 40.0), (None, 200.0)):
                 conn.execute(
                     """
-                    INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                    INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                                      display_name, raw_name, date, is_pending)
-                    VALUES (?, ?, ?, ?, ?, 'M', 'M', 'M', ?, 0)
+                    VALUES (?, ?, ?, ?, 'M', 'M', 'M', ?, 0)
                     """,
-                    (str(uuid.uuid4()), account, SHARED_OWNER_ID, category_id, amount, f"{MONTH}-10"),
+                    (str(uuid.uuid4()), account, category_id, amount, f"{MONTH}-10"),
                 )
 
     def tearDown(self):

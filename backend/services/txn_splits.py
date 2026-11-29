@@ -41,6 +41,7 @@ import uuid
 from typing import Iterable, Optional, Sequence
 
 from backend.json_utils import safe_json_dict
+from backend.services.account_groups import group_owner_sql
 from backend.services.amazon_import import parse_item_evidence
 from backend.services.categorizer import categorize_transaction, load_categorization_rules
 
@@ -339,7 +340,8 @@ def suggest_split(conn: sqlite3.Connection, txn_id: str) -> Optional[dict]:
     transaction does not exist.
     """
     txn = conn.execute(
-        "SELECT id, amount, owner_id, account_id, import_evidence_json FROM txn WHERE id = ?",
+        f"SELECT id, amount, {group_owner_sql('t.account_id')} AS owner_id, account_id, import_evidence_json "
+        "FROM txn t WHERE id = ?",
         (txn_id,),
     ).fetchone()
     if not txn:

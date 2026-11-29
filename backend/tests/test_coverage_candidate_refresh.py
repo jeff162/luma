@@ -69,10 +69,10 @@ class CoverageCandidateRefreshTests(unittest.TestCase):
     def _existing(self, txn_id, day, amount, name, *, batch="b-covering", account=None, posted=None):
         with self._db() as conn:
             conn.execute(
-                "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name,"
+                "INSERT INTO txn (id, account_id, amount, merchant_name, display_name,"
                 " raw_name, date, posted_date, is_pending, content_hash, import_batch_id)"
-                " VALUES (?,?,?,?,?,?,?,?,?,0,?,?)",
-                (txn_id, account or self.ACCOUNT, SHARED_OWNER_ID, amount, name, name, name, day,
+                " VALUES (?,?,?,?,?,?,?,?,0,?,?)",
+                (txn_id, account or self.ACCOUNT, amount, name, name, name, day,
                  posted, f"hash-{txn_id}", batch),
             )
 

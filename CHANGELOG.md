@@ -15,6 +15,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   connections; a restore that keeps this system's connections keeps its log.
 - Account pickers on the import screens open on the account last chosen in that panel, so mapping
   several cards or source accounts to one account takes a click each.
+- Every transaction in a merged account group belongs to the primary account's owner, including those
+  on a merged account that has an owner of its own.
 
 ### Fixed
 
@@ -22,6 +24,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   account, or confirming a flagged duplicate whose other copy had since been trashed.
 - A SimpleFIN pending charge too old to be reported again no longer widens every sync, and a routine sync
   stays within the Bridge's recommended range.
+- A duplicate brought in with Import anyway could keep the owner its account had when the import held
+  it, so the owner filters and Owner view could show it under the wrong owner.
 
 ## [0.3.1] - 2026-11-23
 

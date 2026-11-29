@@ -68,10 +68,10 @@ class AccountTagTests(unittest.TestCase):
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
-                    VALUES (?, ?, ?, NULL, ?, ?, ?, ?, '2026-04-15', 0, 0)
+                      (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
+                    VALUES (?, ?, NULL, ?, ?, ?, ?, '2026-04-15', 0, 0)
                     """,
-                    (txn_id, account_id, SHARED_OWNER_ID, amount, merchant, merchant, merchant),
+                    (txn_id, account_id, amount, merchant, merchant, merchant),
                 )
         return txn_id
 

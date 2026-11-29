@@ -108,14 +108,13 @@ class SuspectDuplicateTests(unittest.TestCase):
                 conn.execute(
                     """
                     INSERT INTO txn
-                      (id, account_id, owner_id, amount, merchant_name, display_name, raw_name,
+                      (id, account_id, amount, merchant_name, display_name, raw_name,
                        date, is_pending, import_batch_id, trashed_at, import_evidence_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
                     """,
                     (
                         txn_id,
                         account_id,
-                        SHARED_OWNER_ID,
                         amount,
                         merchant_name,
                         display_name or merchant_name,

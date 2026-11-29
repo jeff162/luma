@@ -46,10 +46,10 @@ class AccountSettingsFollowupTests(unittest.TestCase):
         txn_id = str(uuid.uuid4())
         with get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, date, amount, raw_name, merchant_name, category_id,
+                """INSERT INTO txn (id, account_id, date, amount, raw_name, merchant_name, category_id,
                                     category_source, category_overridden)
-                   VALUES (?, 'chk', ?, '2026-03-02', 40.0, 'Cedar Studio', 'Cedar Studio', ?, ?, ?)""",
-                (txn_id, self.robin, category, "manual" if overridden else None, overridden),
+                   VALUES (?, 'chk', '2026-03-02', 40.0, 'Cedar Studio', 'Cedar Studio', ?, ?, ?)""",
+                (txn_id, category, "manual" if overridden else None, overridden),
             )
         return txn_id
 

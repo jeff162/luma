@@ -70,9 +70,9 @@ class SplitFixtureMixin:
         txn_id = str(uuid.uuid4())
         conn = _connect(path)
         conn.execute(
-            "INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name, display_name, "
-            "raw_name, date, is_pending, category_overridden) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)",
-            (txn_id, account, SHARED_OWNER_ID, category, amount, name, name, name, date),
+            "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, display_name, "
+            "raw_name, date, is_pending, category_overridden) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0)",
+            (txn_id, account, category, amount, name, name, name, date),
         )
         conn.commit()
         conn.close()

@@ -21,7 +21,8 @@ from backend.routers.accounts import (
 from backend.services.group_primary import quiet_primaries
 from backend.tests.test_balance_totals import _Ledger
 
-_SETTINGS = "parent_account_id, display_name, exclude_from_balance_totals, balance_totals_from, wallet_match_text, closed_on"
+_SETTINGS = ("parent_account_id, display_name, exclude_from_balance_totals, balance_totals_from, wallet_match_text, "
+             "closed_on, owner_id")
 
 
 class MakePrimaryTests(unittest.TestCase):
@@ -33,12 +34,13 @@ class MakePrimaryTests(unittest.TestCase):
         self.token = set_current_db_path(path)
         self.addCleanup(reset_current_db_path, self.token)
         with get_db() as conn:
+            conn.executemany("INSERT INTO owner (id, name) VALUES (?, ?)", [("robin", "Robin"), ("sam", "Sam")])
             conn.executemany(
                 "INSERT INTO account (id, name, display_name, type, parent_account_id, exclude_from_balance_totals, "
-                "balance_totals_from, wallet_match_text) VALUES (?, ?, 'Old', 'credit', ?, ?, ?, ?)",
-                [("old", "Old", None, 1, "2025-01-01", "group text"),
-                 ("new", "New", "old", 0, None, "own text"),
-                 ("spare", "Spare", "old", 0, None, None)])
+                "balance_totals_from, wallet_match_text, owner_id) VALUES (?, ?, 'Old', 'credit', ?, ?, ?, ?, ?)",
+                [("old", "Old", None, 1, "2025-01-01", "group text", "robin"),
+                 ("new", "New", "old", 0, None, "own text", "sam"),
+                 ("spare", "Spare", "old", 0, None, None, None)])
             conn.executemany("INSERT INTO tag (id, name, color) VALUES (?, ?, ?)", [("t1", "Travel", "#336699"), ("t2", "Work", "#996633")])
             conn.executemany("INSERT INTO account_tag (account_id, tag_id) VALUES (?, ?)",
                              [("old", "t1"), ("new", "t2")])
@@ -55,8 +57,8 @@ class MakePrimaryTests(unittest.TestCase):
         before = self._state()
         self.assertEqual(make_primary("new")["previous_primary_id"], "old")
         rows, tags = self._state()
-        self.assertEqual(rows["new"], (None, "New", 1, "2025-01-01", "group text", None))
-        self.assertEqual(rows["old"], ("new", "New", 0, None, "own text", None))
+        self.assertEqual(rows["new"], (None, "New", 1, "2025-01-01", "group text", None, "robin"))
+        self.assertEqual(rows["old"], ("new", "New", 0, None, "own text", None, "sam"))
         self.assertEqual(rows["spare"][:2], ("new", "New"))
         self.assertEqual(tags, {"new": "t1", "old": "t2"})
         make_primary("old")

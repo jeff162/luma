@@ -122,10 +122,10 @@ class ConnectionRescanTests(unittest.TestCase):
             )
             for i, (day, amount, text) in enumerate(rows):
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name,"
+                    "INSERT INTO txn (id, account_id, amount, merchant_name, display_name,"
                     " raw_name, date, is_pending, content_hash, import_batch_id, import_evidence_json)"
-                    " VALUES (?,?,?,?,?,?,?,?,0,?, 'b-csv', ?)",
-                    (f"csv-{i}", account_id, SHARED_OWNER_ID, amount, text, text, text, day,
+                    " VALUES (?,?,?,?,?,?,?,0,?, 'b-csv', ?)",
+                    (f"csv-{i}", account_id, amount, text, text, text, day,
                      f"csvhash-{i}",
                      json.dumps({"account": {"header": "Account", "value": "CREDIT CARD (...4103)"}})),
                 )

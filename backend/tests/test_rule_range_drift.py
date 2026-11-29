@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
 
-from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
+from backend.db.database import get_db, init_db, reset_current_db_path, set_current_db_path
 from backend.services.rule_range_drift import PER_RULE_CAP, find_range_drift
 from backend.services.signal_dismissals import dismiss, restore
 
@@ -65,11 +65,11 @@ class RuleRangeDriftTests(unittest.TestCase):
             with get_db() as conn:
                 conn.execute(
                     """
-                    INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                    INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                                      display_name, raw_name, date)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (txn_id, self.account_id, SHARED_OWNER_ID, self.cats[category], amount,
+                    (txn_id, self.account_id, self.cats[category], amount,
                      payee, payee, payee, (when or date.today()).isoformat()),
                 )
         return txn_id

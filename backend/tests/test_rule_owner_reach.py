@@ -33,11 +33,10 @@ class RuleOwnerReachTests(unittest.TestCase):
                 (self.alex_card, "NETFLIX.COM"), (self.alex_card, "Coffee Bar"),
                 (self.robin_card, "Coffee Bar"), (self.loose_card, "Bakery"),
             ):
-                owner = conn.execute("SELECT owner_id FROM account WHERE id = ?", (account,)).fetchone()[0]
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, date, amount, merchant_name, raw_name, owner_id, is_pending, "
-                    "needs_review) VALUES (?, ?, '2026-05-10', 9.0, ?, ?, ?, 0, 0)",
-                    (str(uuid.uuid4()), account, merchant, merchant, owner),
+                    "INSERT INTO txn (id, account_id, date, amount, merchant_name, raw_name, is_pending, "
+                    "needs_review) VALUES (?, ?, '2026-05-10', 9.0, ?, ?, 0, 0)",
+                    (str(uuid.uuid4()), account, merchant, merchant),
                 )
 
     def tearDown(self):
@@ -101,9 +100,9 @@ class RuleOwnerReachTests(unittest.TestCase):
         self.assertEqual(self._reach()[netflix], [self.alex])
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                "INSERT INTO txn (id, account_id, date, amount, merchant_name, raw_name, owner_id, is_pending, "
-                "needs_review) VALUES (?, ?, '2026-05-11', 9.0, 'NETFLIX.COM', 'NETFLIX.COM', ?, 0, 0)",
-                (str(uuid.uuid4()), self.robin_card, self.robin),
+                "INSERT INTO txn (id, account_id, date, amount, merchant_name, raw_name, is_pending, "
+                "needs_review) VALUES (?, ?, '2026-05-11', 9.0, 'NETFLIX.COM', 'NETFLIX.COM', 0, 0)",
+                (str(uuid.uuid4()), self.robin_card),
             )
         self.assertEqual(self._reach()[netflix], sorted([self.alex, self.robin]))
 
@@ -111,9 +110,9 @@ class RuleOwnerReachTests(unittest.TestCase):
         # Rules that read more than names are tested against whole rows, not the distinct names.
         with self._use_db_path(), get_db() as conn:
             conn.execute(
-                "INSERT INTO txn (id, account_id, date, amount, merchant_name, raw_name, owner_id, is_pending, "
-                "needs_review) VALUES (?, ?, '2026-05-11', 90.0, 'Coffee Bar', 'Coffee Bar', ?, 0, 0)",
-                (str(uuid.uuid4()), self.robin_card, self.robin),
+                "INSERT INTO txn (id, account_id, date, amount, merchant_name, raw_name, is_pending, "
+                "needs_review) VALUES (?, ?, '2026-05-11', 90.0, 'Coffee Bar', 'Coffee Bar', 0, 0)",
+                (str(uuid.uuid4()), self.robin_card),
             )
         rule_id = str(uuid.uuid4())
         with self._use_db_path(), get_db() as conn:

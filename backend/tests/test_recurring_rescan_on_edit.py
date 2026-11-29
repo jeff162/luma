@@ -31,7 +31,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
-from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
+from backend.db.database import get_db, init_db, reset_current_db_path, set_current_db_path
 from backend.routers.transactions import (
     BulkAction,
     BulkSelection,
@@ -85,11 +85,11 @@ class RecurringRescanOnEditTests(unittest.TestCase):
             with get_db() as conn:
                 conn.execute(
                     """
-                    INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                    INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                                      display_name, raw_name, date)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (txn_id, self.account_id, SHARED_OWNER_ID, self.cats[category], amount,
+                    (txn_id, self.account_id, self.cats[category], amount,
                      payee, payee, payee, when.isoformat()),
                 )
         return txn_id
@@ -266,11 +266,11 @@ class RecurringRescanOnEditTests(unittest.TestCase):
             with get_db() as conn:
                 conn.execute(
                     """
-                    INSERT INTO txn (id, account_id, owner_id, category_id, amount, merchant_name,
+                    INSERT INTO txn (id, account_id, category_id, amount, merchant_name,
                                      display_name, raw_name, date)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (txn_id, account_id, SHARED_OWNER_ID, self.cats[category] if category else None,
+                    (txn_id, account_id, self.cats[category] if category else None,
                      amount, payee, payee, payee, when.isoformat()),
                 )
         return txn_id

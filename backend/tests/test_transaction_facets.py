@@ -154,10 +154,10 @@ class FacetSemanticsTests(unittest.TestCase):
                     """
                     INSERT INTO txn
                       (id, account_id, date, amount, merchant_name, display_name, raw_name,
-                       category_id, owner_id, is_pending, needs_review)
-                    VALUES (?, ?, '2026-05-10', 25.0, ?, ?, ?, ?, ?, 0, 0)
+                       category_id, is_pending, needs_review)
+                    VALUES (?, ?, '2026-05-10', 25.0, ?, ?, ?, ?, 0, 0)
                     """,
-                    (txn_id, self.account, merchant, merchant, merchant, category_id, SHARED_OWNER_ID),
+                    (txn_id, self.account, merchant, merchant, merchant, category_id),
                 )
 
     def _ledger_ids(self, *, require_all_attribute_ids=None, **facet_kwargs) -> set[str]:
@@ -218,14 +218,14 @@ class FacetSemanticsTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             for index in range(12):
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, date, amount, display_name, category_id, owner_id, "
-                    "is_pending, needs_review) VALUES (?, ?, '2026-05-11', 5.0, 'Corner Grocer', ?, ?, 0, 0)",
-                    (f"txn-busy-{index}", self.account, self.leaf, SHARED_OWNER_ID),
+                    "INSERT INTO txn (id, account_id, date, amount, display_name, category_id, "
+                    "is_pending, needs_review) VALUES (?, ?, '2026-05-11', 5.0, 'Corner Grocer', ?, 0, 0)",
+                    (f"txn-busy-{index}", self.account, self.leaf),
                 )
             conn.execute(
-                "INSERT INTO txn (id, account_id, date, amount, display_name, owner_id, is_pending, needs_review) "
-                "VALUES ('txn-once', ?, '2026-05-12', 5.0, 'GROCERY Outlet', ?, 0, 0)",
-                (self.account, SHARED_OWNER_ID),
+                "INSERT INTO txn (id, account_id, date, amount, display_name, is_pending, needs_review) "
+                "VALUES ('txn-once', ?, '2026-05-12', 5.0, 'GROCERY Outlet', 0, 0)",
+                (self.account,),
             )
         with self._use_db_path():
             # "Whole Foods" is filed under Groceries and does not contain the fragment.
@@ -233,10 +233,11 @@ class FacetSemanticsTests(unittest.TestCase):
 
     def test_the_owner_lens_narrows_and_an_owner_chip_cannot_widen_it(self):
         with self._use_db_path(), get_db() as conn:
+            conn.execute("INSERT INTO account (id, provider, name, display_name) "
+                         "VALUES ('acct-none', 'fixture', 'Nobody''s', 'Nobody''s')")
             conn.execute(
-                "INSERT INTO txn (id, account_id, date, amount, display_name, owner_id, is_pending, needs_review) "
-                "VALUES ('txn-none', ?, '2026-05-12', 5.0, 'Nobody', NULL, 0, 0)",
-                (self.account,),
+                "INSERT INTO txn (id, account_id, date, amount, display_name, is_pending, needs_review) "
+                "VALUES ('txn-none', 'acct-none', '2026-05-12', 5.0, 'Nobody', 0, 0)",
             )
         self.assertEqual(self._ledger_ids(owner_lens=SHARED_OWNER_ID), {"txn-cat", "txn-uncat"})
         self.assertEqual(self._ledger_ids(owner_lens="unassigned"), {"txn-none"})
@@ -336,10 +337,10 @@ class AccountTypeFacetTests(unittest.TestCase):
                     """
                     INSERT INTO txn
                       (id, account_id, date, amount, merchant_name, display_name, raw_name,
-                       owner_id, is_pending, needs_review)
-                    VALUES (?, ?, '2026-05-10', 10.0, 'Shop', 'Shop', 'Shop', ?, 0, 0)
+                       is_pending, needs_review)
+                    VALUES (?, ?, '2026-05-10', 10.0, 'Shop', 'Shop', 'Shop', 0, 0)
                     """,
-                    (f"txn-{key}", account_id, SHARED_OWNER_ID),
+                    (f"txn-{key}", account_id),
                 )
 
     def tearDown(self):

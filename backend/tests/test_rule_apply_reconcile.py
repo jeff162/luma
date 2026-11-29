@@ -93,9 +93,9 @@ class RuleApplyReconcileTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 """INSERT INTO txn
-                     (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
-                   VALUES (?, ?, ?, NULL, 12.00, ?, ?, ?, '2026-04-23', 0, 0)""",
-                (txn_id, account_id, SHARED_OWNER_ID, merchant, merchant, merchant),
+                     (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
+                   VALUES (?, ?, NULL, 12.00, ?, ?, ?, '2026-04-23', 0, 0)""",
+                (txn_id, account_id, merchant, merchant, merchant),
             )
         return txn_id
 
@@ -136,9 +136,9 @@ class RuleApplyReconcileTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 """INSERT INTO txn
-                     (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden, category_source)
-                   VALUES (?, ?, ?, ?, 9.00, 'BLUE BOTTLE', 'BLUE BOTTLE', 'BLUE BOTTLE', '2026-04-23', 0, 0, 'import')""",
-                (txn_id, account_id, SHARED_OWNER_ID, prior_cat),
+                     (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden, category_source)
+                   VALUES (?, ?, ?, 9.00, 'BLUE BOTTLE', 'BLUE BOTTLE', 'BLUE BOTTLE', '2026-04-23', 0, 0, 'import')""",
+                (txn_id, account_id, prior_cat),
             )
 
         prior_rows: list = []

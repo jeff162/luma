@@ -87,11 +87,11 @@ class ImportDetailClearingTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 """
-                INSERT INTO txn (id, account_id, date, amount, raw_name, owner_id, import_batch_id,
+                INSERT INTO txn (id, account_id, date, amount, raw_name, import_batch_id,
                                  external_transaction_id, trashed_at, rejection_reason, dedupe_resolved_by)
-                VALUES (?, ?, '2019-08-01', -12.5, 'Riverstone Market', ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, '2019-08-01', -12.5, 'Riverstone Market', ?, ?, ?, ?, ?)
                 """,
-                (txn_id, self.account_id, SHARED_OWNER_ID, self.batch_id, external_id,
+                (txn_id, self.account_id, self.batch_id, external_id,
                  '2026-01-01 00:00:00' if trashed else None,
                  'duplicate_confirmed' if trashed else None, resolved_by),
             )

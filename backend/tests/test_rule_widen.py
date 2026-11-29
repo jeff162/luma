@@ -18,7 +18,7 @@ import uuid
 from datetime import date
 from unittest import mock
 
-from backend.db.database import SHARED_OWNER_ID, get_db
+from backend.db.database import get_db
 from backend.tests._api_client import api_client
 
 
@@ -57,11 +57,11 @@ class RuleWidenTests(unittest.TestCase):
         with get_db(db_path=self.data_path) as conn:
             conn.execute(
                 """
-                INSERT INTO txn (id, account_id, owner_id, category_id, category_source, amount, merchant_name,
+                INSERT INTO txn (id, account_id, category_id, category_source, amount, merchant_name,
                                  display_name, raw_name, date)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (txn_id, self.account_id, SHARED_OWNER_ID, self.cats[category] if category else None, source,
+                (txn_id, self.account_id, self.cats[category] if category else None, source,
                  amount, payee, payee, payee, date.today().isoformat()),
             )
         return txn_id

@@ -67,9 +67,9 @@ class MergedAccountFilterTests(unittest.TestCase):
     def _txn(self, merchant, account_id):
         with self._db() as conn:
             conn.execute(
-                "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name, raw_name,"
-                " date, is_pending) VALUES (?,?,?,-1.0,?,?,?,'2026-03-04',0)",
-                (str(uuid.uuid4()), account_id, SHARED_OWNER_ID, merchant, merchant, merchant),
+                "INSERT INTO txn (id, account_id, amount, merchant_name, display_name, raw_name,"
+                " date, is_pending) VALUES (?,?,-1.0,?,?,?,'2026-03-04',0)",
+                (str(uuid.uuid4()), account_id, merchant, merchant, merchant),
             )
 
     def _matching(self, **filter_kwargs) -> set:

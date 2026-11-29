@@ -57,10 +57,10 @@ class RulesAndHandEditsTests(unittest.TestCase):
         txn_id = str(uuid.uuid4())
         with get_db() as conn:
             conn.execute(
-                """INSERT INTO txn (id, account_id, owner_id, date, amount, raw_name, merchant_name, display_name,
+                """INSERT INTO txn (id, account_id, date, amount, raw_name, merchant_name, display_name,
                                     display_name_source, category_id, category_source, category_overridden, is_split)
-                   VALUES (?, 'chk', ?, '2026-04-12', 40.0, 'CEDAR STUDIO 0412', 'CEDAR STUDIO 0412', ?, ?, ?, ?, ?, ?)""",
-                (txn_id, SHARED_OWNER_ID, name, name_source, self.cats[category] if category else None, source,
+                   VALUES (?, 'chk', '2026-04-12', 40.0, 'CEDAR STUDIO 0412', 'CEDAR STUDIO 0412', ?, ?, ?, ?, ?, ?)""",
+                (txn_id, name, name_source, self.cats[category] if category else None, source,
                  overridden, split),
             )
         return txn_id

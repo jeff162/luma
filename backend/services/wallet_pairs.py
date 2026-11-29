@@ -83,6 +83,7 @@ from typing import Iterable, Optional
 
 from backend.app_logging import log_error
 from backend.db.database import get_shared_owner_id
+from backend.services.account_groups import joined_group_owner_sql
 from backend.services import txn_links
 from backend.services.categorizer import category_lock_for
 from backend.services.duplicate_detection import clear_flag_between
@@ -170,7 +171,7 @@ class _Ledger:
                    {movement_sql} AS movement,
                    LOWER(TRIM(COALESCE({match_text_sql('a', 'pa')}, ''))) AS match_text,
                    COALESCE(a.parent_account_id, a.id) AS root_id,
-                   COALESCE(a.owner_id, pa.owner_id)   AS owner_id
+                   {joined_group_owner_sql('a', 'pa')} AS owner_id
             FROM   txn t
             JOIN   account a ON a.id = t.account_id
             LEFT   JOIN account pa ON pa.id = a.parent_account_id
@@ -188,7 +189,7 @@ class _Ledger:
                        {movement_sql} AS movement,
                        {_HAYSTACK_SQL} AS haystack,
                        COALESCE(a.parent_account_id, a.id) AS root_id,
-                       COALESCE(a.owner_id, pa.owner_id)   AS owner_id
+                       {joined_group_owner_sql('a', 'pa')} AS owner_id
                 FROM   txn t
                 JOIN   account a ON a.id = t.account_id
                 LEFT   JOIN account pa ON pa.id = a.parent_account_id
@@ -523,8 +524,8 @@ def _heal(conn: sqlite3.Connection) -> int:
             f"""SELECT l.id,
                        {wallet_account_clause('pa', 'ppa')} AS wallet_on_wallet,
                        {wallet_account_clause('ca', 'cpa')} AS counterpart_on_wallet,
-                       COALESCE(pa.owner_id, ppa.owner_id) AS wallet_owner,
-                       COALESCE(ca.owner_id, cpa.owner_id) AS counterpart_owner
+                       {joined_group_owner_sql('pa', 'ppa')} AS wallet_owner,
+                       {joined_group_owner_sql('ca', 'cpa')} AS counterpart_owner
                 FROM   txn_link l
                 JOIN   txn_link_member pm ON pm.link_id = l.id AND pm.role = ?
                 JOIN   txn pt ON pt.id = pm.txn_id

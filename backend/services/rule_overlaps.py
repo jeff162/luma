@@ -109,7 +109,7 @@ from __future__ import annotations
 import math
 import sqlite3
 
-from backend.services.account_groups import effective_account_id_sql
+from backend.services.account_groups import effective_account_id_sql, joined_group_owner_sql
 from backend.services.categorizer import (
     MerchantMatcher,
     merchant_matcher,
@@ -404,8 +404,9 @@ def _load_scan_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     import that looks like it. Cost is in `_co_matching_pairs`.
     """
     return conn.execute(
-        """
-        SELECT t.id, t.date, t.amount, t.owner_id, t.merchant_name, t.display_name, t.raw_name,
+        f"""
+        SELECT t.id, t.date, t.amount, {joined_group_owner_sql()} AS owner_id, t.merchant_name, t.display_name,
+               t.raw_name,
                t.import_evidence_json,
                COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
                COALESCE(p.type, a.type)                    AS effective_account_type

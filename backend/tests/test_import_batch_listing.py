@@ -193,12 +193,12 @@ class ImportBatchListingTests(unittest.IsolatedAsyncioTestCase):
             def txn(txn_id, *, batch=None, removed_in_favor_of=None):
                 conn.execute(
                     """
-                    INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, raw_name, date, is_pending,
+                    INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date, is_pending,
                                      import_batch_id, suspect_duplicate_of, trashed_at, rejection_reason,
                                      dedupe_resolved_by)
-                    VALUES (?, ?, ?, 12.5, 'Corner Cafe', 'Corner Cafe', '2026-03-14', 0, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, 12.5, 'Corner Cafe', 'Corner Cafe', '2026-03-14', 0, ?, ?, ?, ?, ?)
                     """,
-                    (txn_id, account_id, SHARED_OWNER_ID, batch, removed_in_favor_of,
+                    (txn_id, account_id, batch, removed_in_favor_of,
                      "2026-04-01T00:00:00Z" if removed_in_favor_of else None,
                      "duplicate_confirmed" if removed_in_favor_of else None,
                      "user" if removed_in_favor_of else None),
@@ -227,12 +227,12 @@ class ImportBatchListingTests(unittest.IsolatedAsyncioTestCase):
             def txn(batch, *, needs_review=0, suspect=False, resolved=False, removed=False, is_trashed=False):
                 conn.execute(
                     """
-                    INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, raw_name, date, is_pending,
+                    INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date, is_pending,
                                      import_batch_id, needs_review, suspect_duplicate_of, suspect_resolved_at,
                                      rejection_reason, trashed_at)
-                    VALUES (?, ?, ?, 5, 'Corner Cafe', 'Corner Cafe', '2026-03-14', 0, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, 5, 'Corner Cafe', 'Corner Cafe', '2026-03-14', 0, ?, ?, ?, ?, ?, ?)
                     """,
-                    (str(uuid.uuid4()), account_id, SHARED_OWNER_ID, batch, needs_review,
+                    (str(uuid.uuid4()), account_id, batch, needs_review,
                      "other" if suspect or removed else None, trashed if resolved else None,
                      "duplicate_confirmed" if removed else None, trashed if removed or is_trashed else None),
                 )
@@ -290,11 +290,11 @@ class ImportBatchListingTests(unittest.IsolatedAsyncioTestCase):
                 )
                 conn.execute(
                     """
-                    INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, raw_name, date, is_pending,
+                    INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date, is_pending,
                                      import_batch_id, imported_category)
-                    VALUES (?, ?, ?, 5, 'Corner Cafe', 'Corner Cafe', '2026-03-14', 0, ?, ?)
+                    VALUES (?, ?, 5, 'Corner Cafe', 'Corner Cafe', '2026-03-14', 0, ?, ?)
                     """,
-                    (str(uuid.uuid4()), account_id, SHARED_OWNER_ID, batch_id,
+                    (str(uuid.uuid4()), account_id, batch_id,
                      "Dining" if carries_categories else None),
                 )
 

@@ -698,14 +698,14 @@ class KeepSeparateIsAnAnswerTests(_MappingFixture):
                 "INSERT INTO import_batch (id, filename, row_count) VALUES ('batch-1', 'f.csv', 0)")
             for n, (day, amount) in enumerate((("2025-10-01", -10.0), ("2025-10-02", -20.0))):
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, raw_name, date,"
-                    " is_pending) VALUES (?,?,?,?,?,?,?,0)",
-                    (f"old-{n}", "acct-existing", self.owner_id, amount, "P", "P", day),
+                    "INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date,"
+                    " is_pending) VALUES (?,?,?,?,?,?,0)",
+                    (f"old-{n}", "acct-existing", amount, "P", "P", day),
                 )
                 conn.execute(
-                    "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, raw_name, date,"
-                    " is_pending, import_batch_id) VALUES (?,?,?,?,?,?,?,0,'batch-1')",
-                    (f"new-{n}", created, self.owner_id, amount, "P", "P", day),
+                    "INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date,"
+                    " is_pending, import_batch_id) VALUES (?,?,?,?,?,?,0,'batch-1')",
+                    (f"new-{n}", created, amount, "P", "P", day),
                 )
             self.assertEqual(mark_import_suspects(conn, "batch-1"), 0,
                              "the user already answered this question at mapping time")

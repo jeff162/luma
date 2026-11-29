@@ -138,11 +138,11 @@ class ImportPendingReconciliationTests(unittest.IsolatedAsyncioTestCase):
                 "INSERT INTO import_batch (id, filename, status, source_kind)"
                 " VALUES ('card-sync', 'sync card', 'completed', 'connection_sync')")
             conn.execute(
-                "INSERT INTO txn (id, account_id, owner_id, amount, merchant_name, display_name,"
+                "INSERT INTO txn (id, account_id, amount, merchant_name, display_name,"
                 " display_name_source, raw_name, date, is_pending, content_hash, import_batch_id)"
-                " VALUES ('held-pending', ?, ?, -10.0, 'Corner Cafe', 'Morning coffee', 'manual',"
+                " VALUES ('held-pending', ?, -10.0, 'Corner Cafe', 'Morning coffee', 'manual',"
                 " 'SQ *CORNER CAFE', '2026-08-01', 1, 'hash-held', 'card-sync')",
-                (self.account_id, SHARED_OWNER_ID),
+                (self.account_id,),
             )
 
         res = await self._import(

@@ -41,7 +41,7 @@ class FilterExclusionTests(unittest.TestCase):
         finally:
             reset_current_db_path(token)
 
-    def _insert_account(self, name: str) -> str:
+    def _insert_account(self, name: str, owner_id: str | None = SHARED_OWNER_ID) -> str:
         account_id = str(uuid.uuid4())
         with self._use_db_path(), get_db() as conn:
             conn.execute(
@@ -50,7 +50,7 @@ class FilterExclusionTests(unittest.TestCase):
                   (id, external_account_id, provider, name, display_name, type, subtype, mask, owner_id, parent_account_id, trashed_at)
                 VALUES (?, ?, ?, ?, ?, 'checking', 'checking', '1234', ?, NULL, NULL)
                 """,
-                (account_id, f"plaid_{account_id}", "fixture_exclusion", name, name, SHARED_OWNER_ID),
+                (account_id, f"plaid_{account_id}", "fixture_exclusion", name, name, owner_id),
             )
         return account_id
 
@@ -64,17 +64,17 @@ class FilterExclusionTests(unittest.TestCase):
         return category_id
 
     def _insert_txn(self, *, key: str, account_id: str, category_id: str | None, amount: float,
-                    merchant: str, owner_id: str | None) -> None:
+                    merchant: str) -> None:
         txn_id = str(uuid.uuid4())
         self.ids[key] = txn_id
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 """
                 INSERT INTO txn
-                  (id, account_id, owner_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2026-04-10', 0, 0)
+                  (id, account_id, category_id, amount, merchant_name, display_name, raw_name, date, is_pending, category_overridden)
+                VALUES (?, ?, ?, ?, ?, ?, ?, '2026-04-10', 0, 0)
                 """,
-                (txn_id, account_id, owner_id, category_id, amount, merchant, merchant, merchant),
+                (txn_id, account_id, category_id, amount, merchant, merchant, merchant),
             )
 
     def _insert_tag(self, name: str) -> str:
@@ -100,17 +100,17 @@ class FilterExclusionTests(unittest.TestCase):
 
     def _seed(self):
         self.a1 = self._insert_account("Checking One")
-        self.a2 = self._insert_account("Checking Two")
+        self.a2 = self._insert_account("Checking Two", owner_id=None)
         self.food = self._insert_category(name="Food", parent_id=None, category_type="expense")
         self.groceries = self._insert_category(name="Groceries", parent_id=self.food, category_type="expense")
         self.dining = self._insert_category(name="Dining", parent_id=self.food, category_type="expense")
         # groc/dining: account a1, owned; uncat: account a2, unowned, NULL category (expense side, amount > 0)
         self._insert_txn(key="groc", account_id=self.a1, category_id=self.groceries, amount=50.0,
-                         merchant="Whole Foods", owner_id=SHARED_OWNER_ID)
+                         merchant="Whole Foods")
         self._insert_txn(key="dining", account_id=self.a1, category_id=self.dining, amount=30.0,
-                         merchant="Cafe", owner_id=SHARED_OWNER_ID)
+                         merchant="Cafe")
         self._insert_txn(key="uncat", account_id=self.a2, category_id=None, amount=20.0,
-                         merchant="Mystery", owner_id=None)
+                         merchant="Mystery")
 
     def _matching_keys(self, **filter_kwargs) -> set[str]:
         clauses, params = _build_transaction_filter(**filter_kwargs)
@@ -167,7 +167,7 @@ class FilterExclusionTests(unittest.TestCase):
         income = self._insert_category(name="Income", parent_id=None, category_type="income")
         self.salary = self._insert_category(name="Salary", parent_id=income, category_type="income")
         self._insert_txn(key="salary", account_id=self.a2, category_id=self.salary, amount=-900.0,
-                         merchant="Employer", owner_id=SHARED_OWNER_ID)
+                         merchant="Employer")
 
     def test_group_and_leaf_of_another_group_widen(self):
         # Groups and leaves are picked from one tree, so they are one selection and OR.

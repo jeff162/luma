@@ -69,7 +69,7 @@ class ImportAnywaySyncedRowTests(unittest.TestCase):
                 evidence_json=json.dumps(EVIDENCE),
                 verdict=DedupeVerdict(hard_reject=True, passthrough=False, matched={"id": "other"},
                                       reason="Matches an existing transaction"),
-                account_id="acc-1", owner_id=SHARED_OWNER_ID, source_label="Checking",
+                account_id="acc-1", source_label="Checking",
             )
 
     def _import_anyway(self) -> dict:
@@ -79,20 +79,19 @@ class ImportAnywaySyncedRowTests(unittest.TestCase):
     def _forced(self):
         with get_db(self.db_path) as conn:
             return conn.execute(
-                "SELECT external_transaction_id, owner_id, display_name, import_evidence_json FROM txn"
+                "SELECT external_transaction_id, display_name, import_evidence_json FROM txn"
             ).fetchone()
 
-    def test_the_forced_row_keeps_its_provider_id_evidence_and_owner(self):
+    def test_the_forced_row_keeps_its_provider_id_and_evidence(self):
         self._hold("plaid:t-1")
         self.assertEqual(self._import_anyway()["imported_count"], 1)
         row = self._forced()
         self.assertEqual(row["external_transaction_id"], "plaid:t-1")
         self.assertEqual(json.loads(row["import_evidence_json"]), EVIDENCE)
-        self.assertEqual(row["owner_id"], SHARED_OWNER_ID)
         self.assertEqual(row["display_name"], "Streaming Service")
 
     def test_a_report_held_in_the_old_shape_imports_the_same_way(self):
-        # Evidence as a JSON string, and no owner: what the sync wrote until its payload took the import shape.
+        # Evidence as a JSON string: what the sync wrote until its payload took the import shape.
         with get_db(self.db_path) as conn:
             conn.execute(
                 "INSERT INTO import_batch_duplicate (batch_id, row_number, reason, values_json, "
@@ -108,7 +107,6 @@ class ImportAnywaySyncedRowTests(unittest.TestCase):
         row = self._forced()
         self.assertEqual(row["external_transaction_id"], "plaid:t-2")
         self.assertEqual(json.loads(row["import_evidence_json"]), EVIDENCE)
-        self.assertEqual(row["owner_id"], SHARED_OWNER_ID)
 
     def test_a_held_row_whose_provider_id_is_already_in_the_ledger_is_not_imported_again(self):
         self._hold("plaid:t-3")
