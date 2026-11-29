@@ -13,6 +13,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   in its own box on Backup / Restore.
 - A backup carries the sync log. Restoring the data together with the credentials brings it back with the
   connections; a restore that keeps this system's connections keeps its log.
+- Account pickers on the import screens open on the account last chosen in that panel, so mapping
+  several cards or source accounts to one account takes a click each.
 
 ### Fixed
 

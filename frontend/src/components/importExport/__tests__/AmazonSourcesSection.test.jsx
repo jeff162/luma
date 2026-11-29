@@ -51,7 +51,9 @@ describe('AmazonSourcesSection', () => {
     const nameField = await openEditor()
 
     await userEvent.type(nameField, 'Household orders')
-    await userEvent.selectOptions(screen.getByLabelText('Import into account'), '__new__')
+    await userEvent.click(screen.getByRole('combobox', { name: 'Import into account' }))
+    // The new-account action follows the accounts, so it is the last entry.
+    await userEvent.click(screen.getAllByRole('option').at(-1))
     await userEvent.clear(screen.getByLabelText('New account name'))
     await userEvent.type(screen.getByLabelText('New account name'), 'Amazon — household')
     await userEvent.click(screen.getByRole('button', { name: 'Create' }))
@@ -72,7 +74,8 @@ describe('AmazonSourcesSection', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(api.createAmazonProfile).not.toHaveBeenCalled()
 
-    await userEvent.selectOptions(screen.getByLabelText('Import into account'), AMAZON_ACCOUNT.id)
+    await userEvent.click(screen.getByRole('combobox', { name: 'Import into account' }))
+    await userEvent.click(screen.getByRole('option', { name: AMAZON_ACCOUNT.name }))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(api.createAmazonProfile).toHaveBeenCalled())
   })

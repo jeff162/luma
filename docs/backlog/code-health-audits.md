@@ -63,7 +63,7 @@ chokepoints.
   grows one.
 - **Source-account → local-account mapping grid**, in the CSV import's account step (`ImportExport.jsx`)
   and `ConnectionAccountMapDialog`. The logic is shared (`importAccountMatching.js`,
-  `PossibleAccountMatchChooserDialog`, `AccountMatchSelect`) and so is the row-state shape; the markup
+  `PossibleAccountMatchChooserDialog`, `AccountPicker`) and so is the row-state shape; the markup
   around it is duplicated. Extract the row when a third source of accounts needs mapping, or when the two
   grids start to drift in what a row offers.
 

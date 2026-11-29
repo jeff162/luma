@@ -2582,8 +2582,8 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
     const unattached = Number(summary.counts?.items_discarded || 0)
     if (unattached) {
       skipLines.push(
-        `${unattached} order${unattached === 1 ? '' : 's'} of item detail had no matching order. The detail is `
-        + 'saved, and importing the matching orders file attaches it.',
+        `${unattached} order${unattached === 1 ? '' : 's'} of item detail had no matching order. The detail will `
+        + `be saved until the matching order${unattached === 1 ? ' is' : 's are'} imported.`,
       )
     }
     if (!batchIds.length) {
@@ -3183,35 +3183,35 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
       {view === 'import' && (
         <div style={{ display: 'flex', gap: 16, alignItems: 'stretch', flexWrap: 'wrap', marginBottom: 20 }}>
           <div style={{ flex: '1 1 340px', minWidth: 0 }}>
-          <ImportUploadStage
-            demoLoaded={demoLoaded}
-            chooserOpen={sourceChooserOpen}
-            // A dropped file's detected source is the mapping screen's to show, not the drop zone's behind it.
-            hasSelectedSource={hasSelectedUploadSource && !importInProgress}
-            onOpenChooser={() => setSourceChooserOpen(true)}
-            onCloseChooser={() => setSourceChooserOpen(false)}
-            uploadUsesManualDraft={uploadUsesManualDraft}
-            uploadSelectionLabel={uploadSelectionLabel}
-            profiles={profiles}
-            selectedUploadSource={selectedUploadSource}
-            selectUploadSource={selectUploadSource}
-            editingSourceNameKey={editingSourceNameKey}
-            getSourceNameEditKey={getSourceNameEditKey}
-            sourceNameDraft={sourceNameDraft}
-            setSourceNameDraft={setSourceNameDraft}
-            saveSourceName={saveSourceName}
-            setEditingSourceNameKey={setEditingSourceNameKey}
-            showUploadSourceCreate={showUploadSourceCreate}
-            setShowUploadSourceCreate={setShowUploadSourceCreate}
-            uploadSourceDraftName={uploadSourceDraftName}
-            setUploadSourceDraftName={setUploadSourceDraftName}
-            createUploadDataSource={createUploadDataSource}
-            dropRef={dropRef}
-            fileInputRef={fileInputRef}
-            handleDrop={handleDrop}
-            handleFiles={handleFiles}
-            loading={loading || !!filesAwaitingInitialData}
-          />
+            <ImportUploadStage
+              demoLoaded={demoLoaded}
+              chooserOpen={sourceChooserOpen}
+              // A dropped file's detected source is the mapping screen's to show, not the drop zone's behind it.
+              hasSelectedSource={hasSelectedUploadSource && !importInProgress}
+              onOpenChooser={() => setSourceChooserOpen(true)}
+              onCloseChooser={() => setSourceChooserOpen(false)}
+              uploadUsesManualDraft={uploadUsesManualDraft}
+              uploadSelectionLabel={uploadSelectionLabel}
+              profiles={profiles}
+              selectedUploadSource={selectedUploadSource}
+              selectUploadSource={selectUploadSource}
+              editingSourceNameKey={editingSourceNameKey}
+              getSourceNameEditKey={getSourceNameEditKey}
+              sourceNameDraft={sourceNameDraft}
+              setSourceNameDraft={setSourceNameDraft}
+              saveSourceName={saveSourceName}
+              setEditingSourceNameKey={setEditingSourceNameKey}
+              showUploadSourceCreate={showUploadSourceCreate}
+              setShowUploadSourceCreate={setShowUploadSourceCreate}
+              uploadSourceDraftName={uploadSourceDraftName}
+              setUploadSourceDraftName={setUploadSourceDraftName}
+              createUploadDataSource={createUploadDataSource}
+              dropRef={dropRef}
+              fileInputRef={fileInputRef}
+              handleDrop={handleDrop}
+              handleFiles={handleFiles}
+              loading={loading || !!filesAwaitingInitialData}
+            />
           </div>
           <DataConnectionsPanel
             style={{ flex: '1 1 320px', minWidth: 0 }}
@@ -3241,595 +3241,595 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
       {/* No way out but Import and Cancel (the × is Cancel): neither the backdrop nor Escape dismisses it. */}
       {stage === 'mapping' && preview && (
         <OverlayBackdrop zIndex={IMPORT_IN_PROGRESS_Z_INDEX} alignItems="flex-start">
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Import file"
-          style={{
-            width: 'min(948px, 100%)', maxHeight: '100%', display: 'flex', flexDirection: 'column',
-            overflow: 'hidden', borderRadius: 16, background: 'var(--bg)', border: '1px solid var(--border)',
-            boxShadow: '0 24px 60px rgba(15, 23, 42, 0.28)',
-          }}
-        >
-        <FloatingPanelHeader style={{ padding: '16px 24px', flexShrink: 0 }}>
-          <div style={{ fontSize: 16, fontWeight: 600 }}>
-            {importFiles.length > 1 ? `Import ${importFiles.length} files` : 'Import file'}
-          </div>
-          <IconButton size="large" aria-label="Close" onClick={resetImport}>×</IconButton>
-        </FloatingPanelHeader>
-        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 24 }}>
-        {/* The column is a child of the scrolling body, not the body itself: as flex items of a
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Import file"
+            style={{
+              width: 'min(948px, 100%)', maxHeight: '100%', display: 'flex', flexDirection: 'column',
+              overflow: 'hidden', borderRadius: 16, background: 'var(--bg)', border: '1px solid var(--border)',
+              boxShadow: '0 24px 60px rgba(15, 23, 42, 0.28)',
+            }}
+          >
+            <FloatingPanelHeader style={{ padding: '16px 24px', flexShrink: 0 }}>
+              <div style={{ fontSize: 16, fontWeight: 600 }}>
+                {importFiles.length > 1 ? `Import ${importFiles.length} files` : 'Import file'}
+              </div>
+              <IconButton size="large" aria-label="Close" onClick={resetImport}>×</IconButton>
+            </FloatingPanelHeader>
+            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 24 }}>
+              {/* The column is a child of the scrolling body, not the body itself: as flex items of a
             height-limited container the cards would shrink to fit it instead of scrolling. */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 20, alignItems: 'flex-start' }}>
-          {preview.previous_batch && (
-            <div style={{ width: IMPORT_CONFIG_MAX_WIDTH, background: 'color-mix(in srgb, var(--warning) 12%, var(--surface2))', border: '1px solid var(--warning)', borderRadius: 8, padding: '12px 16px' }}>
-              <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }}>⚠️ This file has been previously imported</div>
-              <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 8 }}>
-                This exact file was imported on{' '}
-                {preview.previous_batch?.imported_at?.slice(0, 16).replace('T', ' ')}.
-                {colAccount
-                  ? ' Accounts listed below were already imported from this file and cannot be imported again. Accounts not listed can still be imported now.'
-                  : ' Undo the earlier import first before importing it again.'}
-              </div>
-              {previousImportAccounts.map(a => (
-                <div key={a.account_id} style={{ fontSize: 13, marginBottom: 2 }}>• <strong>{a.account_name}</strong> — {a.row_count} transactions</div>
-              ))}
-              {colAccount && remainingAccountValues.length === 0 ? (
-                <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 10 }}>
-                  All accounts in this file were already imported, so there is nothing left to import.
-                </div>
-              ) : null}
-            </div>
-          )}
-
-          <Card style={{ width: IMPORT_CONFIG_MAX_WIDTH }}>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 0, flexWrap: 'wrap', marginBottom: 12 }}>
-              <span style={{ fontSize: 14, fontWeight: 600 }}>
-                {preview.filename}
-                <Button
-                  size="compact"
-                  variant="secondary"
-                  pressed={showMappingSourceChooser}
-                  onClick={() => setShowMappingSourceChooser(open => !open)}
-                  title="Change data source"
-                  style={{ marginLeft: 6 }}
-                >
-                  {selectedProfile ? (profiles.find(p => p.id === selectedProfile)?.name || 'Saved data source') : 'temporary draft'}
-                </Button>
-              </span>
-              <span style={{ fontWeight: 400, color: 'var(--muted)', fontSize: 13, marginLeft: 12 }}>
-                {preview.total_rows} rows
-              </span>
-            </div>
-
-            {showMappingSourceChooser ? (
-              <div style={{ display: 'grid', gap: 10, marginBottom: 12, padding: '10px 12px', borderRadius: 12, border: '1px solid var(--border)', background: 'color-mix(in srgb, var(--surface2) 52%, var(--surface))' }}>
-                <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                  Choose a different data source for this file.
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-                  <DataSourcePill
-                    label="Temporary draft"
-                    selected={!selectedProfile}
-                    onClick={() => switchMappingDataSource(MANUAL_DATA_SOURCE_VALUE)}
-                    title="Use a temporary draft for this file"
-                  />
-                  {profiles.map(profile => (
-                    <DataSourcePill
-                      key={profile.id}
-                      label={profile.name}
-                      selected={selectedProfile === profile.id}
-                      onClick={() => switchMappingDataSource(profile.id)}
-                      title="Use this saved data source"
-                    />
-                  ))}
-                </div>
-                <div>
-                  <LinkButton tone="muted" onClick={returnToUploadSourceChooser} style={{ fontSize: 12 }}>
-                    Start over
-                  </LinkButton>
-                </div>
-              </div>
-            ) : null}
-
-            <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 14, paddingBottom: 14, borderBottom: '1px solid var(--border)', flexWrap: 'wrap' }}>
-              <div style={{ flex: 1, minWidth: 0 }} />
-              <Button size="compact" variant="secondary" pressed={showRaw} onClick={() => setShowRaw(v => !v)} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
-                {showRaw ? '× Close raw file' : '⌗ View raw file'}
-              </Button>
-              <LinkButton tone={showAdvanced ? undefined : 'muted'} aria-expanded={showAdvanced} onClick={() => setShowAdvanced(v => !v)} style={{ fontSize: 12, padding: '5px 4px', whiteSpace: 'nowrap', flexShrink: 0 }}>
-                {showAdvanced ? '▴ Advanced' : '▾ Advanced'}
-              </LinkButton>
-            </div>
-
-            {headerDetectedBeyondFirstLine && (
-              <div style={{
-                display: 'grid',
-                gap: 12,
-                marginBottom: 14,
-                padding: '12px 14px',
-                borderRadius: 10,
-                background: 'color-mix(in srgb, var(--warning) 11%, var(--surface2))',
-                border: '1px solid color-mix(in srgb, var(--warning) 48%, var(--border))',
-                boxShadow: '0 8px 24px rgba(15, 23, 42, 0.12)',
-              }}>
-                <div style={{ display: 'grid', gap: 4 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--warning)' }}>
-                      Header located on line {detectedHeaderOffset + 1}
-                    </span>
-                    <span style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      minHeight: 22,
-                      padding: '0 8px',
-                      borderRadius: 999,
-                      background: 'color-mix(in srgb, var(--warning) 18%, var(--surface))',
-                      border: '1px solid color-mix(in srgb, var(--warning) 44%, var(--border))',
-                      color: 'var(--warning)',
-                      fontSize: 11,
-                      fontWeight: 600,
-                    }}>
-                      Skipping {detectedHeaderOffset} row{detectedHeaderOffset === 1 ? '' : 's'} above it
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 12.5, color: 'color-mix(in srgb, var(--muted) 64%, var(--text))', lineHeight: 1.55 }}>
-                    The preview below is already using that detected header row. Check that the column names look right. If they do not, review the raw file and adjust <strong style={{ color: 'var(--text)', fontWeight: 600 }}>Skip header rows</strong>.
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <Button
-                    variant="secondary"
-                    pressed={showRaw}
-                    onClick={() => setShowRaw(v => !v)}
-                  >
-                    {showRaw ? 'Hide raw file' : 'Review raw file'}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => setShowAdvanced(v => !v)}
-                  >
-                    {showAdvanced ? 'Hide header controls' : 'Adjust header controls'}
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {showAdvanced && (
-              <div style={{
-                display: 'flex', gap: 14, marginBottom: 14, flexWrap: 'wrap',
-                padding: '10px 14px', background: 'var(--surface2)',
-                borderRadius: 8, border: '1px solid var(--border)', alignItems: 'center',
-              }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
-                  Date format
-                  <select name="import-date-format" value={dateFormat} onChange={e => { setDateFormatLocked(true); setDateFormat(e.target.value) }} style={{
-                    background: 'var(--surface)', color: 'var(--text)',
-                    border: '1px solid var(--border)', borderRadius: 6,
-                    padding: '3px 6px', fontSize: 12, cursor: 'pointer',
-                  }}>
-                    {DATE_FORMATS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
-                  </select>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
-                  Decimal separator
-                  <select name="import-decimal-separator" value={decimalSeparator} onChange={e => { setDecimalSeparatorLocked(true); setDecimalSeparator(e.target.value) }} style={{
-                    background: 'var(--surface)', color: 'var(--text)',
-                    border: '1px solid var(--border)', borderRadius: 6,
-                    padding: '3px 6px', fontSize: 12, cursor: 'pointer',
-                  }}>
-                    {DECIMAL_SEPARATORS.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
-                  </select>
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
-                  Amount format
-                  <select name="import-amount-format" value={amtConv} onChange={e => setAmtConv(e.target.value)} style={{
-                    background: 'var(--surface)', color: 'var(--text)',
-                    border: '1px solid var(--border)', borderRadius: 6,
-                    padding: '3px 6px', fontSize: 12, cursor: 'pointer',
-                  }}>
-                    {AMOUNT_CONVENTIONS.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
-                  </select>
-                  <FeatureExplainer topic="amount-conventions" placement="bottom-left" />
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
-                  Skip
-                  <input name="import-skip-header-rows" type="number" min={0} max={10} value={displayedSkipRows}
-                    onChange={e => {
-                      const next = parseInt(e.target.value) || 0
-                      setSkipRows(Math.max(0, next - detectedHeaderOffset))
-                    }}
-                    style={{
-                      background: 'var(--surface)', color: 'var(--text)',
-                      border: '1px solid var(--border)', borderRadius: 6,
-                      padding: '3px 6px', fontSize: 12, width: 40, textAlign: 'center',
-                    }}
-                  />
-                  header rows
-                </label>
-                {detectedHeaderOffset > 0 && (
-                  <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-                    Includes {detectedHeaderOffset} auto-detected row{detectedHeaderOffset !== 1 ? 's' : ''} before the header.
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 20, alignItems: 'flex-start' }}>
+                {preview.previous_batch && (
+                  <div style={{ width: IMPORT_CONFIG_MAX_WIDTH, background: 'color-mix(in srgb, var(--warning) 12%, var(--surface2))', border: '1px solid var(--warning)', borderRadius: 8, padding: '12px 16px' }}>
+                    <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }}>⚠️ This file has been previously imported</div>
+                    <div style={{ fontSize: 13, color: 'var(--muted)', marginBottom: 8 }}>
+                      This exact file was imported on{' '}
+                      {preview.previous_batch?.imported_at?.slice(0, 16).replace('T', ' ')}.
+                      {colAccount
+                        ? ' Accounts listed below were already imported from this file and cannot be imported again. Accounts not listed can still be imported now.'
+                        : ' Undo the earlier import first before importing it again.'}
+                    </div>
+                    {previousImportAccounts.map(a => (
+                      <div key={a.account_id} style={{ fontSize: 13, marginBottom: 2 }}>• <strong>{a.account_name}</strong> — {a.row_count} transactions</div>
+                    ))}
+                    {colAccount && remainingAccountValues.length === 0 ? (
+                      <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 10 }}>
+                        All accounts in this file were already imported, so there is nothing left to import.
+                      </div>
+                    ) : null}
                   </div>
                 )}
-              </div>
-            )}
 
-            {(sourceColumnDelta.added.length > 0 || sourceColumnDelta.removed.length > 0) && (
-              <div style={{
-                marginBottom: 14,
-                padding: '10px 12px',
-                borderRadius: 8,
-                background: 'color-mix(in srgb, var(--accent) 8%, var(--surface2))',
-                border: '1px solid color-mix(in srgb, var(--accent2) 24%, var(--border))',
-              }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent2)' }}>
-                  The columns in this file are different from what is expected by the data source.
-                </div>
-                {sourceColumnDelta.added.length > 0 ? (
-                  <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4, lineHeight: 1.5 }}>
-                    <span style={{ color: 'var(--text)', fontWeight: 600 }}>New:</span>{' '}
-                    {sourceColumnDelta.added.join(', ')} — can be mapped, captured with{' '}
-                    <span style={{ color: 'var(--text)' }}>Capture extra detail</span>, or ignored.
+                <Card style={{ width: IMPORT_CONFIG_MAX_WIDTH }}>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 0, flexWrap: 'wrap', marginBottom: 12 }}>
+                    <span style={{ fontSize: 14, fontWeight: 600 }}>
+                      {preview.filename}
+                      <Button
+                        size="compact"
+                        variant="secondary"
+                        pressed={showMappingSourceChooser}
+                        onClick={() => setShowMappingSourceChooser(open => !open)}
+                        title="Change data source"
+                        style={{ marginLeft: 6 }}
+                      >
+                        {selectedProfile ? (profiles.find(p => p.id === selectedProfile)?.name || 'Saved data source') : 'temporary draft'}
+                      </Button>
+                    </span>
+                    <span style={{ fontWeight: 400, color: 'var(--muted)', fontSize: 13, marginLeft: 12 }}>
+                      {preview.total_rows} rows
+                    </span>
                   </div>
-                ) : null}
-                {sourceColumnDelta.removed.length > 0 ? (
-                  <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4, lineHeight: 1.5 }}>
-                    <span style={{ color: 'var(--text)', fontWeight: 600 }}>No longer present:</span>{' '}
-                    {sourceColumnDelta.removed.join(', ')} — any mapping that named one needs a new column.
-                  </div>
-                ) : null}
-                <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 6 }}>
-                  The data source will be updated with the new header layout if the import completes.
-                </div>
-              </div>
-            )}
 
-            <ImportColumnMappingSection
-              fields={[
-                buildMappingFieldConfig({
-                  key: 'date',
-                  label: 'Date',
-                  candidateHeaders: columnAnalysis.dateCandidates,
-                  value: colDate,
-                  required: true,
-                  hint: dateSelectHint,
-                  tone: selectedDateAnalysis && !selectedDateAnalysis.guessedFormat && selectedDateAnalysis.sampleCount ? 'danger' : 'muted',
-                  onChange: handleDateColumnChange,
-                  onAcceptSuggestion: handleDateColumnChange,
-                }),
-                amtConv === 'two_column'
-                  ? buildMappingFieldConfig({
-                    key: 'debit',
-                    label: 'Debit column',
-                    candidateHeaders: columnAnalysis.debitCandidates,
-                    value: colDebit,
-                    setValue: setColDebit,
-                    required: true,
-                  })
-                  : buildMappingFieldConfig({
-                    key: 'amount',
-                    label: 'Amount',
-                    candidateHeaders: columnAnalysis.amountCandidates,
-                    value: colAmount,
-                    setValue: setColAmount,
-                    required: true,
-                    hint: amountSelectHint,
-                    tone: selectedAmountAnalysis && selectedAmountAnalysis.sampleCount > 0 && selectedAmountAnalysis.amountMatches === 0 ? 'danger' : 'muted',
-                  }),
-                buildMappingFieldConfig({
-                  key: 'pending',
-                  label: 'Pending',
-                  candidateHeaders: columnAnalysis.pendingCandidates,
-                  value: colPending,
-                  setValue: setColPending,
-                }),
-                amtConv === 'two_column'
-                  ? buildMappingFieldConfig({
-                    key: 'credit',
-                    label: 'Credit column',
-                    candidateHeaders: columnAnalysis.creditCandidates,
-                    value: colCredit,
-                    setValue: setColCredit,
-                    required: true,
-                  })
-                  : null,
-                amtConv === 'single_unsigned'
-                  ? buildMappingFieldConfig({
-                    key: 'direction',
-                    label: 'Debit/credit type column',
-                    candidateHeaders: columnAnalysis.directionCandidates,
-                    value: colDir,
-                    setValue: setColDir,
-                    hint: 'The column that says debit/credit (or deposit/withdrawal), e.g. a "Transaction Type" column.',
-                  })
-                  : null,
-                buildMappingFieldConfig({
-                  key: 'description',
-                  label: 'Merchant',
-                  candidateHeaders: columnAnalysis.merchantCandidates,
-                  value: colDesc,
-                  setValue: setColDesc,
-                  required: true,
-                }),
-                buildMappingFieldConfig({
-                  key: 'category',
-                  label: 'Category',
-                  candidateHeaders: columnAnalysis.categoryCandidates,
-                  value: colCategory,
-                  hint: categorySelectHint,
-                  onChange: handleCategoryColumnChange,
-                  onAcceptSuggestion: handleCategoryColumnChange,
-                  after: colCategory && sourceCategoryValues.length > 0 ? (
-                    <div style={{ position: 'absolute', width: 'calc(100% - 28px)', right: 0, top: 'calc(100% + 4px)', display: 'grid', justifyItems: 'end', gap: 6, zIndex: 1 }}>
-                      {sourceCategoryMeta?.truncated ? (
-                        <div style={{
-                          padding: '7px 10px',
-                          borderRadius: 12,
-                          border: '1px solid color-mix(in srgb, var(--warning) 34%, var(--border))',
-                          background: 'color-mix(in srgb, var(--warning) 10%, var(--surface2))',
-                          color: 'color-mix(in srgb, var(--warning) 72%, var(--text))',
-                          fontSize: 10.5,
-                          lineHeight: 1.4,
+                  {showMappingSourceChooser ? (
+                    <div style={{ display: 'grid', gap: 10, marginBottom: 12, padding: '10px 12px', borderRadius: 12, border: '1px solid var(--border)', background: 'color-mix(in srgb, var(--surface2) 52%, var(--surface))' }}>
+                      <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                        Choose a different data source for this file.
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                        <DataSourcePill
+                          label="Temporary draft"
+                          selected={!selectedProfile}
+                          onClick={() => switchMappingDataSource(MANUAL_DATA_SOURCE_VALUE)}
+                          title="Use a temporary draft for this file"
+                        />
+                        {profiles.map(profile => (
+                          <DataSourcePill
+                            key={profile.id}
+                            label={profile.name}
+                            selected={selectedProfile === profile.id}
+                            onClick={() => switchMappingDataSource(profile.id)}
+                            title="Use this saved data source"
+                          />
+                        ))}
+                      </div>
+                      <div>
+                        <LinkButton tone="muted" onClick={returnToUploadSourceChooser} style={{ fontSize: 12 }}>
+                          Start over
+                        </LinkButton>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 14, paddingBottom: 14, borderBottom: '1px solid var(--border)', flexWrap: 'wrap' }}>
+                    <div style={{ flex: 1, minWidth: 0 }} />
+                    <Button size="compact" variant="secondary" pressed={showRaw} onClick={() => setShowRaw(v => !v)} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                      {showRaw ? '× Close raw file' : '⌗ View raw file'}
+                    </Button>
+                    <LinkButton tone={showAdvanced ? undefined : 'muted'} aria-expanded={showAdvanced} onClick={() => setShowAdvanced(v => !v)} style={{ fontSize: 12, padding: '5px 4px', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                      {showAdvanced ? '▴ Advanced' : '▾ Advanced'}
+                    </LinkButton>
+                  </div>
+
+                  {headerDetectedBeyondFirstLine && (
+                    <div style={{
+                      display: 'grid',
+                      gap: 12,
+                      marginBottom: 14,
+                      padding: '12px 14px',
+                      borderRadius: 10,
+                      background: 'color-mix(in srgb, var(--warning) 11%, var(--surface2))',
+                      border: '1px solid color-mix(in srgb, var(--warning) 48%, var(--border))',
+                      boxShadow: '0 8px 24px rgba(15, 23, 42, 0.12)',
+                    }}>
+                      <div style={{ display: 'grid', gap: 4 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--warning)' }}>
+                            Header located on line {detectedHeaderOffset + 1}
+                          </span>
+                          <span style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            minHeight: 22,
+                            padding: '0 8px',
+                            borderRadius: 999,
+                            background: 'color-mix(in srgb, var(--warning) 18%, var(--surface))',
+                            border: '1px solid color-mix(in srgb, var(--warning) 44%, var(--border))',
+                            color: 'var(--warning)',
+                            fontSize: 11,
+                            fontWeight: 600,
+                          }}>
+                            Skipping {detectedHeaderOffset} row{detectedHeaderOffset === 1 ? '' : 's'} above it
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 12.5, color: 'color-mix(in srgb, var(--muted) 64%, var(--text))', lineHeight: 1.55 }}>
+                          The preview below is already using that detected header row. Check that the column names look right. If they do not, review the raw file and adjust <strong style={{ color: 'var(--text)', fontWeight: 600 }}>Skip header rows</strong>.
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <Button
+                          variant="secondary"
+                          pressed={showRaw}
+                          onClick={() => setShowRaw(v => !v)}
+                        >
+                          {showRaw ? 'Hide raw file' : 'Review raw file'}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          onClick={() => setShowAdvanced(v => !v)}
+                        >
+                          {showAdvanced ? 'Hide header controls' : 'Adjust header controls'}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {showAdvanced && (
+                    <div style={{
+                      display: 'flex', gap: 14, marginBottom: 14, flexWrap: 'wrap',
+                      padding: '10px 14px', background: 'var(--surface2)',
+                      borderRadius: 8, border: '1px solid var(--border)', alignItems: 'center',
+                    }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
+                        Date format
+                        <select name="import-date-format" value={dateFormat} onChange={e => { setDateFormatLocked(true); setDateFormat(e.target.value) }} style={{
+                          background: 'var(--surface)', color: 'var(--text)',
+                          border: '1px solid var(--border)', borderRadius: 6,
+                          padding: '3px 6px', fontSize: 12, cursor: 'pointer',
                         }}>
-                          This column has {sourceCategoryMeta.total_count} unique values. Showing the first {sourceCategoryMeta.limit}.
+                          {DATE_FORMATS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
+                        </select>
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
+                        Decimal separator
+                        <select name="import-decimal-separator" value={decimalSeparator} onChange={e => { setDecimalSeparatorLocked(true); setDecimalSeparator(e.target.value) }} style={{
+                          background: 'var(--surface)', color: 'var(--text)',
+                          border: '1px solid var(--border)', borderRadius: 6,
+                          padding: '3px 6px', fontSize: 12, cursor: 'pointer',
+                        }}>
+                          {DECIMAL_SEPARATORS.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
+                        </select>
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
+                        Amount format
+                        <select name="import-amount-format" value={amtConv} onChange={e => setAmtConv(e.target.value)} style={{
+                          background: 'var(--surface)', color: 'var(--text)',
+                          border: '1px solid var(--border)', borderRadius: 6,
+                          padding: '3px 6px', fontSize: 12, cursor: 'pointer',
+                        }}>
+                          {AMOUNT_CONVENTIONS.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+                        </select>
+                        <FeatureExplainer topic="amount-conventions" placement="bottom-left" />
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
+                        Skip
+                        <input name="import-skip-header-rows" type="number" min={0} max={10} value={displayedSkipRows}
+                          onChange={e => {
+                            const next = parseInt(e.target.value) || 0
+                            setSkipRows(Math.max(0, next - detectedHeaderOffset))
+                          }}
+                          style={{
+                            background: 'var(--surface)', color: 'var(--text)',
+                            border: '1px solid var(--border)', borderRadius: 6,
+                            padding: '3px 6px', fontSize: 12, width: 40, textAlign: 'center',
+                          }}
+                        />
+                        header rows
+                      </label>
+                      {detectedHeaderOffset > 0 && (
+                        <div style={{ fontSize: 11, color: 'var(--muted)' }}>
+                          Includes {detectedHeaderOffset} auto-detected row{detectedHeaderOffset !== 1 ? 's' : ''} before the header.
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {(sourceColumnDelta.added.length > 0 || sourceColumnDelta.removed.length > 0) && (
+                    <div style={{
+                      marginBottom: 14,
+                      padding: '10px 12px',
+                      borderRadius: 8,
+                      background: 'color-mix(in srgb, var(--accent) 8%, var(--surface2))',
+                      border: '1px solid color-mix(in srgb, var(--accent2) 24%, var(--border))',
+                    }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent2)' }}>
+                        The columns in this file are different from what is expected by the data source.
+                      </div>
+                      {sourceColumnDelta.added.length > 0 ? (
+                        <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4, lineHeight: 1.5 }}>
+                          <span style={{ color: 'var(--text)', fontWeight: 600 }}>New:</span>{' '}
+                          {sourceColumnDelta.added.join(', ')} — can be mapped, captured with{' '}
+                          <span style={{ color: 'var(--text)' }}>Capture extra detail</span>, or ignored.
                         </div>
                       ) : null}
+                      {sourceColumnDelta.removed.length > 0 ? (
+                        <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4, lineHeight: 1.5 }}>
+                          <span style={{ color: 'var(--text)', fontWeight: 600 }}>No longer present:</span>{' '}
+                          {sourceColumnDelta.removed.join(', ')} — any mapping that named one needs a new column.
+                        </div>
+                      ) : null}
+                      <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 6 }}>
+                        The data source will be updated with the new header layout if the import completes.
+                      </div>
                     </div>
-                  ) : null,
-                }),
-                buildMappingFieldConfig({
-                  key: 'notes',
-                  label: 'Notes',
-                  candidateHeaders: columnAnalysis.notesCandidates,
-                  value: colNotes,
-                  setValue: setColNotes,
-                }),
-                // Last, with Notes, because it is the rarest column a file carries. No hint: what it had
-                // to explain — a row in another currency is not imported — is already in the Import /
-                // Export help topic and in `single-currency`, and a sentence long enough to say it
-                // overflows a mapping cell.
-                buildMappingFieldConfig({
-                  key: 'currency',
-                  label: 'Currency',
-                  candidateHeaders: columnAnalysis.currencyCandidates,
-                  value: colCurrency,
-                  setValue: setColCurrency,
-                }),
-                // The account's balance after each row, which a bank's own export often carries. Each date's
-                // closing figure is recorded as the account's balance; what it is for is in the Import /
-                // Export help topic.
-                buildMappingFieldConfig({
-                  key: 'balance',
-                  label: 'Balance',
-                  candidateHeaders: columnAnalysis.balanceCandidates,
-                  value: colBalance,
-                  setValue: setColBalance,
-                }),
-                // The identifier the source gives each row. What it makes possible — recognizing a row
-                // already imported from this data source however its wording changed — is in the saved
-                // data sources help topic; a mapping cell has no room to say it.
-                buildMappingFieldConfig({
-                  key: 'transaction_id',
-                  label: 'Transaction ID',
-                  candidateHeaders: columnAnalysis.transactionIdCandidates,
-                  value: colTransactionId,
-                  setValue: setColTransactionId,
-                }),
-              ]}
-              accountField={{
-                headers: columnAnalysis.accountCandidates,
-                allHeaders: preview.headers,
-                accounts,
-                colAccount,
-                accountId,
-                singleAccountNew,
-                suggestedColumn: mappingSuggestions.account,
-                onAcceptSuggestedColumn: nextValue => {
-                  clearMappingSuggestion('account')
-                  setColAccount(nextValue)
-                  setAccountMap({})
-                  setAccountId('')
-                  setSingleAccountNew({ enabled: false, name: '', type: 'depository' })
-                },
-                isRequired: !colAccount && !accountId && !singleAccountNew.enabled,
-                hint: accountSelectHint,
-                onChange: ({ col, acct, createNew }) => {
-                  if (col !== undefined) {
-                    if (col) clearMappingSuggestion('account')
-                    setColAccount(col)
-                    setAccountMap({})
-                    setAccountId('')
-                    setSingleAccountNew({ enabled: false, name: '', type: 'depository' })
-                  } else {
-                    if (acct || createNew) clearMappingSuggestion('account')
-                    setSingleClosed(prev => ({ note: null, confirmed: closeDates.has(acct) ? acct : prev.confirmed }))
-                    setColAccount(null)
-                    setAccountMap({})
-                    setAccountId(acct)
-                    setSingleAccountNew(createNew
-                      ? { enabled: true, name: '', type: 'depository' }
-                      : { enabled: false, name: '', type: 'depository' })
-                  }
-                },
-                onNewAccountChange: setSingleAccountNew,
-              }}
-            />
-            <ImportEvidenceColumnsSection
-              options={evidenceColumnOptions}
-              checked={resolvedEvidenceColumns}
-              forced={forcedEvidenceCols}
-              newColumns={sourceColumnDelta.added}
-              onChange={setEvidenceColumns}
-            />
+                  )}
 
-          </Card>
-
-          {colAccount && distinctAccountValues.length > 0 && (
-            <Card style={{ padding: 0, overflow: 'hidden', width: IMPORT_CONFIG_MAX_WIDTH }}>
-              <AccountMappingGrid
-                sourceHeading="Account from file"
-                namePrefix="account-map"
-                accounts={accounts}
-                onUpdate={(csvVal, patch) => setAccountMap(prev => {
-                  const entry = { ...defaultAccountMapEntry(csvVal), ...(prev[csvVal] || {}), closedNote: null, ...patch }
-                  // A closed account chosen here is this import's answer, which the check then leaves alone.
-                  return { ...prev, [csvVal]: { ...entry, closedConfirmed: closeDates.has(entry.accountId) } }
-                })}
-                inFlightOptions={inFlightNewAccounts.map(n => ({
-                  value: n.name, label: `${n.name} (new)`, type: n.type,
-                }))}
-                rows={distinctAccountValues.map(csvVal => {
-                  const alreadyImported = previousImportAccountsByValue.get(csvVal)
-                  const skippedCount = Number(accountValueCounts[csvVal] || 0)
-                  return {
-                    key: csvVal,
-                    label: csvVal,
-                    entry: { ...defaultAccountMapEntry(csvVal), ...(accountMap[csvVal] || {}) },
-                    candidates: accountMatchesByValue[csvVal]?.candidates || [],
-                    suggestion: accountMatchesByValue[csvVal]?.likely || null,
-                    details: alreadyImported ? (
-                      <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 1 }}>
-                        Already imported · {alreadyImported.row_count} rows
-                      </div>
-                    ) : accountMap[csvVal]?.closedNote && !accountMap[csvVal]?.accountId ? (
-                      <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 1 }}>
-                        {closedAccountNote(accountMap[csvVal].closedNote)}
-                      </div>
-                    ) : null,
-                    lockedNote: alreadyImported ? 'already imported' : null,
-                    skipNote: `skipping ${skippedCount} transaction${skippedCount === 1 ? '' : 's'}`,
-                  }
-                })}
-              />
-            </Card>
-          )}
-
-          <Card style={{ padding: 0, overflow: 'hidden', width: IMPORT_CONFIG_MAX_WIDTH }}>
-            <div style={{ padding: '10px 16px', fontSize: 13, fontWeight: 600, borderBottom: '1px solid var(--border)' }}>
-              First {previewRows.length} transactions from file
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: `110px 1fr${colCategory ? ' 140px' : ''}${colAccount ? ' 130px' : ''} 100px`, padding: '7px 16px', fontSize: 11, fontWeight: 600, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.05em', borderBottom: '1px solid var(--border)' }}>
-              <span>Date</span><span>Merchant</span>
-              {colCategory && <span>Category</span>}
-              {colAccount && <span>Account</span>}
-              <span style={{ textAlign: 'right' }}>Amount</span>
-            </div>
-            {previewRows.length === 0 ? (
-              <div style={{ padding: '16px', fontSize: 13, color: 'var(--muted)', textAlign: 'center' }}>Map at least the date and description columns to see a preview</div>
-            ) : previewRows.map(r => (
-              <div key={r.i} style={{ display: 'grid', gridTemplateColumns: `110px 1fr${colCategory ? ' 140px' : ''}${colAccount ? ' 130px' : ''} 100px`, padding: '8px 16px', fontSize: 13, borderBottom: '1px solid var(--border)' }}>
-                <span style={{ color: r.rawDate ? 'var(--text)' : 'var(--muted)', fontSize: 12 }}>{r.rawDate || <span style={{ opacity: 0.4 }}>—</span>}</span>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.rawDesc || <span style={{ color: 'var(--muted)', opacity: 0.4 }}>—</span>}</span>
-                {colCategory && <span style={{ fontSize: 12, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.rawCat || <span style={{ opacity: 0.4 }}>—</span>}</span>}
-                {colAccount && <span style={{ fontSize: 12, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.rawAcct || <span style={{ opacity: 0.4 }}>—</span>}</span>}
-                <span style={{ textAlign: 'right', fontWeight: 600, color: r.amount !== null ? getTransactionAmountColor(r.amount) : 'var(--danger)', fontSize: r.amount !== null ? 13 : 11 }}>
-                  {r.amount !== null
-                    ? formatTransactionAmount(r.amount)
-                    : r.rawAmountStr
-                      ? <span title={`Can't parse: "${r.rawAmountStr}"`} style={{ opacity: 0.6 }}>?{r.rawAmountStr.slice(0, 10)}</span>
-                      : <span style={{ opacity: 0.4 }}>—</span>
-                  }
-                </span>
-              </div>
-            ))}
-          </Card>
-
-          <div style={{ display: 'grid', gap: 8, width: IMPORT_CONFIG_MAX_WIDTH }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13 }}>
-              <input name="apply-categorization-rules" type="checkbox" checked={applyCat} onChange={e => setApplyCat(e.target.checked)} />
-              Apply categorization rules on import
-            </label>
-            <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer', fontSize: 13 }}>
-              <input name="enrich-from-source" type="checkbox" checked={enrichFromSource} onChange={e => setEnrichFromSource(e.target.checked)} style={{ marginTop: 2 }} />
-              <span>
-                Enrich existing transactions from this source
-                <span style={{ display: 'block', fontSize: 11, color: 'var(--muted)' }}>
-                  For existing transactions matched as duplicates, this indicates that additional details from this
-                  source (memos, item titles) should be added to the transactions where they can be
-                  used for building rules and other purposes. Enable for sources with rich detail.
-                </span>
-              </span>
-            </label>
-            <div style={{ display: 'grid', gap: 3 }}>
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: 8,
-                  cursor: colCategory ? 'pointer' : 'not-allowed',
-                  fontSize: 13,
-                  color: colCategory ? 'var(--text)' : 'var(--muted)',
-                  border: '1px solid var(--border)',
-                  borderRadius: 8,
-                  padding: '8px 10px',
-                  background: 'color-mix(in srgb, var(--surface2) 50%, transparent)',
-                }}
-                title={colCategory ? '' : 'Choose a category column before categories present in the data can be used'}
-              >
-                <input
-                  name="use-imported-categories"
-                  type="checkbox"
-                  checked={useImportedCategories && !!colCategory}
-                  disabled={!colCategory}
-                  onChange={e => setUseImportedCategories(e.target.checked)}
-                />
-                <ImportedCategoryUsageInline
-                  showFilter={useImportedCategories && colCategory && importedCategoryChoices.length > 1}
-                  filterDisabled={!!getMappingDisabledReason()}
-                  filterTitle={getMappingDisabledReason()}
-                  onFilterClick={() => setShowImportedCategorySettings(true)}
-                />
-              </label>
-              {useImportedCategories && colCategory && normalizeImportedCategorySettings(importedCategorySettings).scope_mode === IMPORTED_CATEGORY_SCOPE_FILTERED ? (
-                <div style={{ paddingLeft: 26, fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.35 }}>
-                  {importedCategorySummary}
-                </div>
-              ) : null}
-            </div>
-            {!selectedProfile ? (
-              <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span title={!canCreateDataSourceFromCurrentMapping() && !loading ? getCreateDataSourceDisabledReason() : ''}>
-                  <Button
-                    variant="secondary"
-                    onClick={() => openManualDraftSaveEditor(
-                      getSuggestedDataSourceName({
-                        draftRecord: manualDraftRecord || buildCurrentManualDraftRecord(),
-                        previewLike: preview,
+                  <ImportColumnMappingSection
+                    fields={[
+                      buildMappingFieldConfig({
+                        key: 'date',
+                        label: 'Date',
+                        candidateHeaders: columnAnalysis.dateCandidates,
+                        value: colDate,
+                        required: true,
+                        hint: dateSelectHint,
+                        tone: selectedDateAnalysis && !selectedDateAnalysis.guessedFormat && selectedDateAnalysis.sampleCount ? 'danger' : 'muted',
+                        onChange: handleDateColumnChange,
+                        onAcceptSuggestion: handleDateColumnChange,
                       }),
-                      { activateAfterSave: true, useCurrentMapping: true },
-                    )}
-                    disabled={!canCreateDataSourceFromCurrentMapping() || loading}
-                  >
-                    Create data source
-                  </Button>
-                </span>
-              </div>
-            ) : null}
-          </div>
-        </div>
-        </div>
+                      amtConv === 'two_column'
+                        ? buildMappingFieldConfig({
+                          key: 'debit',
+                          label: 'Debit column',
+                          candidateHeaders: columnAnalysis.debitCandidates,
+                          value: colDebit,
+                          setValue: setColDebit,
+                          required: true,
+                        })
+                        : buildMappingFieldConfig({
+                          key: 'amount',
+                          label: 'Amount',
+                          candidateHeaders: columnAnalysis.amountCandidates,
+                          value: colAmount,
+                          setValue: setColAmount,
+                          required: true,
+                          hint: amountSelectHint,
+                          tone: selectedAmountAnalysis && selectedAmountAnalysis.sampleCount > 0 && selectedAmountAnalysis.amountMatches === 0 ? 'danger' : 'muted',
+                        }),
+                      buildMappingFieldConfig({
+                        key: 'pending',
+                        label: 'Pending',
+                        candidateHeaders: columnAnalysis.pendingCandidates,
+                        value: colPending,
+                        setValue: setColPending,
+                      }),
+                      amtConv === 'two_column'
+                        ? buildMappingFieldConfig({
+                          key: 'credit',
+                          label: 'Credit column',
+                          candidateHeaders: columnAnalysis.creditCandidates,
+                          value: colCredit,
+                          setValue: setColCredit,
+                          required: true,
+                        })
+                        : null,
+                      amtConv === 'single_unsigned'
+                        ? buildMappingFieldConfig({
+                          key: 'direction',
+                          label: 'Debit/credit type column',
+                          candidateHeaders: columnAnalysis.directionCandidates,
+                          value: colDir,
+                          setValue: setColDir,
+                          hint: 'The column that says debit/credit (or deposit/withdrawal), e.g. a "Transaction Type" column.',
+                        })
+                        : null,
+                      buildMappingFieldConfig({
+                        key: 'description',
+                        label: 'Merchant',
+                        candidateHeaders: columnAnalysis.merchantCandidates,
+                        value: colDesc,
+                        setValue: setColDesc,
+                        required: true,
+                      }),
+                      buildMappingFieldConfig({
+                        key: 'category',
+                        label: 'Category',
+                        candidateHeaders: columnAnalysis.categoryCandidates,
+                        value: colCategory,
+                        hint: categorySelectHint,
+                        onChange: handleCategoryColumnChange,
+                        onAcceptSuggestion: handleCategoryColumnChange,
+                        after: colCategory && sourceCategoryValues.length > 0 ? (
+                          <div style={{ position: 'absolute', width: 'calc(100% - 28px)', right: 0, top: 'calc(100% + 4px)', display: 'grid', justifyItems: 'end', gap: 6, zIndex: 1 }}>
+                            {sourceCategoryMeta?.truncated ? (
+                              <div style={{
+                                padding: '7px 10px',
+                                borderRadius: 12,
+                                border: '1px solid color-mix(in srgb, var(--warning) 34%, var(--border))',
+                                background: 'color-mix(in srgb, var(--warning) 10%, var(--surface2))',
+                                color: 'color-mix(in srgb, var(--warning) 72%, var(--text))',
+                                fontSize: 10.5,
+                                lineHeight: 1.4,
+                              }}>
+                                This column has {sourceCategoryMeta.total_count} unique values. Showing the first {sourceCategoryMeta.limit}.
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null,
+                      }),
+                      buildMappingFieldConfig({
+                        key: 'notes',
+                        label: 'Notes',
+                        candidateHeaders: columnAnalysis.notesCandidates,
+                        value: colNotes,
+                        setValue: setColNotes,
+                      }),
+                      // Last, with Notes, because it is the rarest column a file carries. No hint: what it had
+                      // to explain — a row in another currency is not imported — is already in the Import /
+                      // Export help topic and in `single-currency`, and a sentence long enough to say it
+                      // overflows a mapping cell.
+                      buildMappingFieldConfig({
+                        key: 'currency',
+                        label: 'Currency',
+                        candidateHeaders: columnAnalysis.currencyCandidates,
+                        value: colCurrency,
+                        setValue: setColCurrency,
+                      }),
+                      // The account's balance after each row, which a bank's own export often carries. Each date's
+                      // closing figure is recorded as the account's balance; what it is for is in the Import /
+                      // Export help topic.
+                      buildMappingFieldConfig({
+                        key: 'balance',
+                        label: 'Balance',
+                        candidateHeaders: columnAnalysis.balanceCandidates,
+                        value: colBalance,
+                        setValue: setColBalance,
+                      }),
+                      // The identifier the source gives each row. What it makes possible — recognizing a row
+                      // already imported from this data source however its wording changed — is in the saved
+                      // data sources help topic; a mapping cell has no room to say it.
+                      buildMappingFieldConfig({
+                        key: 'transaction_id',
+                        label: 'Transaction ID',
+                        candidateHeaders: columnAnalysis.transactionIdCandidates,
+                        value: colTransactionId,
+                        setValue: setColTransactionId,
+                      }),
+                    ]}
+                    accountField={{
+                      headers: columnAnalysis.accountCandidates,
+                      allHeaders: preview.headers,
+                      accounts,
+                      colAccount,
+                      accountId,
+                      singleAccountNew,
+                      suggestedColumn: mappingSuggestions.account,
+                      onAcceptSuggestedColumn: nextValue => {
+                        clearMappingSuggestion('account')
+                        setColAccount(nextValue)
+                        setAccountMap({})
+                        setAccountId('')
+                        setSingleAccountNew({ enabled: false, name: '', type: 'depository' })
+                      },
+                      isRequired: !colAccount && !accountId && !singleAccountNew.enabled,
+                      hint: accountSelectHint,
+                      onChange: ({ col, acct, createNew }) => {
+                        if (col !== undefined) {
+                          if (col) clearMappingSuggestion('account')
+                          setColAccount(col)
+                          setAccountMap({})
+                          setAccountId('')
+                          setSingleAccountNew({ enabled: false, name: '', type: 'depository' })
+                        } else {
+                          if (acct || createNew) clearMappingSuggestion('account')
+                          setSingleClosed(prev => ({ note: null, confirmed: closeDates.has(acct) ? acct : prev.confirmed }))
+                          setColAccount(null)
+                          setAccountMap({})
+                          setAccountId(acct)
+                          setSingleAccountNew(createNew
+                            ? { enabled: true, name: '', type: 'depository' }
+                            : { enabled: false, name: '', type: 'depository' })
+                        }
+                      },
+                      onNewAccountChange: setSingleAccountNew,
+                    }}
+                  />
+                  <ImportEvidenceColumnsSection
+                    options={evidenceColumnOptions}
+                    checked={resolvedEvidenceColumns}
+                    forced={forcedEvidenceCols}
+                    newColumns={sourceColumnDelta.added}
+                    onChange={setEvidenceColumns}
+                  />
 
-          {/* The two ways out, pinned under the scrolling mapping so neither is a scroll away. */}
-          <DialogActions style={{ flexShrink: 0, padding: '14px 24px' }}>
-            <Button variant="secondary" onClick={resetImport}>Cancel</Button>
-            <span title={!canImport() && !loading ? getImportDisabledReason() : ''}>
-              <Button
-                onClick={runImport}
-                disabled={!canImport() || loading}
-                progress={loading && importRowProgress
-                  ? importRowProgress.done / Math.max(importRowProgress.total, 1)
-                  : undefined}
-              >
-                {loading
-                  ? formatImportingLabel(multiImportProgress, importRowProgress)
-                  : (importFiles.length > 1
-                    ? `Import ${importFiles.length} files`
-                    : `Import ${importableRowCount} rows`)}
-              </Button>
-            </span>
-          </DialogActions>
-        </div>
+                </Card>
+
+                {colAccount && distinctAccountValues.length > 0 && (
+                  <Card style={{ padding: 0, overflow: 'hidden', width: IMPORT_CONFIG_MAX_WIDTH }}>
+                    <AccountMappingGrid
+                      sourceHeading="Account from file"
+                      namePrefix="account-map"
+                      accounts={accounts}
+                      onUpdate={(csvVal, patch) => setAccountMap(prev => {
+                        const entry = { ...defaultAccountMapEntry(csvVal), ...(prev[csvVal] || {}), closedNote: null, ...patch }
+                        // A closed account chosen here is this import's answer, which the check then leaves alone.
+                        return { ...prev, [csvVal]: { ...entry, closedConfirmed: closeDates.has(entry.accountId) } }
+                      })}
+                      inFlightOptions={inFlightNewAccounts.map(n => ({
+                        value: n.name, label: `${n.name} (new)`, type: n.type,
+                      }))}
+                      rows={distinctAccountValues.map(csvVal => {
+                        const alreadyImported = previousImportAccountsByValue.get(csvVal)
+                        const skippedCount = Number(accountValueCounts[csvVal] || 0)
+                        return {
+                          key: csvVal,
+                          label: csvVal,
+                          entry: { ...defaultAccountMapEntry(csvVal), ...(accountMap[csvVal] || {}) },
+                          candidates: accountMatchesByValue[csvVal]?.candidates || [],
+                          suggestion: accountMatchesByValue[csvVal]?.likely || null,
+                          details: alreadyImported ? (
+                            <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 1 }}>
+                              Already imported · {alreadyImported.row_count} rows
+                            </div>
+                          ) : accountMap[csvVal]?.closedNote && !accountMap[csvVal]?.accountId ? (
+                            <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 1 }}>
+                              {closedAccountNote(accountMap[csvVal].closedNote)}
+                            </div>
+                          ) : null,
+                          lockedNote: alreadyImported ? 'already imported' : null,
+                          skipNote: `skipping ${skippedCount} transaction${skippedCount === 1 ? '' : 's'}`,
+                        }
+                      })}
+                    />
+                  </Card>
+                )}
+
+                <Card style={{ padding: 0, overflow: 'hidden', width: IMPORT_CONFIG_MAX_WIDTH }}>
+                  <div style={{ padding: '10px 16px', fontSize: 13, fontWeight: 600, borderBottom: '1px solid var(--border)' }}>
+                    First {previewRows.length} transactions from file
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: `110px 1fr${colCategory ? ' 140px' : ''}${colAccount ? ' 130px' : ''} 100px`, padding: '7px 16px', fontSize: 11, fontWeight: 600, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.05em', borderBottom: '1px solid var(--border)' }}>
+                    <span>Date</span><span>Merchant</span>
+                    {colCategory && <span>Category</span>}
+                    {colAccount && <span>Account</span>}
+                    <span style={{ textAlign: 'right' }}>Amount</span>
+                  </div>
+                  {previewRows.length === 0 ? (
+                    <div style={{ padding: '16px', fontSize: 13, color: 'var(--muted)', textAlign: 'center' }}>Map at least the date and description columns to see a preview</div>
+                  ) : previewRows.map(r => (
+                    <div key={r.i} style={{ display: 'grid', gridTemplateColumns: `110px 1fr${colCategory ? ' 140px' : ''}${colAccount ? ' 130px' : ''} 100px`, padding: '8px 16px', fontSize: 13, borderBottom: '1px solid var(--border)' }}>
+                      <span style={{ color: r.rawDate ? 'var(--text)' : 'var(--muted)', fontSize: 12 }}>{r.rawDate || <span style={{ opacity: 0.4 }}>—</span>}</span>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.rawDesc || <span style={{ color: 'var(--muted)', opacity: 0.4 }}>—</span>}</span>
+                      {colCategory && <span style={{ fontSize: 12, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.rawCat || <span style={{ opacity: 0.4 }}>—</span>}</span>}
+                      {colAccount && <span style={{ fontSize: 12, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.rawAcct || <span style={{ opacity: 0.4 }}>—</span>}</span>}
+                      <span style={{ textAlign: 'right', fontWeight: 600, color: r.amount !== null ? getTransactionAmountColor(r.amount) : 'var(--danger)', fontSize: r.amount !== null ? 13 : 11 }}>
+                        {r.amount !== null
+                          ? formatTransactionAmount(r.amount)
+                          : r.rawAmountStr
+                            ? <span title={`Can't parse: "${r.rawAmountStr}"`} style={{ opacity: 0.6 }}>?{r.rawAmountStr.slice(0, 10)}</span>
+                            : <span style={{ opacity: 0.4 }}>—</span>
+                        }
+                      </span>
+                    </div>
+                  ))}
+                </Card>
+
+                <div style={{ display: 'grid', gap: 8, width: IMPORT_CONFIG_MAX_WIDTH }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13 }}>
+                    <input name="apply-categorization-rules" type="checkbox" checked={applyCat} onChange={e => setApplyCat(e.target.checked)} />
+                    Apply categorization rules on import
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer', fontSize: 13 }}>
+                    <input name="enrich-from-source" type="checkbox" checked={enrichFromSource} onChange={e => setEnrichFromSource(e.target.checked)} style={{ marginTop: 2 }} />
+                    <span>
+                      Enrich existing transactions from this source
+                      <span style={{ display: 'block', fontSize: 11, color: 'var(--muted)' }}>
+                        For existing transactions matched as duplicates, this indicates that additional details from this
+                        source (memos, item titles) should be added to the transactions where they can be
+                        used for building rules and other purposes. Enable for sources with rich detail.
+                      </span>
+                    </span>
+                  </label>
+                  <div style={{ display: 'grid', gap: 3 }}>
+                    <label
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 8,
+                        cursor: colCategory ? 'pointer' : 'not-allowed',
+                        fontSize: 13,
+                        color: colCategory ? 'var(--text)' : 'var(--muted)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 8,
+                        padding: '8px 10px',
+                        background: 'color-mix(in srgb, var(--surface2) 50%, transparent)',
+                      }}
+                      title={colCategory ? '' : 'Choose a category column before categories present in the data can be used'}
+                    >
+                      <input
+                        name="use-imported-categories"
+                        type="checkbox"
+                        checked={useImportedCategories && !!colCategory}
+                        disabled={!colCategory}
+                        onChange={e => setUseImportedCategories(e.target.checked)}
+                      />
+                      <ImportedCategoryUsageInline
+                        showFilter={useImportedCategories && colCategory && importedCategoryChoices.length > 1}
+                        filterDisabled={!!getMappingDisabledReason()}
+                        filterTitle={getMappingDisabledReason()}
+                        onFilterClick={() => setShowImportedCategorySettings(true)}
+                      />
+                    </label>
+                    {useImportedCategories && colCategory && normalizeImportedCategorySettings(importedCategorySettings).scope_mode === IMPORTED_CATEGORY_SCOPE_FILTERED ? (
+                      <div style={{ paddingLeft: 26, fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.35 }}>
+                        {importedCategorySummary}
+                      </div>
+                    ) : null}
+                  </div>
+                  {!selectedProfile ? (
+                    <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span title={!canCreateDataSourceFromCurrentMapping() && !loading ? getCreateDataSourceDisabledReason() : ''}>
+                        <Button
+                          variant="secondary"
+                          onClick={() => openManualDraftSaveEditor(
+                            getSuggestedDataSourceName({
+                              draftRecord: manualDraftRecord || buildCurrentManualDraftRecord(),
+                              previewLike: preview,
+                            }),
+                            { activateAfterSave: true, useCurrentMapping: true },
+                          )}
+                          disabled={!canCreateDataSourceFromCurrentMapping() || loading}
+                        >
+                          Create data source
+                        </Button>
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+
+            {/* The two ways out, pinned under the scrolling mapping so neither is a scroll away. */}
+            <DialogActions style={{ flexShrink: 0, padding: '14px 24px' }}>
+              <Button variant="secondary" onClick={resetImport}>Cancel</Button>
+              <span title={!canImport() && !loading ? getImportDisabledReason() : ''}>
+                <Button
+                  onClick={runImport}
+                  disabled={!canImport() || loading}
+                  progress={loading && importRowProgress
+                    ? importRowProgress.done / Math.max(importRowProgress.total, 1)
+                    : undefined}
+                >
+                  {loading
+                    ? formatImportingLabel(multiImportProgress, importRowProgress)
+                    : (importFiles.length > 1
+                      ? `Import ${importFiles.length} files`
+                      : `Import ${importableRowCount} rows`)}
+                </Button>
+              </span>
+            </DialogActions>
+          </div>
         </OverlayBackdrop>
       )}
 
@@ -4145,12 +4145,12 @@ export default function ImportExport() {
             to the scroll area's padding edge, so padding here would leave a strip above it that the
             history scrolls through. */}
         <div style={{ paddingTop: 24 }}>
-        {/* One mount for both tabs: they are two views of one state. */}
-        {(tab === 'import' || tab === 'sources') && (
-          <ImportErrorBoundary>
-            <ImportTab view={tab} historyFocus={historyFocus} onShowHistory={showInHistory} onShowImport={showFileImport} onShowConnections={showConnections} />
-          </ImportErrorBoundary>
-        )}
+          {/* One mount for both tabs: they are two views of one state. */}
+          {(tab === 'import' || tab === 'sources') && (
+            <ImportErrorBoundary>
+              <ImportTab view={tab} historyFocus={historyFocus} onShowHistory={showInHistory} onShowImport={showFileImport} onShowConnections={showConnections} />
+            </ImportErrorBoundary>
+          )}
         </div>
       </div>
     </div>

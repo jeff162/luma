@@ -292,6 +292,9 @@ scroll behavior and first-paint placement belong to the shared control, not to p
   to be, so a "Click to…" line in a tooltip or under a chart says nothing the reader did not assume. An
   instruction earns its place where how to use something would not be guessed, such as a double-click, or
   an aggregate that expands when clicked.
+- **Separate facts go one per line, not in a paragraph.** A result or confirmation that reports several
+  outcomes (what a restore loaded and left out, what it will replace, what an import recorded) lists them,
+  so the one that matters is not lost mid-sentence. A short run of names inside one fact stays inline.
 - **A bulk action reports partial success as partial** (`Promise.allSettled` with
   `summarizeBulkOutcome`). Rows that failed stay selected and the reload runs regardless.
 

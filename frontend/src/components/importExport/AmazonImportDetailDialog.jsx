@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useMemo, useState } from 'react'
-import { Tooltip, ROW_HOVER_OPEN_DELAY_MS, RefreshButton, Button, FilterChip} from '../ui.jsx'
+import { Tooltip, ROW_HOVER_OPEN_DELAY_MS, RefreshButton, Button, FilterChip } from '../ui.jsx'
 import { DetailPanelShell, useDetailPanelChrome, useRestorablePanelGeometry } from '../detailShared.jsx'
 import { formatTransactionAmount } from '../../lib/moneyDisplay.js'
 import { AMAZON_IMPORT_DETAIL_COLUMNS_PREF_KEY } from '../../lib/importExport/constants.js'
@@ -108,9 +108,9 @@ const CATEGORIES = [
 const CATEGORY_HELP = {
   orders: 'Every order this import created, with the file it came from.',
   items_matched: 'Orders whose per-item detail (from an items file) was folded into them.',
-  already_enriched: 'Item rows whose order already had item detail — a re-imported items file, so nothing new was added.',
-  items_discarded: 'Item rows whose orders file hasn’t been imported yet. Their detail is saved (parked), so importing the matching orders file later attaches it automatically — no need to re-import this items file.',
-  duplicates: 'Orders that were already imported, so this file added nothing new.',
+  already_enriched: 'Item rows whose order already contained item detail; the item which had been previously imported.',
+  items_discarded: 'Item rows whose orders file hasn’t been imported yet. They are saved so they can be paired with the matching orders from a subsequent import.',
+  duplicates: 'The orders were already imported.',
   payments: 'The matched card charges, tallied by the ledger account they landed on.',
 }
 

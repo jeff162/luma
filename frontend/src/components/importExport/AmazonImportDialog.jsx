@@ -3,20 +3,22 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api.js'
-import { AppDialog, AppNoticeDialog, Badge, Button, IconButton, Input, InsetPanel, Select, Spinner, Toggle, Tooltip } from '../ui.jsx'
+import { AppDialog, AppNoticeDialog, Badge, Button, IconButton, Input, InsetPanel, Spinner, Toggle, Tooltip } from '../ui.jsx'
 import CategoryPicker from '../CategoryPicker.jsx'
 import AmazonAccountPicker from './AmazonAccountPicker.jsx'
+import AccountPicker, { AccountPickerRecall } from '../AccountPicker.jsx'
 import FeatureExplainer from '../../help/FeatureExplainer.jsx'
 import { useAppSession } from '../../lib/AppSessionContext.jsx'
 import { useUserPreference } from '../../lib/UserPreferencesContext.jsx'
 import { isMarketplaceAccountType } from '../../lib/accountTypes.js'
+import { selectableAccountOptions } from '../../lib/importExport/importAccountMatching.js'
 import { AMAZON_IMPORT_ACCOUNT_PREF_KEY, DEMO_IMPORT_DISABLED_MESSAGE } from '../../lib/importExport/constants.js'
 import { skippedFileNoticeTitle, skippedFileReason } from '../../lib/importExport/importOutcome.js'
 import FileInput from '../FileInput.jsx'
 import { PICKER_IDS } from '../../lib/filePicker.js'
 import { vh } from '../../lib/displaySize.js'
 
-// Sentinel Select value for the explicit "untracked" state (a card that isn't one of the user's
+// Sentinel picker value for the explicit "untracked" state (a card that isn't one of the user's
 // accounts). Distinct from '' (not yet decided) and from any real account id.
 const FUNDING_UNTRACKED = '__untracked__'
 
@@ -25,18 +27,23 @@ function formatInstrumentLabel(last4, network) {
   return net ? `${net} ···${last4}` : `···${last4}`
 }
 
-// Sentinel Select value: "create a new funding account for this card".
+// Sentinel picker value: "create a new funding account for this card".
 const FUNDING_NEW = '__new_funding_account__'
+
+const FUNDING_ACTIONS = [
+  { value: FUNDING_UNTRACKED, label: 'Untracked — not my account' },
+  { value: FUNDING_NEW, label: '＋ New account…' },
+]
 
 const mapLabelStyle = { fontSize: 13, color: 'var(--text)', fontWeight: 600, marginTop: 22, marginBottom: 8 }
 
 // The card label and the "Needs mapping" slot are fixed columns, and the badge keeps its slot on a row
-// that doesn't show one, so every row's account Select starts at the same x whatever the card is called
+// that doesn't show one, so every row's account picker starts at the same x whatever the card is called
 // and whatever state it is in. Sized to hold the longest badge without wrapping it.
 //
 // The list is indented under its heading, the step the category tree uses, so the rows read as belonging
 // to it. The widths are what the body has left after that: the label column holds the longest card name
-// measured (a network name plus its last-4) without truncating, and the Select keeps more than the
+// measured (a network name plus its last-4) without truncating, and the picker keeps more than the
 // ~225px its longest option needs.
 const CARD_LIST_INDENT = 24
 const CARD_LABEL_WIDTH = 190
@@ -83,12 +90,15 @@ function LabelLineSpacer() {
 // One "Account from file" row for a payment card the scan found in the files: the card label → the
 // account it charges (an existing account, Untracked, or + New). Mirrors the CSV importer's
 // account-mapping rows; the chosen mapping persists to the global funding map (prefilling next time).
-function AmazonPaymentSourceRow({ instrument, accountOptions, disabled, onPick, onCreateAccount }) {
+function AmazonPaymentSourceRow({ instrument, fundingAccounts, accountsById, disabled, onPick, onCreateAccount }) {
   const [creating, setCreating] = useState(false)
   const [newName, setNewName] = useState('')
   const value = instrument.state === 'untracked' ? FUNDING_UNTRACKED
     : instrument.state === 'mapped' ? (instrument.funding_account_id || '')
       : ''
+  const choose = v => {
+    if (v === FUNDING_NEW) { setCreating(true) } else { setCreating(false); onPick(instrument, v) }
+  }
   const submitNew = async () => {
     const name = newName.trim()
     if (!name) return
@@ -118,16 +128,20 @@ function AmazonPaymentSourceRow({ instrument, accountOptions, disabled, onPick, 
           {instrument.state === 'unmapped' ? <Badge label="Needs mapping" toneKey="pending" /> : null}
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          {/* Told to fill its cell: left to itself a select takes the width of its widest option, and a
-              long account name then drags the row past the dialog and raises a horizontal scrollbar. The
-              name clips here but the open dropdown still shows it in full. */}
-          <Select
+          {/* The import screens' one account list (`selectableAccountOptions`), per row because the merged
+              member a card is already mapped to stays offered for that row alone. */}
+          <AccountPicker
             value={creating ? FUNDING_NEW : value}
-            onChange={v => { if (v === FUNDING_NEW) { setCreating(true) } else { setCreating(false); onPick(instrument, v) } }}
-            options={accountOptions}
+            options={selectableAccountOptions(fundingAccounts, value)}
+            accountsById={accountsById}
+            onSelectAccount={account => choose(account.id)}
+            onClear={() => choose('')}
+            actions={FUNDING_ACTIONS}
+            onSelectAction={choose}
             aria-label={`Account for ${formatInstrumentLabel(instrument.last4, instrument.network)}`}
             disabled={disabled}
-            style={{ width: '100%', minWidth: 0 }}
+            size="lg"
+            width="100%"
           />
         </div>
       </div>
@@ -267,12 +281,8 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
   // The account picker lists Amazon-type accounts only; the funding picker lists the user's non-marketplace
   // accounts (a card charge never lands on an Amazon account), plus Untracked and + New.
   const amazonAccounts = accounts.filter(a => (a.type || '').toLowerCase() === 'amazon')
-  const fundingAccountOptions = [
-    { value: '', label: '— Select —' },
-    ...accounts.filter(a => !isMarketplaceAccountType(a.type)).map(a => ({ value: a.id, label: a.display_name || a.name })),
-    { value: FUNDING_UNTRACKED, label: 'Untracked — not my account' },
-    { value: FUNDING_NEW, label: '＋ New account…' },
-  ]
+  const fundingAccounts = accounts.filter(a => !isMarketplaceAccountType(a.type))
+  const accountsById = new Map(accounts.map(a => [a.id, a]))
 
   const instruments = scan?.instruments || []
   const unresolved = instruments.filter(i => i.state === 'unmapped')
@@ -349,7 +359,7 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
         </div>
 
         <FieldLabel htmlFor={ACCOUNT_FIELD_ID}>Import into account</FieldLabel>
-        {/* The dialog body stretches its own children; inside a form cell the select has to be told. */}
+        {/* The dialog body stretches its own children; inside a form cell the picker has to be told. */}
         <AmazonAccountPicker
           id={ACCOUNT_FIELD_ID}
           accounts={amazonAccounts}
@@ -425,18 +435,21 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
                 : 'No card charges found in these files.'}
             </div>
           ) : (
-            <div>
+            // One recall for the cards, so the account the last card was mapped to is where the next
+            // card's list opens.
+            <AccountPickerRecall>
               {instruments.map(inst => (
                 <AmazonPaymentSourceRow
                   key={`${inst.last4}|${inst.network || ''}`}
                   instrument={inst}
-                  accountOptions={fundingAccountOptions}
+                  fundingAccounts={fundingAccounts}
+                  accountsById={accountsById}
                   disabled={busy || loading}
                   onPick={pickPaymentSource}
                   onCreateAccount={createFundingAccount}
                 />
               ))}
-            </div>
+            </AccountPickerRecall>
           )}
         </div>
       </div>

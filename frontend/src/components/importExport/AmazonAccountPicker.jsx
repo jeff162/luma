@@ -3,7 +3,9 @@
 
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api.js'
-import { Button, Input, Select } from '../ui.jsx'
+import { Button, Input } from '../ui.jsx'
+import AccountPicker from '../AccountPicker.jsx'
+import { selectableAccountOptions } from '../../lib/importExport/importAccountMatching.js'
 
 // Choosing which Amazon account order files import into — the one control the import form and the saved
 // source's editor both show.
@@ -17,6 +19,7 @@ import { Button, Input, Select } from '../ui.jsx'
 // other fields — so what this owns is only the creating half.
 
 const NEW_ACCOUNT = '__new__'
+const NEW_ACCOUNT_ACTION = [{ value: NEW_ACCOUNT, label: '＋ New Amazon account…' }]
 
 export default function AmazonAccountPicker({
   id, accounts = [], value, onChange, onCreated, onError, style, defaultName = 'Amazon',
@@ -30,13 +33,10 @@ export default function AmazonAccountPicker({
   // value to '' and so cannot trip this.
   useEffect(() => { if (value) setCreating(false) }, [value])
 
-  // With no account yet the first option is the instruction rather than an invitation to pick from an
+  // With no account yet the first entry is the instruction rather than an invitation to pick from an
   // empty list: the entry that does something is the last one, which is otherwise easy to miss.
-  const options = [
-    { value: '', label: accounts.length ? 'Select an account…' : 'No Amazon account yet — create one →' },
-    ...accounts.map(account => ({ value: account.id, label: account.display_name || account.name })),
-    { value: NEW_ACCOUNT, label: '＋ New Amazon account…' },
-  ]
+  const accountsById = new Map(accounts.map(account => [account.id, account]))
+  const placeholder = accounts.length ? 'Select an account…' : 'No Amazon account yet — create one →'
 
   const choose = (next) => {
     if (next === NEW_ACCOUNT) { setCreating(true); onChange('') }
@@ -63,13 +63,20 @@ export default function AmazonAccountPicker({
   }
 
   return (
-    <div>
-      <Select
+    <div style={style}>
+      <AccountPicker
         id={id}
         value={creating ? NEW_ACCOUNT : value}
-        onChange={choose}
-        options={options}
-        style={style}
+        // The import screens' one account list: a merged group once, plus the member already chosen.
+        options={selectableAccountOptions(accounts, value)}
+        accountsById={accountsById}
+        onSelectAccount={account => choose(account.id)}
+        onClear={() => choose('')}
+        placeholder={placeholder}
+        actions={NEW_ACCOUNT_ACTION}
+        onSelectAction={choose}
+        size="lg"
+        width="100%"
       />
       {creating ? (
         <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>

@@ -24,7 +24,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Select, Button, IconButton } from '../ui.jsx'
 import { PossibleAccountMatchChooserDialog } from './importConfirmDialogs.jsx'
-import AccountMatchSelect from './AccountMatchSelect.jsx'
+import AccountPicker, { AccountPickerRecall } from '../AccountPicker.jsx'
 import {
   getAccountMatchLabel,
   guessNewAccountTypeFromName,
@@ -152,7 +152,8 @@ export default function AccountMappingGrid({
   }
 
   return (
-    <>
+    // One recall for the grid: the account the last row was mapped to is where the next row's list opens.
+    <AccountPickerRecall>
       <div style={{
         display: 'grid', gridTemplateColumns: GRID,
         gap: 12, padding: `6px ${padX}px`, fontSize: 11, fontWeight: 600, color: 'var(--muted)',
@@ -214,8 +215,9 @@ export default function AccountMappingGrid({
             ) : !entry.createNew ? (
               <div style={{ display: 'grid', gap: 6, minWidth: 0 }}>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 0 }}>
-                  <AccountMatchSelect
-                    name={`${namePrefix}-target-${key}`}
+                  <AccountPicker
+                    id={`${namePrefix}-target-${key}`}
+                    aria-label={`Account for ${label}`}
                     value={entry.accountId}
                     // Per row, not once for the grid: the merged child a list carries is the one THIS
                     // row's mapping is on, so two rows can offer different lists.
@@ -371,6 +373,6 @@ export default function AccountMappingGrid({
         />,
         document.body,
       ) : null}
-    </>
+    </AccountPickerRecall>
   )
 }

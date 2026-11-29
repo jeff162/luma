@@ -4,9 +4,9 @@
 import { useMemo, useRef, useState } from 'react'
 import { AppDialog, Button, Tooltip } from '../ui.jsx'
 import ImportNewAccountFields from '../ImportNewAccountFields.jsx'
+import AccountPicker from '../AccountPicker.jsx'
 import {
   findExactAccountNameMatch,
-  getAccountOptionLabel,
   selectableAccountOptions,
 } from '../../lib/importExport/importAccountMatching.js'
 
@@ -37,12 +37,7 @@ import {
 const REASSIGN = 'reassign'
 const DELETE = 'delete'
 const NEW_ACCOUNT = '__new__'
-
-const fieldStyle = {
-  background: 'var(--surface)', color: 'var(--text)',
-  border: '1px solid var(--border)', borderRadius: 6,
-  padding: '6px 10px', fontSize: 13, width: '100%', outline: 'none', cursor: 'pointer',
-}
+const NEW_ACCOUNT_ACTION = [{ value: NEW_ACCOUNT, label: 'Create new account…' }]
 
 function Rung({ value, chosen, onChoose, label, children }) {
   const selected = chosen === value
@@ -166,25 +161,22 @@ export default function AccountRemovalDialog({ account, accounts, onCancel, onSu
           onChoose={setChosen}
           label="Move the transactions to another account"
         >
-          <select
+          <AccountPicker
             aria-label="Account to keep the transactions"
             value={targetId}
-            onChange={event => {
-              setTargetId(event.target.value)
-              if (event.target.value === NEW_ACCOUNT) {
-                window.setTimeout(() => newNameRef.current?.focus(), 0)
-              }
+            options={targets}
+            accountsById={accountsById}
+            onSelectAccount={target => setTargetId(target.id)}
+            onClear={() => setTargetId('')}
+            placeholder="— Select account —"
+            actions={NEW_ACCOUNT_ACTION}
+            onSelectAction={value => {
+              setTargetId(value)
+              window.setTimeout(() => newNameRef.current?.focus(), 0)
             }}
-            style={fieldStyle}
-          >
-            <option value="">— Select account —</option>
-            {targets.map(option => (
-              <option key={option.id} value={option.id}>
-                {getAccountOptionLabel(option, accountsById)}
-              </option>
-            ))}
-            <option value={NEW_ACCOUNT}>Create new account…</option>
-          </select>
+            size="md"
+            width="100%"
+          />
           {creatingNew ? (
             <ImportNewAccountFields
               value={newAccount}

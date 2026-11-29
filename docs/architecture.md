@@ -621,7 +621,7 @@ per transaction.
 - `findAccountMatchCandidates` returns every plausible account. `findLikelyAccountMatch` collapses that
   to one for the one-click accept chip only, and requires exactly one possibility **and** name evidence,
   so surfaces call it rather than testing the list length.
-- The picker (`AccountMatchSelect`) answers *which existing account*. `+New` answers *create one*, and
+- The picker (`AccountPicker`) answers *which existing account*. `+New` answers *create one*, and
   goes through `PossibleAccountMatchChooserDialog` whenever candidates exist, because **an assertion may
   only cover what the user was shown**. With no candidates it creates in one press.
 - An account sharing the source value's masked digits is a candidate (`extractAccountMask`, the mirror

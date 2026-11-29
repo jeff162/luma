@@ -42,6 +42,13 @@ function show(account, props = {}) {
   return onSubmit
 }
 
+const picker = () => screen.getByRole('combobox', { name: 'Account to keep the transactions' })
+// The picker's actions follow the accounts, so "new account" is its last entry.
+async function chooseNewAccount() {
+  await userEvent.click(picker())
+  await userEvent.click(screen.getAllByRole('option').at(-1))
+}
+
 const rung = value => container.querySelector(`input[name="account-removal-disposition"][value="${value}"]`)
 const confirmButton = () => screen.getAllByRole('button').at(-1)
 
@@ -67,27 +74,23 @@ describe('AccountRemovalDialog', () => {
   it('preselects the parent as the account that keeps the transactions', async () => {
     const onSubmit = show(retired)
 
-    const picker = screen.getByLabelText('Account to keep the transactions')
-    expect(picker.value).toBe('replacement')
-
     await userEvent.click(confirmButton())
     expect(onSubmit).toHaveBeenCalledWith({ mode: 'reassign', targetAccountId: 'replacement' })
   })
 
-  it('never offers the account being removed as its own target', () => {
+  it('never offers the account being removed as its own target', async () => {
     show(standalone)
 
-    const options = [...screen.getByLabelText('Account to keep the transactions').options]
-    expect(options.map(o => o.value)).not.toContain('standalone')
-    expect(options.map(o => o.value)).toContain('replacement')
+    await userEvent.click(picker())
+    const offered = screen.getAllByRole('option').map(option => option.textContent)
+    expect(offered).not.toContain(standalone.name)
+    expect(offered).toContain(replacement.name)
   })
 
   it('takes a new account instead of a target, and will not submit it unnamed', async () => {
     const onSubmit = show(standalone)
 
-    await userEvent.selectOptions(
-      screen.getByLabelText('Account to keep the transactions'), '__new__',
-    )
+    await chooseNewAccount()
     expect(confirmButton().disabled).toBe(true)
 
     await userEvent.type(screen.getByLabelText('New account name'), 'Northgate Card 2')
@@ -101,9 +104,7 @@ describe('AccountRemovalDialog', () => {
   it('refuses a new account whose name is already taken', async () => {
     show(standalone)
 
-    await userEvent.selectOptions(
-      screen.getByLabelText('Account to keep the transactions'), '__new__',
-    )
+    await chooseNewAccount()
     await userEvent.type(screen.getByLabelText('New account name'), 'Riverstone Checking')
 
     expect(confirmButton().disabled).toBe(true)

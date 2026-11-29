@@ -179,7 +179,8 @@ header comment of its own file. Paths are under `frontend/src/`.
 | Use | For | Where |
 | --- | --- | --- |
 | `AccountMappingGrid` | Mapping each of a source's accounts onto Luma's: the CSV import, a connection's mapping dialog and the data-source editor. A surface passes what differs (row notes, new accounts other rows are creating) as props. | `components/importExport/AccountMappingGrid.jsx` |
-| `AccountMatchSelect` | Choosing which existing account a source account maps to. | `components/importExport/AccountMatchSelect.jsx` |
+| `AccountPicker` + `AccountPickerRecall` | Choosing an account in a form: the mapping grid, the Amazon import's account and card rows, removing an account. Not a native select, because it can open on an account without choosing it: inside an `AccountPickerRecall`, an empty picker opens on the last account chosen in that panel. Entries that are not accounts, such as **Untracked** or **+ New account…**, go in `actions`. | `components/AccountPicker.jsx` |
+| `selectableAccountOptions` + `getAccountOptionLabel` | The accounts any account picker offers: top-level accounts, open before closed, plus the merged member a mapping is already on, labelled with its group. Listing every account repeats each group once per member. | `lib/importExport/importAccountMatching.js` |
 | `AmazonAccountPicker` | Choosing which Amazon account order files import into, with inline create. | `components/importExport/AmazonAccountPicker.jsx` |
 | `WatchPausedPill` | Marking a watched folder that is switched off, on any surface that lists one. | `components/importExport/WatchPausedPill.jsx` |
 | `RestoredFolderDecision` | The **Use here** / **Clear** answer to a folder a restore from another system switched off, on any surface that lists a watched source. | `components/importExport/RestoredFolderDecision.jsx` |
