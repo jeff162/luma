@@ -932,10 +932,12 @@ function BalancesTrends({ history, openType, onDrill, trendWindow, onTrendWindow
   const series = openGroup
     ? openGroup.accounts.map(a => ({ key: a.account_id, label: a.name, type: a.type, color: accountColor(a), accounts: [a] }))
     : groups.map(g => ({ key: g.type, label: g.label, type: g.type, color: g.color, accounts: g.accounts }))
+  // The accounts a bar counts are those in view whose history has begun by its date.
+  const scope = openGroup ? openGroup.accounts : counted
   const data = shown.map(point => ({
     month: point.month,
     date: point.date,
-    uncovered: point.uncovered,
+    included: scope.filter(a => a.account_id in point.balances).length,
     total: openGroup ? sumBalances(point, openGroup.accounts) : point.net,
     ...Object.fromEntries(series.map(s => [s.key, sumBalances(point, s.accounts)])),
   }))
@@ -962,8 +964,8 @@ function BalancesTrends({ history, openType, onDrill, trendWindow, onTrendWindow
           cursor={{ fill: 'var(--surface2)' }}
           labelFormatter={(month, payload) => {
             const point = payload?.[0]?.payload
-            const note = point?.uncovered ? ` · ${point.uncovered} not yet covered` : ''
-            return `${point ? formatDate(point.date) : month}${note}`
+            if (!point) return month
+            return `${formatDate(point.date)} – ${point.included} account${point.included === 1 ? '' : 's'}`
           }}
           formatter={value => formatSignedMoneyAmount(value)}
           // In the table's order, the total last, rather than by name.

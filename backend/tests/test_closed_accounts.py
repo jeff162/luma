@@ -90,7 +90,6 @@ class ClosedBalanceTotalsTests(_Ledger):
         self._txn("card", "2026-06-12", 50.0)
         points = {p["month"]: p for p in balance_totals_by_month(self.conn, today=self.TODAY)["points"]}
         self.assertEqual(points["2026-07"]["balances"]["card"], 0.0)
-        self.assertEqual(points["2026-07"]["uncovered"], 0)
 
     def test_a_closed_group_is_never_stale(self):
         self.assertFalse(current_balances(self.conn, today=self.TODAY)["card"]["stale"])

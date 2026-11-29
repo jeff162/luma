@@ -513,9 +513,8 @@ def _month_ends(first: str, today: date) -> list[str]:
 def balance_totals_by_month(conn, owner_filters=None, today: Optional[date] = None) -> dict:
     """The totals at each month's end, from the month the earliest group's coverage begins through today,
     whose point is today's figure, with each group's balance at that point (`balances`, by account id;
-    a group not yet covered is absent). `uncovered` counts the groups with a balance whose coverage has not
-    begun yet on that date. `accounts` lists the counted groups, those that have never stated a balance
-    with `has_balance` false, since no date counts them.
+    a group not yet covered is absent). `accounts` lists the counted groups, those that have never stated a
+    balance with `has_balance` false, since no date counts them.
 
     `existing_account_ids` is every group root, counted or not and whatever the owner filters, so the
     Balances table's saved arrangement can tell an account that is gone (deleted, or merged into another)
@@ -535,7 +534,6 @@ def balance_totals_by_month(conn, owner_filters=None, today: Optional[date] = No
                 "month": day[:7],
                 "date": day,
                 **_totals(amounts.values()),
-                "uncovered": len(figures) - len(amounts),
                 "balances": amounts,
             })
     accounts = [

@@ -161,8 +161,9 @@ class BalanceTotalsTests(_Ledger):
                          {"chk": True, "card": True, "cash": False})
         self.assertEqual(result["points"][0]["balances"], {"chk": 1000.0})
         self.assertEqual(
-            [(p["date"], p["net"], p["uncovered"]) for p in result["points"]],
-            [("2026-05-31", 1000.0, 1), ("2026-06-30", 850.0, 0), ("2026-07-31", 800.0, 0), ("2026-08-16", 800.0, 0)],
+            [(p["date"], p["net"], sorted(p["balances"])) for p in result["points"]],
+            [("2026-05-31", 1000.0, ["chk"]), ("2026-06-30", 850.0, ["card", "chk"]),
+             ("2026-07-31", 800.0, ["card", "chk"]), ("2026-08-16", 800.0, ["card", "chk"])],
         )
 
 
