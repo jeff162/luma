@@ -65,8 +65,10 @@ test('an Amazon export dropped on the importer opens its form and lands on its c
     // Import waits for an account and for a decision about every card the file names.
     const importButton = page.getByRole('button', { name: 'Import 1 file' })
     await expect(importButton).toBeDisabled()
-    await page.locator('select').filter({ hasText: 'Spec Amazon' }).selectOption(account.id)
-    await page.getByLabel(/^Account for /).selectOption({ label: 'Untracked — not my account' })
+    await page.getByRole('combobox', { name: 'Import into account' }).click()
+    await page.getByRole('option', { name: 'Spec Amazon' }).click()
+    await page.getByRole('combobox', { name: /^Account for / }).click()
+    await page.getByRole('option', { name: 'Untracked — not my account' }).click()
     await importButton.click()
 
     await expect(page.getByText('Import Amazon orders')).toHaveCount(0)

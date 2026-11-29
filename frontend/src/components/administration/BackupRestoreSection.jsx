@@ -449,7 +449,7 @@ export default function BackupRestoreSection() {
     setUnlockOptions(null)
     setBackupPassphrase('')
     setBackupRecoveryCode('')
-    setRestoreSuccess(`Restored ${r.restored} credential(s).`)
+    setRestoreSuccess([`Restored ${r.restored} credential(s).`])
   }
 
   async function restoreCredentials(file, secret) {
