@@ -22,13 +22,14 @@ file for every agent on this repo; this file only adds the Claude/harness-specif
 top of it (`AGENTS.md` points back here with the same "if you haven't already" guard, so the
 cross-reference can't loop). Where this file and `AGENTS.md` overlap they are meant to agree; if
 they ever seem to conflict, follow the stricter statement and surface the discrepancy rather than
-acting on the looser one. The record of what the system *is* and *why* lives in `docs/`.
+acting on the looser one. The record of what the system *is meant to be* and *why* lives in `docs/`.
 
 **Read-first rule.** Before working on *or answering questions about* shared systems,
 persistence, invariants, imports/dedupe, or shared UI, read the relevant doc below first.
 Investigations and "I'm only answering a question" are not exemptions — reconstructing the
 model from source wastes time and misses the *why*. Use source reading and DB queries to
-*verify* the docs (and fix them if stale) and to answer live-data questions the docs can't,
+*verify* the docs (a mismatch goes to the user: `AGENTS.md` → *When the docs and the code
+disagree*) and to answer live-data questions the docs can't,
 not as the first resort.
 
 **Quality bar.** Before any non-trivial change, the decision principles in

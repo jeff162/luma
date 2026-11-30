@@ -97,7 +97,7 @@ The repo carries REUSE-style per-file SPDX headers (`SPDX-FileCopyrightText` plu
 
 ## Documentation Consistency
 
-The `docs/` directory captures the **intent** of the system: what it does, **why** it works the way it does, and **how the pieces fit together at a high level**. Git history records what changed; `docs/` records what the system *is* and *why*. Keep them in sync.
+The `docs/` directory captures the **intent** of the system: what it does, **why** it works the way it does, and **how the pieces fit together at a high level**. Git history records what changed; `docs/` records what the system *is meant to be* and *why*. Keep them in sync.
 
 **Overlap and precedence.** Some rules are intentionally stated in more than one place — most notably, `CLAUDE.md` and this file both carry the read-first rule and the quality bar so that each entry point is self-sufficient (an agent that reads only one of them still gets the rule). These copies are meant to agree. If two statements ever appear to conflict, follow the **stricter** one and surface the discrepancy to the user to reconcile — do not act on the looser reading, and do not silently rewrite one to match the other. This keeps intentional duplication safe and turns drift into a flagged question instead of a silent regression. The same rule applies to any apparent inconsistency between docs, code comments, and these instruction files.
 
@@ -131,7 +131,7 @@ When working on the codebase:
 
   - `docs/shared-components.md` — the "what shared component do I use for X?" index; consult **before building any UI element** (reuse is the default; a new one-off requires explicit justification)
 
-- Document the **why** (the design decision and the constraints it's responding to) and the **how at a high level** (the shape of the solution and the contracts it depends on). Do **not** record the alternatives that were turned down or the bug that led to a rule, and do **not** narrate the change itself — phrases like "we now do X", "added Y", "changed Z to W" belong in commit messages and PR descriptions, not in `docs/`. A reader picking up the file a year from now should see the system as it is, not as a sequence of edits.
+- Document the **why** (the design decision and the constraints it's responding to) and the **how at a high level** (the shape of the solution and the contracts it depends on). Do **not** record the alternatives that were turned down or the bug that led to a rule, and do **not** narrate the change itself — phrases like "we now do X", "added Y", "changed Z to W" belong in commit messages and PR descriptions, not in `docs/`. A reader picking up the file a year from now should see the system as designed, not as a sequence of edits.
 
 - After any substantive piece of work — including investigations that produce conclusions — pause and ask: *did this shape the design, settle an open question, or reveal an invariant that wasn't written down?* If yes, update the docs. The check is "did the model shift," not "did the diff touch a particular file."
 
@@ -152,11 +152,19 @@ When working on the codebase:
   examples worded as examples ("including", "for example"), and name the code that holds the full list.
   Enumerate only where completeness is the point, such as a security rule's deliberate exceptions.
 
-- When you find a doc claim that no longer matches the code, fix the doc — stale docs are worse than missing ones. If the discrepancy reveals a real design question rather than a clean stale-fact, surface it to the user before guessing.
+### When the docs and the code disagree
+
+The docs record the intended system, so they may lead the code: an accepted design is written into the topic docs before it is built, which keeps them from trailing the code and going stale.
+
+- **A mismatch is a question for the user, not a fix.** Neither side wins by default: a doc can state a decision the code has not caught up with, and code can carry a decision the doc never recorded. Report the doc's statement, what the code does and where each lives, then ask which to keep: the doc (change the code), the code (change the doc), or both, with the exception recorded in the doc beside the statement it qualifies. Do not align either side in passing, even when one looks obviously right. Collect mismatches found together and ask once, because each separate question costs a round trip.
+
+- **A statement not yet built carries an inline marker**, in italics right after it, linking the project file: `*(not yet built: [<project>](backlog/<file>.md))*` from a doc in `docs/`. A marked statement is a known gap, not a mismatch: a question about how the system works gets it as planned, not current. The marker comes out in the change that builds the statement. It is what keeps a doc that leads the code readable as a description of what runs today, and a grep finds every one.
+
+- **A design enters the topic docs when its work is accepted and started, not when it is proposed.** A backlog item is not a commitment, and investigating one can show it is a bad idea, so its design stays in its project file until the go. Then the agreed design is written into the topic docs with the marker and the project file is cut down (`docs/backlog/README.md`). If started work is abandoned, its marked statements come out of the docs in the same change.
 
 ### Obstacles and owed decisions
 
-A reference doc describes the system as it is and the reason for each design choice. **It does not record what was considered and rejected** — not inline, and not in a section of its own — because such an entry is rarely in front of anyone when it would help, the few useful ones are buried by the rest, and git history keeps them all. State the reason beside the design instead ("scanning is request-driven because there is no tenant for a timer to run as"), and where code would look wrong without the explanation, put a comment at that site.
+A reference doc describes the system as designed and the reason for each design choice. **It does not record what was considered and rejected** — not inline, and not in a section of its own — because such an entry is rarely in front of anyone when it would help, the few useful ones are buried by the rest, and git history keeps them all. State the reason beside the design instead ("scanning is request-driven because there is no tenant for a timer to run as"), and where code would look wrong without the explanation, put a comment at that site.
 
 Two kinds of fact still need a home, and where they go depends on which of two shapes the doc is.
 

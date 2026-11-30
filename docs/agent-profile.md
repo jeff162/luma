@@ -295,7 +295,9 @@ writing a test apply once one has earned its place (`collaboration-notes.md` →
   the environment that reproduces the bug.
 
 - Verify a reference doc against the code mechanically (constants, paths against `git ls-files`, routes
-  against the `@router` decorators). That finds stale facts only, so say which kind of pass was done.
+  against the `@router` decorators). That finds mismatches of fact only, so say which kind of pass was
+  done. A statement marked *not yet built* is a known gap; report any other mismatch rather than fixing
+  either side (`AGENTS.md` → *When the docs and the code disagree*).
 
 ## What Belongs Here
 
@@ -307,6 +309,6 @@ writing a test apply once one has earned its place (`collaboration-notes.md` →
 
 - A fact about one component or one test goes in a comment at that site.
 
-- Shipped system behavior belongs in the topic docs, and active or deferred initiatives in
-  `docs/backlog/`, one file per initiative. If a conclusion changes how the system should be understood,
+- System behavior belongs in the topic docs, including accepted work not yet built (marked), and
+  ideas and the remaining work of initiatives in `docs/backlog/`, one file per initiative. If a conclusion changes how the system should be understood,
   move it into the repo docs in the same change.
