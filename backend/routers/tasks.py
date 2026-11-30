@@ -694,8 +694,7 @@ def _build_tasks(request: Request | None) -> list[dict]:
             tasks.append({
                 "id":          "amazon_reconciliation",
                 "title":       "Amazon orders need review",
-                "description": f"{amazon_attention} Amazon order{'s need' if amazon_attention != 1 else ' needs'} "
-                               "reconciling — a duplicate charge to resolve, or a split-shipment match to confirm. ",
+                "description": f"{amazon_attention} Amazon order{'s need' if amazon_attention != 1 else ' needs'} review.",
                 "count":       amazon_attention,
                 "link":        "/import-export?tab=history",
                 "link_label":  "Open Import History",
@@ -705,7 +704,7 @@ def _build_tasks(request: Request | None) -> list[dict]:
         tasks.extend(_watched_file_tasks(conn))
         tasks.extend(_wallet_pair_tasks(conn))
 
-        owed_rescan_task = _owed_rescan_task(conn)
+        owed_rescan_task = _owed_rescan_task(conn, request)
         if owed_rescan_task:
             tasks.append(owed_rescan_task)
         tasks.extend(_recurring_signal_tasks(conn))
@@ -773,9 +772,8 @@ def _reimbursement_task(*, group: dict | None, count: int) -> dict:
     return {
         "id":          f"reimbursements_due_{group['owner_id']}" if group else "reimbursements_due",
         "title":       f"Reimbursements to chase{whose}",
-        "description": f"{count} reimbursable expense{'s have' if count != 1 else ' has'} been waiting "
-                       "longer than expected. Chase it, push the reminder out, or complete it if the "
-                       "money is never coming back.",
+        "description": f"{count} reimbursable expense{'s have' if count != 1 else ' has'} been open "
+                       "longer than expected.",
         "count":       count,
         "link":        link,
         "link_label":  "Review reimbursements",
@@ -854,8 +852,8 @@ def _transfer_ties_task(conn) -> dict | None:
         "id":          "recurring_transfer_ties",
         "title":       "Transfer needs matching",
         "description": f"{n} transfer{'s' if n != 1 else ''} between two tracked accounts "
-                       f"{'match' if n != 1 else 'matches'} more than one transaction equally well. "
-                       "Picking the other half lets it count towards a recurring series.",
+                       f"{'match' if n != 1 else 'matches'} more than one transaction. "
+                       "Matching the other half will let it count towards a recurring series.",
         "count":       n,
         "link":        "/recurring?signal=transfer_ties",
         "link_label":  "Review recurring",
@@ -863,19 +861,23 @@ def _transfer_ties_task(conn) -> dict | None:
     }
 
 
-def _owed_rescan_task(conn) -> dict | None:
+def _owed_rescan_task(conn, request: Request | None) -> dict | None:
     """Recurring detection known to be behind: a rescan an edit or import owed that no scan has settled
     (`docs/data-model.md` → *When a scan runs*). Every series, member and finding read off those payees may
-    be stale until one does, and a scan from the Recurring page settles everything owed."""
+    be stale until one does, and a scan from the Recurring page settles everything owed.
+
+    Worded as a failure, because it is one by the time it shows: the scan after the write and the
+    catch-up's retry have both failed. The error log is named only to who can open it, as
+    `_server_error_task` decides."""
     overdue = overdue_owed_rescan_count(conn)
     if not overdue:
         return None
+    error_log = request is not None and shows_admin_features(request)
     return {
         "id":          "recurring_rescan_owed",
-        "title":       "Recurring detection is out of date",
-        "description": "Transactions were changed and recurring detection has not caught up with them, so "
-                       "some series, their members and their findings may be out of date. Scan for "
-                       "recurring brings them up to date.",
+        "title":       "Recurring detection couldn't update",
+        "description": "Recurring results may be out of date. A scan from the Recurring page may fix it"
+                       + ("; if it doesn't, the error log contains details." if error_log else "."),
         "count":       overdue,
         "link":        "/recurring",
         "link_label":  "Open Recurring",
@@ -897,8 +899,7 @@ def _rule_range_drift_tasks(conn) -> list[dict]:
         "title":       "Rule amount range may need adjusting",
         "description": f"{n} recent transaction{'' if n == 1 else 's'} "
                        f"{'sits' if n == 1 else 'sit'} outside a rule's amount range, or right at its "
-                       "edge. An amount range decides which rows the rule claims, so a charge that "
-                       "drifts past it quietly stops being categorized by that rule.",
+                       "edge. The range may need adjusting to account for changes in the amount.",
         "count":       n,
         "link":        "/rules?findings=range-drift",
         "link_label":  "Review rules",
@@ -916,9 +917,8 @@ def _rule_conflict_tasks(conn) -> list[dict]:
     return [{
         "id":          "rule_conflict",
         "title":       "Rules competing for the same transactions",
-        "description": f"{n} pair{' of rules' if n == 1 else 's of rules'} matched the same transaction, "
-                       "and which one applied changes its category, name or recurring series. Nothing "
-                       "meaningful chooses between them: neither keyword contains the other, or their "
+        "description": f"{n} pair{' of rules' if n == 1 else 's of rules'} matched the same transaction and "
+                       "choosing between them is arbitrary: neither keyword contains the other, or their "
                        "amount ranges only partly overlap.",
         "count":       n,
         "link":        "/rules?findings=conflicts",
@@ -983,8 +983,7 @@ def _watched_file_tasks(conn) -> list[dict]:
             clause, remedy = _watched_review_clause(code, k)
             if k < review:
                 rest = review - k
-                description = (f"{clause}, and {rest} more {'has another problem' if rest == 1 else 'have other problems'}. "
-                               "Open each one to see why.")
+                description = (f"{clause}, and {rest} more {'has another problem' if rest == 1 else 'have other problems'}.")
             else:
                 description = f"{clause}." + (f" {remedy}" if remedy else "")
             tasks.append({
@@ -1000,10 +999,9 @@ def _watched_file_tasks(conn) -> list[dict]:
             one = unreadable == 1
             tasks.append({
                 "id":          f"{WATCHED_FILES_TASK_PREFIX}unreadable_{profile_id}",
-                "title":       f"A file from {name} can't be opened" if one else f"Files from {name} can't be opened",
+                "title":       f"A file from {name} cannot be opened" if one else f"Files from {name} cannot be opened",
                 "description": f"The server doesn't have permission to open {_files(unreadable)} in this source's "
-                               f"watched folder. Once that is fixed, {'it' if one else 'they'} will import on the "
-                               "next check.",
+                               f"watched folder.",
                 "count":       unreadable,
                 "link":        "/import-export",
                 "link_label":  "Open Import",
@@ -1013,10 +1011,10 @@ def _watched_file_tasks(conn) -> list[dict]:
             one = not_deleted == 1
             tasks.append({
                 "id":          f"{WATCHED_FILES_TASK_PREFIX}not_deleted_{profile_id}",
-                "title":       f"An imported file from {name} couldn't be deleted" if one
-                               else f"Imported files from {name} couldn't be deleted",
-                "description": f"{_files(not_deleted)} {'was' if one else 'were'} imported but couldn't be deleted "
-                               f"from the watched folder. Remove {'it' if one else 'them'} by hand.",
+                "title":       f"An imported file from {name} could not be deleted" if one
+                               else f"Imported files from {name} could not be deleted",
+                "description": f"{_files(not_deleted)} {'was' if one else 'were'} imported but could not be deleted "
+                               f"from the watched folder.",
                 "count":       not_deleted,
                 "link":        "/import-export",
                 "link_label":  "Open Import",
@@ -1089,8 +1087,7 @@ def _after_close_task(n: int) -> dict | None:
         "id":          AFTER_CLOSE_TASK_ID,
         "title":       "Transactions on closed accounts",
         "description": f"{n} transaction{'s are' if n != 1 else ' is'} dated after {'their' if n != 1 else 'its'} "
-                       "account was closed. A charge on a closed account may be a mistake or fraud, or the "
-                       "close date may be wrong.",
+                       "account was closed. The closed date may be wrong or this may be a mistake or fraud.",
         "count":       n,
         "link":        "/transactions?only=after-close",
         "link_label":  "Review transactions",
@@ -1110,8 +1107,8 @@ def _group_primary_tasks(conn) -> list[dict]:
         "id":          f"{GROUP_PRIMARY_TASK_PREFIX}{entry['root_id']}_{entry['member_id']}",
         "title":       f"Make {entry['member_label']} the primary?",
         "description": f"{entry['root_label']}, the primary of its group, has had no transactions in "
-                       f"{group_primary.QUIET_DAYS} days, while {entry['member_label']} has. Making "
-                       f"{entry['member_label']} the primary lets {entry['root_label']} be closed on its own.",
+                       f"{group_primary.QUIET_DAYS} days, while {entry['member_label']} does. Making "
+                       f"{entry['member_label']} the primary allows {entry['root_label']} be closed if it is no longer active.",
         "count":       1,
         "link":        "/accounts",
         "link_label":  "Open Accounts",

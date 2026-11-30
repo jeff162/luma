@@ -428,9 +428,9 @@ class RecurringRescanOnEditTests(unittest.TestCase):
         with self._use_db_path():
             with get_db() as conn:
                 owe_recurring_rescan(conn, ids)
-                self.assertIsNone(_owed_rescan_task(conn), "a debt the settling scan is about to clear is not news")
+                self.assertIsNone(_owed_rescan_task(conn, None), "a debt the settling scan is about to clear is not news")
                 conn.execute("UPDATE recurring_rescan_owed SET owed_at = datetime('now', '-1 hour')")
-                self.assertIsNotNone(_owed_rescan_task(conn))
+                self.assertIsNotNone(_owed_rescan_task(conn, None))
 
     # --- the trash ---------------------------------------------------------------------------------
 
