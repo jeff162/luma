@@ -9,7 +9,8 @@ import { FilterProvider } from './lib/FilterContext.jsx'
 import FilterBar from './components/FilterBar.jsx'
 import OwnerLensTab from './components/OwnerLensTab.jsx'
 import { OwnerLensProvider, useOwnerLens } from './lib/OwnerLensContext.jsx'
-import { NavTaskBadge } from './components/NavTaskBadge.jsx'
+import { NavAttentionDot, NavTaskBadge } from './components/NavTaskAttention.jsx'
+import { useNavTaskAttention } from './lib/navTaskAttention.js'
 import AuthScreen from './components/AuthScreen.jsx'
 import { api, SESSION_LOST_EVENT, signalDataMutated } from './lib/api.js'
 import { useOnForeground } from './lib/useOnForeground.js'
@@ -295,6 +296,35 @@ const NAV_LINKS = [
   ['/settings', 'Settings', 'settings'],
   ['/help', 'Help', 'help'],
 ]
+
+// The pages a dot can mark. Help is left out: a task linking there points at reading, not at work on that page.
+const NAV_DOT_PATHS = NAV_LINKS.map(([to]) => to).filter(to => to !== '/help')
+
+// The page links, with the Tasks count on Tasks and a dot on each other page an open task links to
+// (`components/NavTaskAttention.jsx`).
+function NavPageLinks({ collapsed }) {
+  const attention = useNavTaskAttention(NAV_DOT_PATHS)
+  return NAV_LINKS.map(([to, label, icon]) => (
+    <NavPaneHint key={to} collapsed={collapsed} content={label} row>
+      <NavLink
+        to={to}
+        end={to === '/'}
+        style={({ isActive }) => ({
+          ...(isActive ? activeStyle : s.link),
+          ...(collapsed ? s.linkCollapsed : null),
+        })}
+      >
+        {collapsed ? <NavIcon name={icon} /> : null}
+        <span style={collapsed ? s.visuallyHidden : { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {label}
+        </span>
+        {to === '/tasks'
+          ? <NavTaskBadge count={attention.count} severity={attention.severity} collapsed={collapsed} />
+          : <NavAttentionDot severity={attention.pageSeverity.get(to)} collapsed={collapsed} />}
+      </NavLink>
+    </NavPaneHint>
+  ))
+}
 
 const LOCAL_PROFILE_STORAGE_KEY_PREFIX = 'luma.localPreferenceProfile'
 const STARTUP_ROUTE_PREFERENCE_KEY = 'ui.startupRoute'
@@ -2021,24 +2051,7 @@ export default function App() {
                                           <DataLocationLine dataLocation={dataLocation} />
                                         </div>
                                       )}
-                                      {NAV_LINKS.map(([to, label, icon]) => (
-                                        <NavPaneHint key={to} collapsed={navCollapsed} content={label} row>
-                                          <NavLink
-                                            to={to}
-                                            end={to === '/'}
-                                            style={({ isActive }) => ({
-                                              ...(isActive ? activeStyle : s.link),
-                                              ...(navCollapsed ? s.linkCollapsed : null),
-                                            })}
-                                          >
-                                            {navCollapsed ? <NavIcon name={icon} /> : null}
-                                            <span style={navCollapsed ? s.visuallyHidden : { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                              {label}
-                                            </span>
-                                            {to === '/tasks' ? <NavTaskBadge collapsed={navCollapsed} /> : null}
-                                          </NavLink>
-                                        </NavPaneHint>
-                                      ))}
+                                      <NavPageLinks collapsed={navCollapsed} />
                                       {/* Permanent, so it belongs with the pages rather than among the stashed-report
                                   pills below it — see components/SyncNavItem.jsx. */}
                                       <SyncNavItem

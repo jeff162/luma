@@ -97,6 +97,10 @@ off, and it never changes what a write does. A rule created under the lens gets 
   switched off. The navigation badge counts what the Tasks page will show, so it is narrowed by the view
   as chosen on every page, not only on the scoped ones (`choiceParams`); otherwise it would change as the
   user moved between pages.
+- **The navigation dots are the Tasks list grouped by page.** Another page's nav item carries a dot when
+  a task the Tasks page shows links to it (`lib/navTaskAttention.js`), so dismissing, muting or resolving
+  the task clears the dot. There is no attention state apart from the tasks; a condition that should dot a
+  page becomes a task first, which gives it dismissal.
 
 ## Accounts
 

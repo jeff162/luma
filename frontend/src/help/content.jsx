@@ -3993,6 +3993,11 @@ export const HELP_TOPICS = [
         </p>
         <p>*needs review*</p>
         <p>
+          The <strong>Tasks</strong> entry in the navigation pane shows how many tasks are open. A dot beside
+          another page means an open task leads there; it clears when that task is resolved or dismissed.
+        </p>
+        <p>*needs review*</p>
+        <p>
           <strong>Dismiss</strong> hides the notification until
           something changes. For instance, if the note about uncategorized
           transactions is dismissed, the task reappears when new ones are added to the list.

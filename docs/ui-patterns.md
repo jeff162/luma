@@ -313,6 +313,9 @@ scroll behavior and first-paint placement belong to the shared control, not to p
   narrower badge replaces the broader one.
 - **A count shown at more than one level comes from one function**, so a roll-up cannot disagree with
   the rows under it.
+- **A nav item's dot means a task on the Tasks page links there.** The Tasks link carries the count; other
+  pages carry only the dot, colored by the worst severity among their tasks. Help never carries one: a task
+  linking there points at reading, not at work on that page.
 - **`↗` means "opens a report".** Reuse the glyph rather than restyling the control: an `IconButton` with
   `tone="accent"` on its own, or a `StatusPill` with `mark="report"` where a count opens the rows it counts.
 
