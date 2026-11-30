@@ -26,7 +26,7 @@ export default defineConfig({
   webServer: [
     {
       command: 'sh ../scripts/run-e2e-backend.sh',
-      env: { E2E_BACKEND_PORT: String(SHOTS_BACKEND_PORT) },
+      env: { E2E_BACKEND_PORT: String(SHOTS_BACKEND_PORT), E2E_DATA_DIR: 'backend/.e2e-tmp-shots' },
       url: `http://127.0.0.1:${SHOTS_BACKEND_PORT}/api/health`,
       reuseExistingServer: false,
       timeout: 60_000,

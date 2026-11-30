@@ -7,11 +7,13 @@
 # uses. main.py's lifespan runs init_db()/init_control_db() on startup, so the temp DB comes up seeded
 # (default categories + rules). The temp dir is wiped each launch for a clean slate.
 # Port comes from the Playwright config (E2E_BACKEND_PORT) so there is a single source of truth.
+# E2E_DATA_DIR (relative to the repo root) names the temp dir. Each caller has its own, because the
+# wipe below would delete the database out from under any other stack running on the same dir.
 
 set -e
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-E2E_DIR="$ROOT_DIR/backend/.e2e-tmp"
+E2E_DIR="$ROOT_DIR/${E2E_DATA_DIR:-backend/.e2e-tmp}"
 PORT="${E2E_BACKEND_PORT:-8099}"
 
 rm -rf "$E2E_DIR"

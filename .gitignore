@@ -65,5 +65,5 @@ desktop.ini
 logs/
 
 
-# Playwright E2E throwaway backend stack (temp DBs)
-backend/.e2e-tmp/
+# Playwright E2E throwaway backend stacks (temp DBs), one dir per caller
+backend/.e2e-tmp*/
