@@ -139,10 +139,4 @@ describe('a collapsed data-source row', () => {
 
     expect(screen.getByRole('button', { name: '⚠ 8 duplicates' })).toBeTruthy()
   })
-
-  it('points its review count at the connection\'s cards rather than at imported files', () => {
-    renderSection([connectionRow([card('August 2026', 2)])])
-    expect(screen.getByRole('button', { name: '2 to review' }).getAttribute('title'))
-      .toBe("2 transactions across this connection's cards still need review — expand to review or mark them reviewed")
-  })
 })

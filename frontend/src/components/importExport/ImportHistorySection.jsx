@@ -19,6 +19,7 @@ import { SourceAccountChip } from './SourceAccountChip.jsx'
 import { StatusPill } from '../connections/ConnectionStatus.jsx'
 import { getSuggestedDataSourceName } from '../../lib/importExport/importDraft.js'
 import { providerLabel } from '../../lib/importSourceFields.js'
+import { walletNamesText } from '../../lib/accountTypes.js'
 import { summarizeImportOutcome } from '../../lib/importExport/importOutcome.js'
 import { describeDataSourceRow, partitionImportHistory, summarizeBatchAttention } from '../../lib/importExport/importHistoryWindow.js'
 import { MarketplaceImportHistory } from './MarketplaceImportHistory.jsx'
@@ -172,7 +173,6 @@ export function ImportHistorySection({
                   const isConnection = row.kind === 'connection'
                   // What a card's actions refer to: a sync card holds what a period's syncs delivered, not a file.
                   const batchNoun = isConnection ? 'this card' : 'this file'
-                  const rowScopeNoun = isConnection ? "this connection's cards" : 'imports in this data source'
                   const isMarketplace = false
                   const isUnsaved = isManual || isUnknown
                   const rowExpanded = !!expandedSourceRows[row.key]
@@ -218,6 +218,7 @@ export function ImportHistorySection({
                     // when something in it needs a look.
                     const hasWalletRecon = Number(b.wallet_recon_rows || 0) > 0 && !!openReconciliationViewer
                     const walletAttention = (b.wallet_recon_attention_ids || []).length
+                    const walletName = walletNamesText(b.wallet_recon_names) || 'Payment service'
                     const batchImportedCategoryChoices = buildBatchImportedCategoryChoices(b)
                     const batchImportedCategorySummary = summarizeImportedCategorySettings(
                       extractImportedCategorySettings(b),
@@ -371,7 +372,7 @@ export function ImportHistorySection({
                                     padding: '8px 10px',
                                     background: 'color-mix(in srgb, var(--surface2) 50%, transparent)',
                                   }}
-                                  title="Fold each rejected duplicate's novel detail (memos, transaction ids, richer names) into the transaction it matched — additive and reversible; rows with no unambiguous match or nothing new are skipped."
+                                  title="Copies detail such as memos and fuller names from duplicate rows to the transactions they match. Turning it off removes it again."
                                 >
                                   <input
                                     type="checkbox"
@@ -465,8 +466,8 @@ export function ImportHistorySection({
                                 tone={walletAttention > 0 ? 'warning' : 'muted'}
                                 onClick={() => openReconciliationViewer({ vendor: 'wallet', batchId: b.id, title: b.filename })}
                                 title={walletAttention > 0
-                                  ? `${walletAttention} payment app reconciliation item${walletAttention === 1 ? '' : 's'} in ${batchNoun} need${walletAttention === 1 ? 's' : ''} a look — open the reconciliation`
-                                  : `How the payment app transactions in ${batchNoun} match card and bank transactions`}
+                                  ? `${walletName} transactions that need review`
+                                  : `${walletName} transactions matched to card and bank transactions`}
                               >
                                 {walletAttention > 0 ? `⚠ ${walletAttention} to resolve` : 'Reconciliation'}
                               </StatusPill>
@@ -479,9 +480,9 @@ export function ImportHistorySection({
                                 // ones that did arrive — the pill is the count and the way in,
                                 // not a second viewer.
                                 onClick={() => openBatchDetail({ ...b, _view: 'not-imported' })}
-                                title={`View the rows not imported from ${batchNoun}`}
+                                title="Rows omitted from the import"
                               >
-                                {summary.rejectedCount} rejected
+                                {summary.rejectedCount} not imported
                               </StatusPill>
                             ) : null}
                             {(() => {
@@ -508,8 +509,8 @@ export function ImportHistorySection({
                                     title: b.filename,
                                   })}
                                   title={toReview > 0
-                                    ? `View duplicate rows from ${batchNoun} — ${toReview} still to review`
-                                    : `View duplicate rows from ${batchNoun}`}
+                                    ? 'Rows already in the ledger. Possible duplicates need review.'
+                                    : 'Rows already in the ledger'}
                                 >
                                   {hasSoft ? '⚠ ' : ''}{total} duplicate{total === 1 ? '' : 's'}
                                   {toReview > 0 ? ` (${toReview} to review)` : ''}
@@ -523,7 +524,7 @@ export function ImportHistorySection({
                                   tone="review"
                                   // Opens on the rows the pill counts; the report's own quick filter turns it off.
                                   onClick={() => openBatchDetail({ ...b, _attributeFilter: { attribute: 'needs-review', active: true } })}
-                                  title={`Review the transactions imported from ${batchNoun}`}
+                                  title="Imported transactions not yet reviewed"
                                 >
                                   {b.needs_review_count} to review
                                 </StatusPill>
@@ -615,7 +616,7 @@ export function ImportHistorySection({
                                         const nextState = prev && typeof prev === 'object' ? prev : {}
                                         return { ...nextState, [row.key]: true }
                                       })}
-                                      title={`${unresolvedDuplicateCount} duplicate-report row${unresolvedDuplicateCount === 1 ? '' : 's'} across ${rowScopeNoun} still waiting for a verdict — expand to open the per-${isConnection ? 'card' : 'file'} report`}
+                                      title="Possible duplicates that need review"
                                     >
                                       ⚠ {unresolvedDuplicateCount} duplicate{unresolvedDuplicateCount === 1 ? '' : 's'}
                                     </HistoryAttentionPill>
@@ -627,7 +628,7 @@ export function ImportHistorySection({
                                         const nextState = prev && typeof prev === 'object' ? prev : {}
                                         return { ...nextState, [row.key]: true }
                                       })}
-                                      title={`${needsReviewCount} transaction${needsReviewCount === 1 ? '' : 's'} across ${rowScopeNoun} still need review — expand to review or mark them reviewed`}
+                                      title="Imported transactions not yet reviewed"
                                     >
                                       {needsReviewCount} to review
                                     </HistoryAttentionPill>
@@ -638,7 +639,7 @@ export function ImportHistorySection({
                                         const nextState = prev && typeof prev === 'object' ? prev : {}
                                         return { ...nextState, [row.key]: true }
                                       })}
-                                      title={`${walletAttentionCount} payment app reconciliation item${walletAttentionCount === 1 ? '' : 's'} across ${rowScopeNoun} need${walletAttentionCount === 1 ? 's' : ''} a look — expand to open the per-${isConnection ? 'card' : 'file'} reconciliation`}
+                                      title="Payment service transactions that need review"
                                     >
                                       ⚠ {walletAttentionCount} to resolve
                                     </HistoryAttentionPill>

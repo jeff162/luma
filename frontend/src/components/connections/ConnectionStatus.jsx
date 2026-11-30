@@ -61,7 +61,7 @@ export function HoverLines({ lines, children }) {
 // it. It stays legible because it keeps its weight; only the type and the padding come down.
 //
 // With `onClick` the pill is a button and ends in a `PillMark`: `mark="report"` for the `↗` of a count
-// that opens its report, as on the import cards' rejected, duplicate and to-review counts, and otherwise
+// that opens its report, as on the import cards' not-imported, duplicate and to-review counts, and otherwise
 // the `›` of a pill that goes somewhere (`ui-patterns.md` → Pickers and filters).
 export function StatusPill({ tone = 'accent2', small = false, mark, children, title, onClick }) {
   const color = tone === 'danger' ? 'var(--danger, #dc2626)'
@@ -103,17 +103,17 @@ export function StatusPill({ tone = 'accent2', small = false, mark, children, ti
 const SYNC_OUTCOMES = {
   failed: {
     label: 'Failed', tone: 'danger',
-    title: 'The last sync did not complete. Nothing new was imported.',
+    title: 'Sync did not complete. Nothing was imported.',
   },
   attention: {
     label: 'Success · check the log', tone: 'warning',
-    title: 'The sync succeeded, but some transactions did not make it into the ledger. Open the sync log for the detail.',
+    title: 'Some transactions were not added to the ledger',
   },
   incomplete: {
     label: 'Success · more history to fetch', tone: 'accent2',
-    title: 'Everything the provider offered this time was imported, and older history is still outstanding — the next sync continues from where this one stopped.',
+    title: 'Older history still to come. The next sync picks up from where this one left off.',
   },
-  ok: { label: 'Success', tone: null, title: 'The last sync completed and imported everything it was offered.' },
+  ok: { label: 'Success', tone: null, title: 'Everything available has been imported' },
 }
 
 // The outcome of the last sync, laid out like the Import history card's own outcome row and built
@@ -231,7 +231,7 @@ export function LastSyncSummary({ lastSync, syncing, providerAccounts = [], onOp
           {heldUnexplained ? (
             <OutcomeChip
               label="Already imported" count={heldUnexplained} tone="warning" onClick={onOpenLog}
-              title="Already in the ledger from a different connection — the same transactions reported by two connections. Open the sync log."
+              title="Already in the ledger from another connection"
             />
           ) : null}
         </div>

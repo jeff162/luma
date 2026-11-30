@@ -19,12 +19,13 @@ import { partitionImportHistory } from '../../lib/importExport/importHistoryWind
 // row. Undo and the file ledger come in as handlers (the host owns those flows via `useBatchUndo` /
 // `useBatchDetailPanels`); this component owns only the vendor's row layout + its vendor-specific action.
 
-// A vendor's extra per-file action, rendered as a count pill inside the per-file pills box — mirroring the
-// standard import card's "N duplicates" pill. Amazon's opens the reconciliation report through the app-level
-// viewer (so it floats free of the page and survives navigation) — neither host has to wire it; a new vendor
-// registers its own here. `count` is the number of transactions the file imported; `attention` is how many
-// of its orders need action (a duplicate to resolve, a split match to confirm), which tints the pill.
-function AmazonReconciliationAction({ batch, count, attention = 0 }) {
+// A vendor's extra per-file action, rendered as a pill inside the per-file pills box and labelled like the
+// standard import card's payment service reconciliation pill. Amazon's opens the reconciliation report
+// through the app-level viewer (so it floats free of the page and survives navigation) — neither host has to
+// wire it; a new vendor registers its own here. It carries no count of its own: the orders pill beside it
+// already says how many orders the file brought in. `attention` is how many of its orders need action (a
+// duplicate to resolve, a split match to confirm), which tints the pill and becomes its label.
+function AmazonReconciliationAction({ batch, attention = 0 }) {
   const { open } = useReconciliationViewer()
   const warn = attention > 0
   return (
@@ -32,12 +33,9 @@ function AmazonReconciliationAction({ batch, count, attention = 0 }) {
       mark="report"
       tone={warn ? 'warning' : 'muted'}
       onClick={() => open({ vendor: 'amazon', batchId: batch.id, title: batch.filename })}
-      title={warn
-        ? `${attention} order${attention === 1 ? '' : 's'} need review — open the reconciliation report`
-        : "Reconcile this import's orders against your card charges"}
+      title={warn ? 'Orders that need review' : 'Orders matched to card charges'}
     >
-      {count} transaction{count === 1 ? '' : 's'}
-      {warn ? ` · ${attention} to resolve` : null}
+      {warn ? `⚠ ${attention} to resolve` : 'Reconciliation'}
     </StatusPill>
   )
 }
@@ -194,7 +192,7 @@ export function MarketplaceImportHistory({ row, expanded, onToggleExpand, onOpen
                 : '1px dashed color-mix(in srgb, var(--border) 80%, transparent)',
               background: boxWarn ? 'color-mix(in srgb, var(--warning) 8%, var(--surface2))' : 'transparent',
             }}>
-              {showVendorAction ? <RowAction batch={b} count={summary.importedCount} attention={attention} /> : null}
+              {showVendorAction ? <RowAction batch={b} attention={attention} /> : null}
               {showDetailPills ? <AmazonImportDetailPills batch={b} summary={b.import_summary} /> : null}
               {needsReview > 0 ? (
                 <>
@@ -203,7 +201,7 @@ export function MarketplaceImportHistory({ row, expanded, onToggleExpand, onOpen
                     tone="review"
                     // Opens on the rows the pill counts; the report's own quick filter turns it off.
                     onClick={() => onOpenLedger({ ...b, _attributeFilter: { attribute: 'needs-review', active: true } })}
-                    title="Review the transactions imported from this file"
+                    title="Imported transactions not yet reviewed"
                   >
                     {needsReview} to review
                   </StatusPill>
@@ -241,7 +239,7 @@ export function MarketplaceImportHistory({ row, expanded, onToggleExpand, onOpen
                 {latestBatch ? <span style={{ marginLeft: 12 }}>Last used {latestBatch.imported_at.slice(0, 16).replace('T', ' ')}</span> : null}
                 {totalAttention > 0 ? (
                   <span
-                    title="Some Amazon orders need review — expand to open the reconciliation report"
+                    title="Amazon orders that need review"
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '1px 8px', borderRadius: 99, fontWeight: 600,
                       background: 'color-mix(in srgb, var(--warning) 14%, var(--surface2))', color: 'var(--warning)',
                       border: '1px solid color-mix(in srgb, var(--warning) 50%, var(--border))' }}

@@ -71,23 +71,22 @@ function DisclosureToggle({ open, onToggle, title, indent = 0, children }) {
 
 
 // The attention pills for one set of archived cards. Silent when there is nothing to say.
-function AttentionPills({ batches, noun }) {
+function AttentionPills({ batches }) {
   const attention = summarizeBatchAttention(batches)
-  const scope = `the ${noun} in here`
   return (
     <>
       {attention.unresolvedDuplicates > 0 ? (
-        <HistoryAttentionPill title={`${attention.unresolvedDuplicates} duplicate-report row${attention.unresolvedDuplicates === 1 ? '' : 's'} among ${scope} still waiting for a verdict`}>
+        <HistoryAttentionPill title="Possible duplicates that need review">
           ⚠ {attention.unresolvedDuplicates} duplicate{attention.unresolvedDuplicates === 1 ? '' : 's'}
         </HistoryAttentionPill>
       ) : null}
       {attention.needsReview > 0 ? (
-        <HistoryAttentionPill tone="review" title={`${attention.needsReview} transaction${attention.needsReview === 1 ? '' : 's'} among ${scope} still need review`}>
+        <HistoryAttentionPill tone="review" title="Imported transactions not yet reviewed">
           {attention.needsReview} to review
         </HistoryAttentionPill>
       ) : null}
       {attention.reconAttention + attention.walletAttention > 0 ? (
-        <HistoryAttentionPill title={`${attention.reconAttention + attention.walletAttention} reconciliation item${attention.reconAttention + attention.walletAttention === 1 ? '' : 's'} among ${scope} need a look`}>
+        <HistoryAttentionPill title="Orders and payment service transactions that need review">
           ⚠ {attention.reconAttention + attention.walletAttention} to resolve
         </HistoryAttentionPill>
       ) : null}
@@ -127,7 +126,7 @@ export function ImportHistoryArchive({ archive, renderBatch, noun = 'imports', r
         <span>
           <span style={{ fontWeight: 600 }}>Older {noun}</span> · {total}
         </span>
-        <AttentionPills batches={archive.flatMap(group => group.batches)} noun={noun} />
+        <AttentionPills batches={archive.flatMap(group => group.batches)} />
       </DisclosureToggle>
 
       {open ? archive.map(group => {
@@ -148,7 +147,7 @@ export function ImportHistoryArchive({ archive, renderBatch, noun = 'imports', r
                 <span style={{ fontWeight: 600, color: 'var(--text)' }}>{group.label}</span>
                 {' · '}{group.batches.length} {group.batches.length === 1 ? noun.replace(/s$/, '') : noun}
               </span>
-              <AttentionPills batches={group.batches} noun={noun} />
+              <AttentionPills batches={group.batches} />
             </DisclosureToggle>
             {yearOpen ? group.batches.map(renderBatch) : null}
           </div>

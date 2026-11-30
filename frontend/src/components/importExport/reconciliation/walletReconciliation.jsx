@@ -7,6 +7,7 @@ import { useState } from 'react'
 import { api } from '../../../lib/api.js'
 import { Button } from '../../ui.jsx'
 import { WALLET_PAIR_COLUMNS_PREF_KEY } from '../../../lib/importExport/constants.js'
+import { walletNamesText } from '../../../lib/accountTypes.js'
 import { TxnCell, TxnStack } from './reconciliationCells.jsx'
 import { txnSortFields } from './reconciliationSort.js'
 
@@ -31,10 +32,8 @@ import { txnSortFields } from './reconciliationSort.js'
 // What the report's wording calls the wallet: the account's own name ("Venmo"), since "wallet" is this
 // code's word, not one the user knows. A report covering several reads "PayPal or Venmo".
 function walletNames(data) {
-  const names = data?.wallet_names || []
-  if (!names.length) return { name: 'the payment app', heading: 'Payment app' }
-  const joined = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`
-  return { name: joined, heading: joined }
+  const joined = walletNamesText(data?.wallet_names)
+  return joined ? { name: joined, heading: joined } : { name: 'the payment service', heading: 'Payment service' }
 }
 
 function buildKinds(data) {

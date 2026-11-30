@@ -87,7 +87,7 @@ describe('the stored-detail screen', () => {
     renderDialog({ stored: { b2019: { report_rows: 0, rejected_rows: 4, unreviewed_rows: 0, bytes: 2048 } } })
     await screen.findByText('activity-2019.csv')
 
-    expect(screen.getByText('4 rejected')).toBeTruthy()
+    expect(screen.getByText('4 not imported')).toBeTruthy()
     expect(screen.getAllByText('2 KB').length).toBeGreaterThan(0)
   })
 

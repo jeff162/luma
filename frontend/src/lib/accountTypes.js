@@ -43,6 +43,15 @@ const MARKETPLACE_TYPE_VALUES = new Set(
 export function isMarketplaceAccountType(value) {
   return MARKETPLACE_TYPE_VALUES.has(value)
 }
+// How user-facing text names a set of wallet accounts: by their own names ("PayPal or Venmo"), since
+// "wallet" is this code's word, not the user's. Null when there are none, so the caller supplies its
+// generic wording.
+export function walletNamesText(names) {
+  const list = (names || []).filter(Boolean)
+  if (!list.length) return null
+  return list.length === 1 ? list[0] : `${list.slice(0, -1).join(', ')} or ${list[list.length - 1]}`
+}
+
 export function isWalletAccountType(value) {
   return ACCOUNT_TYPES.some(t => t.value === value && t.kind === 'wallet')
 }

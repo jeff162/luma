@@ -5328,15 +5328,17 @@ def list_batches():
             result.append(d)
 
         # A card with a share of the wallet reconciliation — a PayPal file, or a sync of a connection that
-        # includes a wallet account — carries how many rows that share lists and which of them need a look,
-        # so it can offer the review, and warn, without opening it; a data source's collapsed header totals
-        # the ids across its cards. A card with nothing to show gets neither.
+        # includes a wallet account — carries how many rows that share lists, which of them need a look and
+        # which wallet accounts it covers, so it can offer the review, and warn, by name, without opening it.
+        # A data source's collapsed header totals the ids across its cards. A card with nothing to show gets
+        # none of these fields.
         wallet_cards = wallet_card_counts(conn)
         for d in result:
             card = wallet_cards.get(d["id"])
             if card:
                 d["wallet_recon_rows"] = card["rows"]
                 d["wallet_recon_attention_ids"] = card["attention_ids"]
+                d["wallet_recon_names"] = card["names"]
         return result
 
 

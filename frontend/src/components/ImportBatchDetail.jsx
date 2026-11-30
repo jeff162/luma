@@ -109,7 +109,7 @@ export default function ImportBatchDetail({
   // The file's two halves — what it brought in, and what it did not. The second tab exists only when the
   // file left something out, so a clean import looks exactly as it did before there were tabs. Which one
   // opens travels on the payload (`_view`/`_rejectedKind`) like every other opener instruction here, so a
-  // card's "N rejected" pill lands on those rows with their reason already selected.
+  // card's "N not imported" pill lands on those rows with their reason already selected.
   const notImportedSummary = summarizeImportOutcome(batch)
   const notImportedCount = notImportedSummary.rejectedCount
     + notImportedSummary.accountSkippedCount

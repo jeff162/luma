@@ -625,6 +625,26 @@ class WalletPairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cards[withdrawal_sync]["wallet_recon_attention_ids"], [withdrawal])
         self.assertNotIn("wallet_recon_rows", cards[balance_sync])
 
+    # The counts are cached against the reconciliation epoch, which a rename does not move, so a name read
+    # into that cache would go on showing the old one.
+    def test_a_card_names_its_wallet_account_and_follows_a_rename(self):
+        sync = self._sync_batch("July sync")
+        withdrawal = self._txn(self.paypal, "2026-03-27", 2100.0, "Withdrawal", type_value="General Withdrawal")
+        with self._db() as conn:
+            conn.execute("UPDATE txn SET import_batch_id = ? WHERE id = ?", (sync, withdrawal))
+
+        def card_names():
+            token = set_current_db_path(str(self.db_path))
+            try:
+                return next(b for b in list_batches() if b["id"] == sync)["wallet_recon_names"]
+            finally:
+                reset_current_db_path(token)
+
+        self.assertEqual(card_names(), ["PayPal"])
+        with self._db() as conn:
+            conn.execute("UPDATE account SET display_name = 'Household PayPal' WHERE id = ?", (self.paypal,))
+        self.assertEqual(card_names(), ["Household PayPal"])
+
     def _sync_batch(self, label):
         batch_id = str(uuid.uuid4())
         with self._db() as conn:

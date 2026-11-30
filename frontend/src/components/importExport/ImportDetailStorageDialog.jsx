@@ -46,7 +46,7 @@ function describeStored(stored) {
     stored.unreviewed_rows > 0 ? `${formatCount(stored.unreviewed_rows)} to review` : null,
     stored.enriched_rows > 0 ? plural(stored.enriched_rows, 'enrichment') : null,
     duplicates > 0 ? plural(duplicates, 'duplicate') : null,
-    stored.rejected_rows > 0 ? `${formatCount(stored.rejected_rows)} rejected` : null,
+    stored.rejected_rows > 0 ? `${formatCount(stored.rejected_rows)} not imported` : null,
   ].filter(Boolean).join(' · ')
 }
 
@@ -372,7 +372,7 @@ function ClearConfirm({ preview, busy, onConfirm, onCancel }) {
       ? `${plural(preview.enrichment_undos, 'enrichment')} can no longer be undone.`
       : null,
     preview.rejected_rows > 0
-      ? `${plural(preview.rejected_rows, 'rejected row')} will no longer be listed.`
+      ? `${plural(preview.rejected_rows, 'row')} not imported will no longer be listed.`
       : null,
     preview.trashed_released > 0
       ? `${plural(preview.trashed_released, 'removed duplicate')} ${preview.trashed_released === 1 ? 'moves' : 'move'} to Trash, where ${preview.trashed_released === 1 ? 'it' : 'they'} can be restored or emptied.`

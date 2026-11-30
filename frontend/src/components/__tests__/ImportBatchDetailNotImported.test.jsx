@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 // A file's report has two halves: what it brought in, and what it left out. The second tab exists only
-// when there is something to show, opens directly from the card's "rejected" pill, and is the only place
+// when there is something to show, opens directly from the card's "not imported" pill, and is the only place
 // several classes of refusal are visible at all — a skipped account used to leave a count and nothing
 // else. What it must never do is present a capped record as the whole of it.
 

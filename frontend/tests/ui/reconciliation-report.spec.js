@@ -32,7 +32,7 @@ test('an Amazon import opens its reconciliation report, which minimizes, restore
     // The link a finished import or sync uses: the history opens on the card, under its Amazon row.
     await page.goto(`/import-export?tab=history&batch=${batchId}`)
     await expect(page.locator('[data-focused-card="true"]')).toContainText('spec-orders.csv')
-    await page.getByRole('button', { name: /1 transaction · 1 to resolve/ }).click()
+    await page.locator('[data-focused-card="true"]').getByRole('button', { name: '⚠ 1 to resolve' }).click()
 
     const report = page.getByText('Amazon reconciliation', { exact: true })
     await expect(report).toBeVisible()

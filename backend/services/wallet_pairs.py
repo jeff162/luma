@@ -772,8 +772,8 @@ CARDS_KEY = "wallet_pair_cards"
 
 def card_counts(conn: sqlite3.Connection) -> dict[str, dict]:
     """Each import or sync card whose share of the review has anything in it, as
-    `{batch_id: {"rows": n, "attention_ids": [...]}}` — how many rows its review lists, and the rows that
-    need the user. A card whose wallet rows have no other side (a payment from the balance, a hold) has
+    `{batch_id: {"rows": n, "attention_ids": [...], "names": [...]}}` — how many rows its review lists, the
+    rows that need the user, and the wallet accounts the card's rows are on. A card whose wallet rows have no other side (a payment from the balance, a hold) has
     nothing to show and is left out, so it offers no way into an empty review. The attention is ids rather
     than a count so a total over several cards can count each row once: a bank row with no wallet record is
     listed by every card whose dates cover it. One analysis serves every card, cached against the
@@ -790,7 +790,34 @@ def card_counts(conn: sqlite3.Connection) -> dict[str, dict]:
             if rows:
                 out[batch_id] = {"rows": rows, "attention_ids": _attention_ids(ledger, scoped)}
         return out
-    return ledger_cached(conn, CARDS_KEY, compute)
+    counts = ledger_cached(conn, CARDS_KEY, compute)
+    names = _card_wallet_names(conn, counts.keys())
+    return {batch_id: {**card, "names": names.get(batch_id, [])} for batch_id, card in counts.items()}
+
+
+def _card_wallet_names(conn: sqlite3.Connection, batch_ids: Iterable[str]) -> dict[str, list[str]]:
+    """The names of the wallet accounts each card's rows are on, so the card can say "Venmo" rather than a
+    generic term. Read outside the cached counts because renaming an account does not move the
+    reconciliation epoch, and a cached name would go on showing the old one."""
+    batch_ids = list(batch_ids)
+    if not batch_ids:
+        return {}
+    rows = conn.execute(
+        f"""SELECT DISTINCT t.import_batch_id, COALESCE(a.parent_account_id, a.id) AS root_id
+            FROM   txn t
+            JOIN   account a ON a.id = t.account_id
+            LEFT   JOIN account pa ON pa.id = a.parent_account_id
+            WHERE  t.trashed_at IS NULL AND {wallet_account_clause('a', 'pa')}
+              AND  t.import_batch_id IN ({','.join('?' * len(batch_ids))})""",
+        batch_ids,
+    ).fetchall()
+    labels = wallet_labels(conn, {r["root_id"] for r in rows})
+    names: dict[str, set[str]] = defaultdict(set)
+    for r in rows:
+        name = labels.get(r["root_id"], {}).get("name")
+        if name:
+            names[r["import_batch_id"]].add(name)
+    return {batch_id: sorted(found, key=str.casefold) for batch_id, found in names.items()}
 
 
 # --- What the user decides -------------------------------------------------------------------------------

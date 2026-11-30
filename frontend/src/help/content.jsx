@@ -1969,7 +1969,7 @@ export const HELP_TOPICS = [
         <p>
           <strong>Balance</strong> is what an account holds, or owes as a negative amount. One on the unusual
           side for its type is colored: red below zero on a bank or investment account, green above zero on a
-          card or loan, and either on a payment app, which normally holds nothing. It starts from
+          card or loan, and either on a payment service, which normally holds nothing. It starts from
           the latest balance its connection reported or that was entered by hand, dated beneath it, and adds
           the posted transactions dated after that. The date is highlighted when no newer balance has come
           for a week from a connection, or 35 days for one entered by hand, which is marked (m). Clicking a balance, or the dash where there is none, or <strong>Edit balance…</strong> in the
@@ -2323,7 +2323,7 @@ export const HELP_TOPICS = [
                   amount and the description, <HelpLink to="/help/amount-conventions">how the file
                     represents money in and out</HelpLink>, and which account the rows belong to. For a file
                   that mixes currencies, mapping its currency column keeps rows in any other currency out
-                  of the ledger; they are listed with the file&apos;s rejected rows instead. For a bank
+                  of the ledger; they are listed with the file&apos;s rows not imported instead. For a bank
                   export with a running balance, mapping its balance column records the account&apos;s
                   balance at the close of each day the file covers, which the Dashboard's Balances total counts from; undoing
                   the import removes them. The file&apos;s order and whether it states a card&apos;s balance
@@ -3166,11 +3166,11 @@ export const HELP_TOPICS = [
             (see <HelpLink to="/help/amazon-funding-sources">the Amazon import form</HelpLink>).
           </li>
           <li>
-            <strong>Check the reconciliation.</strong> Each order or payment app payment is matched with the
+            <strong>Check the reconciliation.</strong> Each Amazon order or payment service transaction is matched with the
             card or bank transaction that paid for it, and that transaction is moved out of the totals
             so the purchase counts once. The import&apos;s card says when a match needs a decision
             &mdash; see <HelpLink to="/help/amazon-reconciliation">Amazon
-              reconciliation</HelpLink> and <HelpLink to="/help/wallet-reconciliation">payment app
+              reconciliation</HelpLink> and <HelpLink to="/help/wallet-reconciliation">payment service
                 reconciliation</HelpLink>.
           </li>
           <li>
@@ -3540,24 +3540,24 @@ export const HELP_TOPICS = [
   {
     id: 'wallet-reconciliation',
     section: 'importing',
-    title: 'Payment app reconciliation',
+    title: 'Payment service reconciliation',
     surfaces: ['Import history (Reconciliation pill)', 'Tasks', 'Accounts (Match text)'],
-    summary: 'A tracked payment app — PayPal, Venmo, Cash App and the like — is matched with the card and bank transactions on the other side of the same money, so a purchase counts once.',
+    summary: 'A tracked payment service — PayPal, Venmo, Cash App and the like — is matched with the card and bank transactions on the other side of the same money, so a purchase counts once.',
     body: () => (
       <>
         <p>*needs review*</p>
         <p>
-          Payment apps, such as PayPal, Venmo and Cash App, are accounts of type{' '}
-          <strong>PayPal</strong> or <strong>P2P</strong>. A payment app holds the record of what was bought or
+          Payment services, such as PayPal, Venmo and Cash App, are accounts of type{' '}
+          <strong>PayPal</strong> or <strong>P2P</strong>. A payment service holds the record of what was bought or
           received &mdash; money can sit in its balance, and then its transaction is the only record there is.
           What the app took from a card or bank, or sent back to one, also appears on that account under the
           app&apos;s name. Counting both would count the purchase twice, and money received in the app and
-          cashed out would be received twice, so after every import and sync each payment app transaction is{' '}
+          cashed out would be received twice, so after every import and sync each payment service transaction is{' '}
           <strong>matched</strong> with the one on the other side, and the money counts once:
         </p>
         <ul>
           <li>
-            A <strong>payment</strong> paid directly from a card or bank counts on the payment app side, and the
+            A <strong>payment</strong> paid directly from a card or bank counts on the payment service side, and the
             card or bank transaction moves to <em>Money movement</em>. When the app&apos;s transaction was already
             filed as a transfer, the card transaction is the one counted and nothing changes.
           </li>
@@ -3579,8 +3579,8 @@ export const HELP_TOPICS = [
           belonging to the same person or a shared one. A transaction a reimbursement claims is never moved, and
           is not offered. The <strong>reconciliation</strong> shows the result, for one import or sync from its
           card&apos;s <strong>Reconciliation</strong> pill (a collapsed data source or connection shows
-          <strong> &#9888; N to resolve</strong> when one of its cards needs a look), or for one payment app
-          account&apos;s whole history from that account&apos;s own Tasks entry. Each payment app account has its
+          <strong> &#9888; N to resolve</strong> when one of its cards needs a look), or for one payment service
+          account&apos;s whole history from that account&apos;s own Tasks entry. Each payment service account has its
           own entry and its own reconciliation, named for the account, and the report&apos;s wording uses that
           name &mdash; Venmo in the examples below. A transaction on a shared account that could belong to either
           of two apps is listed under both, and settling it in one settles it in the other:
@@ -3801,7 +3801,7 @@ export const HELP_TOPICS = [
           </li>
           <li>
             <strong>Matched transfer</strong> &mdash; the other half of a transfer is already on another
-            account, such as the card charge that funded a payment app deposit.
+            account, such as the card charge that funded a payment service deposit.
           </li>
         </ul>
         <p>
@@ -3882,7 +3882,7 @@ export const HELP_TOPICS = [
           each row that was left out, with the reason beside it: a date or amount that could not be
           read, a currency the ledger does not hold, a zero amount, an account set to <em>Skip</em>, or
           the trailing text at the end of an export. The list sorts and searches like the imported one,
-          and the pills above it narrow it to a single reason. The <strong>rejected</strong> count on
+          and the pills above it narrow it to a single reason. The <strong>not imported</strong> count on
           the file&apos;s card opens the same view.
         </p>
         <p>
