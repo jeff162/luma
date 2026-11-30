@@ -276,7 +276,8 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`: tests first, then paral
 Linux architectures, Windows and both macOS architectures, each uploading its artifact and checksum. `workflow_dispatch`
 can build a single platform instead — for testing an artifact on a machine that is in front of
 somebody, the Intel Mac above all, which is otherwise only ever built blind and for that reason is not
-published.
+published — or every platform but the Intel Mac, whose runner is the most contended and whose kit
+nobody needs from an ordinary manual run.
 
 Each upload is named `luma-<system>-<arch>` — `luma-linux-arm64`, `luma-macos-x64` and so on — which is
 what GitHub names the wrapper zip a download produces. That is the `slug` column of the platform table

@@ -37,8 +37,10 @@
 # blind. That is why the matrix comes from the `plan` job rather than being written out here: a
 # job-level `if` cannot see the `matrix` context, and filtering an `os` dimension while leaving
 # `include` in place re-adds the very platforms it excluded, because an include entry that cannot merge
-# into a remaining combination is appended as a new one instead. A tag push carries no inputs, so a
-# release always builds everything.
+# into a remaining combination is appended as a new one instead. A manual run can also build everything
+# but the Intel Mac, whose runner is the most contended and whose kit is not published, so an ordinary
+# manual run need not wait on it or fail with it. A tag push carries no inputs, so a release always
+# builds everything.
 #
 # Tests gate the build rather than living inside `release.py`, which checks packaging rather than
 # correctness on purpose. This is the CI half of that split: nothing gets packaged from code whose
@@ -64,6 +66,7 @@ on:
         default: all
         options:
           - all
+          - all-except-macos-intel
           - ubuntu-24.04
           - ubuntu-24.04-arm
           - windows-latest
@@ -119,7 +122,9 @@ jobs:
           # A tag push carries no inputs at all, which is what makes a release build the whole set
           # without the release path having to say so.
           wanted = os.environ.get("PLATFORM") or "all"
-          if wanted != "all":
+          if wanted == "all-except-macos-intel":
+              targets = [target for target in targets if target["os"] != "macos-15-intel"]
+          elif wanted != "all":
               targets = [target for target in targets if target["os"] == wanted]
               # Reachable only if the choice list above and this table have drifted apart, which would
               # otherwise present as a build that silently produced nothing.
