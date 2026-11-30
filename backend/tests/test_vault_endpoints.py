@@ -246,13 +246,13 @@ class VaultAccessEndpointTests(unittest.TestCase):
                           "a locked member can still approve — after unlocking, which is the point")
             locked_task = next(t for t in client.get("/api/tasks").json()["tasks"]
                                if t["id"] == "vault_access_requests")
-            self.assertIn("Unlock the vault first", locked_task["description"],
+            self.assertIn("Unlock the vault", locked_task["description"],
                           "and the task has to name the step between them and approving")
 
             client.post("/api/auth/vault/unlock", json={"passphrase": STRONG_PASSPHRASE})
             open_task = next(t for t in client.get("/api/tasks").json()["tasks"]
                              if t["id"] == "vault_access_requests")
-            self.assertNotIn("Unlock the vault first", open_task["description"],
+            self.assertNotIn("Unlock the vault", open_task["description"],
                              "and stops naming it once it no longer applies")
 
             slot_id = client.get("/api/auth/vault/access-requests").json()["requests"][0]["slot_id"]

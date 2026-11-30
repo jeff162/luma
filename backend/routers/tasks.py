@@ -158,9 +158,9 @@ def _vault_access_task(request: Request | None) -> dict | None:
         "id":          "vault_access_requests",
         "title":       "Vault access requested",
         "description": f"{names} {'is' if len(waiting) == 1 else 'are'} waiting for access to the "
-                       "data provider credential vault. Approving lets them connect and sync data providers."
+                       "data provider credential vault."
                        + ("" if crypto_service.is_unlocked(user["id"])
-                          else " Unlock the vault first — approving shares the key, so it has to be in hand."),
+                          else " Unlock the vault to approve them."),
         "count":       len(waiting),
         "link":        CONNECTIONS_LINK,
         "link_label":  "Review vault access",
@@ -186,8 +186,8 @@ def _vault_passphrase_task(request: Request | None) -> dict | None:
         "id":          "vault_passphrase_change",
         "title":       "Change your vault passphrase",
         "description": "Your vault passphrase is considered too easy to guess. It still opens the vault, but "
-                       "until it is changed data providers cannot be connected and unencrypted backups leave "
-                       "it out.",
+                       "until it is changed data providers cannot be connected and it is not included in unencrypted "
+                       "backups.",
         "count":       1,
         "action":      "vault_passphrase_change",
         "action_label": "Change passphrase",
@@ -211,9 +211,9 @@ def _vault_passphrase_check_task(request: Request | None) -> dict | None:
     return {
         "id":          "vault_passphrase_check",
         "title":       "Confirm your vault passphrase",
-        "description": "The vault needs to be unlocked with your passphrase, not a passkey, so it can be "
-                       "validated against the current strength rule. Until then unencrypted backups leave it "
-                       "out.",
+        "description": "The vault needs to be unlocked with your passphrase (not a passkey) so the passphrase can be "
+                       "validated against the current strength rule. The passphrase will be omitted from unencrypted backups "
+                       "until it is validated.",
         "count":       1,
         "action":      "vault_passphrase_check",
         "action_label": "Validate passphrase",
@@ -250,18 +250,15 @@ def _backup_due_task(request: Request | None) -> dict | None:
     reissued = credentials_reissued_at()
     stamps = [s for s in ((untrusted or {}).get("retired_at"), reissued) if s and s > newest]
     if stamps:
-        why, stamp = ("The data provider credentials changed after the last backup. Earlier backups no "
-                      "longer restore them."), max(stamps)
+        why, stamp = ("The data provider credentials have changed since the prior backup."), max(stamps)
     else:
         lost = latest_vault_key_retirement(("lost",))
         own = [e for e in exports if e["user_id"] == user.get("id")]
         fingerprint = crypto_service.current_wrapped_dek_fingerprint(user["id"]) if user.get("id") else None
         if lost and lost["retired_at"] > newest:
-            why, stamp = ("The vault was reset after the last backup. Earlier backups open with the unlock "
-                          "methods in use before the reset."), lost["retired_at"]
+            why, stamp = ("The vault was reset after the last backup."), lost["retired_at"]
         elif own and fingerprint and all(e["wrapped_dek_fingerprint"] != fingerprint for e in own):
-            why, stamp = ("The vault passphrase changed after the last backup. Earlier backups open with "
-                          "the old passphrase."), fingerprint
+            why, stamp = ("The vault passphrase has been changed since the last backup."), fingerprint
         else:
             return None
     return {
@@ -277,7 +274,7 @@ def _backup_due_task(request: Request | None) -> dict | None:
 
 
 def _server_error_task(request: Request | None) -> dict | None:
-    """Errors in the server's log that no administrator has seen (`backend/app_log_file.py`).
+    """Errors in the server's log that have not been seen yet (`backend/app_log_file.py`).
 
     A crashed request tells whoever hit it only that something failed, and with several users the admin
     who could read the traceback may never hear of it at all. Shown to exactly who can open the Error log
@@ -291,10 +288,9 @@ def _server_error_task(request: Request | None) -> dict | None:
         return None
     return {
         "id":          "server_errors",
-        "title":       "The server logged an error" if unseen == 1 else "The server logged errors",
-        "description": f"{unseen} error{'' if unseen == 1 else 's'} recorded since the error log was last "
-                       "opened. Each is a failure the server did not handle, and its entry in the log "
-                       "says where it happened.",
+        "title":       "The server logged a new error" if unseen == 1 else "The server has logged new errors",
+        "description": f"{unseen} new error{'' if unseen == 1 else 's'} recorded since the error log was last "
+                       "viewed.",
         "count":       unseen,
         "link":        "/settings?section=errorLog",
         "link_label":  "Open the error log",
@@ -370,8 +366,8 @@ def _watched_folder_task(request: Request | None) -> dict | None:
         "id":          "watched_folder_unreadable",
         "title":       "A watched folder is not being checked" if len(folders) == 1
                        else "Watched folders are not being checked",
-        "description": f"{named}{more}. Nothing in {'it' if len(folders) == 1 else 'them'} is imported until "
-                       "the server can read the folder again.",
+        "description": f"{named}{more}.{'It is' if len(folders) == 1 else 'They are'} ignored until "
+                       "the trouble is resolved.",
         "count":       len(folders),
         "link":        "/import-export?tab=sources",
         "link_label":  "Open File Sources",
@@ -397,8 +393,8 @@ def _restored_folder_task(request: Request | None) -> dict | None:
         "id":          "watched_folder_restored",
         "title":       "A restored watched folder needs a decision" if len(folders) == 1
                        else "Restored watched folders need a decision",
-        "description": f"{named}{more}. These paths came from the system the backup was made on. Use each "
-                       "on this machine or clear it.",
+        "description": f"{named}{more}. This path is from a different system. Approve for use "
+                       "on this machine or discard it.",
         "count":       len(folders),
         "link":        "/import-export?tab=sources",
         "link_label":  "Open File Sources",
@@ -438,9 +434,8 @@ def _connection_tasks(conn) -> list[dict]:
             "id":          "connections_need_reauth",
             "title":       "A data connection needs reconnecting"
                            if len(reauth) == 1 else "Data connections need reconnecting",
-            "description": f"{names} no longer accepts the stored credential, so syncing has stopped and "
-                           "no new transactions are arriving. Reconnecting restores it in place, keeping "
-                           "the accounts, their mapping and the history already fetched.",
+            "description": f"{names} no longer accepts the stored credential, Reconnect to "
+                           "resume syncing.",
             "count":       len(reauth),
             "link":        CONNECTIONS_LINK,
             "link_label":  "Reconnect",
@@ -458,9 +453,8 @@ def _connection_tasks(conn) -> list[dict]:
             "id":          "connections_failing",
             "title":       "A data connection is failing to sync"
                            if len(failing) == 1 else "Data connections are failing to sync",
-            "description": f"The last sync of {names} did not complete. The sync log says what the "
-                           "provider reported, which is the difference between a bank being briefly "
-                           "unavailable and something that needs fixing.",
+            "description": f"The last sync of {names} did not complete. The sync log contains details from the "
+                           "provider.",
             "count":       len(failing),
             "link":        "/import-export",
             "link_label":  "Open the sync log",
@@ -477,9 +471,8 @@ def _connection_tasks(conn) -> list[dict]:
             "title":       "An account from a data connection has no destination"
                            if unmapped == 1 else "Accounts from a data connection have no destination",
             "description": f"{unmapped} account{'' if unmapped == 1 else 's'} offered by a connected bank "
-                           f"{'has' if unmapped == 1 else 'have'} nowhere to import into, so every sync "
-                           f"skips {'it' if unmapped == 1 else 'them'} — silently, since a skipped "
-                           "account appears nowhere else in the app.",
+                           f"{'has' if unmapped == 1 else 'have'} is not mapped to an account nor is it it"
+                           "marked to be skipped",
             "count":       unmapped,
             "link":        CONNECTIONS_LINK,
             "link_label":  "Choose destinations",
@@ -499,9 +492,8 @@ def _connection_tasks(conn) -> list[dict]:
             "id":          "connections_without_accounts",
             "title":       "A data connection has no accounts"
                            if len(accountless) == 1 else "Data connections have no accounts",
-            "description": f"{names} has a stored credential and no account list, which is how a restored "
-                           "backup can leave a connection. A sync has nowhere to import into until "
-                           "Refresh accounts, in the connection's menu, fetches the list.",
+            "description": f"{names} has a stored credential and no account list. This may be the result "
+                           "of restoring a backup. Use 'Refresh accounts', in the connection's menu to resolve.",
             "count":       len(accountless),
             "link":        CONNECTIONS_LINK,
             "link_label":  "Refresh accounts",
@@ -559,7 +551,7 @@ def _uncategorized_task(n: int, not_counted: list[dict]) -> dict | None:
         "id":          "uncategorized_txns",
         "title":       "Uncategorized transactions",
         "description": f"{n} transaction{'s have' if n != 1 else ' has'} "
-                       "no category. Categorizing them improves your Dashboard and reports.",
+                       "no category.",
         "count":       n,
         "link":        "/transactions?only=uncategorized",
         "link_label":  "Review transactions",
@@ -628,8 +620,7 @@ def _build_tasks(request: Request | None) -> list[dict]:
                 tasks.append({
                     "id":          "unowned_accounts",
                     "title":       "Accounts need an owner",
-                    "description": f"{unowned} account{'s have' if unowned != 1 else ' has'} no owner assigned. "
-                                   "Assign each account to a specific owner.",
+                    "description": f"{unowned} account{'s have' if unowned != 1 else ' has'} no owner assigned. ",
                     "count":       unowned,
                     "link":        "/accounts?tab=accounts",
                     "link_label":  "Review accounts",
@@ -683,8 +674,7 @@ def _build_tasks(request: Request | None) -> list[dict]:
             tasks.append({
                 "id":          "suspect_duplicates",
                 "title":       "Possible duplicate transactions",
-                "description": f"{suspect_dupes} transaction{verb} {relationship}. "
-                               "Open the import that flagged them to review each one.",
+                "description": f"{suspect_dupes} transaction{verb} {relationship}. ",
                 "count":       suspect_dupes,
                 "link":        "/import-export?tab=history",
                 "link_label":  "Open Import History",
@@ -705,8 +695,7 @@ def _build_tasks(request: Request | None) -> list[dict]:
                 "id":          "amazon_reconciliation",
                 "title":       "Amazon orders need review",
                 "description": f"{amazon_attention} Amazon order{'s need' if amazon_attention != 1 else ' needs'} "
-                               "reconciling — a duplicate charge to resolve, or a split-shipment match to confirm. "
-                               "Open the import and review its Amazon reconciliation report.",
+                               "reconciling — a duplicate charge to resolve, or a split-shipment match to confirm. ",
                 "count":       amazon_attention,
                 "link":        "/import-export?tab=history",
                 "link_label":  "Open Import History",
@@ -979,10 +968,7 @@ def _wallet_pair_tasks(conn) -> list[dict]:
         tasks.append({
             "id":          f"{WALLET_PAIRS_TASK_PREFIX}{wallet_id}",
             "title":       f"{name} transactions to reconcile",
-            "description": f"{n} item{'s need' if n != 1 else ' needs'} a look: a {name} transaction with more "
-                           "than one possible bank or card match, one that moved money with no matching "
-                           f"transaction found, or a {name} charge on a bank or card account with no {name} "
-                           "record.",
+            "description": f"{n} item{'s need' if n != 1 else ' needs'} review",
             "count":       n,
             "link":        f"/import-export?review=wallet&account={wallet_id}",
             "link_label":  "Open the reconciliation",
