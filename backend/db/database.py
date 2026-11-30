@@ -412,13 +412,14 @@ def refresh_planner_statistics(db_path: str | None = None, *, reason: str) -> No
 # the Dashboard's saved `net_worth` view `balances`. v102 adds `account.closed_on`, the last day an account
 # was open. v103 adds `owner.count_uncategorized_in_tasks`, whether an owner's uncategorized transactions
 # count toward the Tasks reminder. v104 drops `txn.owner_id`, a copy of the
-# owner a row's account group already decides.
+# owner a row's account group already decides. v105 adds `import_watch_file.reason_code`, why a watched
+# file is waiting, which Tasks groups a source's files by.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 104
+CURRENT_VERSION = 105
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports this module.
 # It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the reasoning; the same
@@ -3067,6 +3068,21 @@ def _drop_txn_owner(conn):
             _bump_epoch(conn, key)
 
 
+@migration(105)
+def _add_watch_file_reason_code(conn):
+    """See the baseline CREATE. Rows already waiting take the code their state and sentence imply; a parked
+    row stays NULL because every scan re-reads it and records its code then."""
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(import_watch_file)")}
+    if not columns or "reason_code" in columns:
+        return
+    conn.execute("ALTER TABLE import_watch_file ADD COLUMN reason_code TEXT")
+    conn.execute("UPDATE import_watch_file SET reason_code = 'not_deleted' WHERE state = 'purge_failed'")
+    conn.execute(
+        "UPDATE import_watch_file SET reason_code = CASE WHEN reason LIKE 'This file could not be read%' "
+        "THEN 'unreadable' ELSE 'import_failed' END WHERE state = 'error'"
+    )
+
+
 def get_db_version(conn) -> int:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS db_meta (
@@ -4053,7 +4069,8 @@ def init_db(db_path: str | None = None):
             -- decided. `(size, mtime)` is what os.scandir hands back for the cost of the syscall, so an
             -- entry that matches its row is never read, hashed or parsed again; anything else is. The
             -- durable answer to "have we taken this exact file" stays import_batch.file_content_hash —
-            -- this table is a cache of the cheap half plus the reason a file is waiting on someone.
+            -- this table is a cache of the cheap half plus the reason a file is waiting on someone:
+            -- `reason` is the sentence shown beside the file, `reason_code` what Tasks groups by.
             CREATE TABLE IF NOT EXISTS import_watch_file (
                 id           TEXT PRIMARY KEY,
                 profile_id   TEXT NOT NULL REFERENCES csv_import_profile(id) ON DELETE CASCADE,
@@ -4062,6 +4079,7 @@ def init_db(db_path: str | None = None):
                 mtime        REAL NOT NULL,
                 state        TEXT NOT NULL,
                 reason       TEXT,
+                reason_code  TEXT,
                 content_hash TEXT,
                 batch_id     TEXT,
                 resolved_at  TEXT

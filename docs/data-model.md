@@ -2263,7 +2263,9 @@ account. A statement with no activity is done with rather than parked. Its durab
 statement's own content hash, which is over what was read rather than the file's bytes, so the purge
 re-reads a statement to re-check it.
 
-**`import_watch_file` is a cache**: `(size, mtime)` per file plus the reason a file is waiting. It is
+**`import_watch_file` is a cache**: `(size, mtime)` per file plus the reason a file is waiting, as a
+sentence (`reason`) and a code (`reason_code`, the `REASON_*` values in `watch.py`). Tasks groups a
+source's waiting files by the code, since one fix usually answers all of them. It is
 left out of backups because it describes a filesystem the restoring machine does not have. The durable
 record of a file having been taken is `import_batch.file_content_hash` — or, for a marketplace card,
 the hashes in its `config_snapshot`.
@@ -2271,6 +2273,8 @@ the hashes in its `config_snapshot`.
 - A **parked** file is retried on every scan, since its fix happens in the ledger.
 - A file whose **import raised** is not retried until it changes or someone opens it by hand, because
   the cause is unknown.
+- A file that **could not be opened** is retried on every scan, because fixing its permissions leaves
+  its size and mtime unchanged.
 
 **Purging deletes only a file the app can still prove it imported**: a row names it, and its stored
 content hash is re-checked against the disk immediately before the delete. The cost of that capability

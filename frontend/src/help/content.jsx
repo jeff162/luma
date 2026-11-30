@@ -3028,7 +3028,8 @@ export const HELP_TOPICS = [
         <h4>Files left for review</h4>
         <p>
           Anything the saved mapping cannot answer is listed under <strong>Watched folders</strong> on
-          the Import page, with the reason beside it, and a task points at the same list.{' '}
+          the Import page, with the reason beside it. A task for each data source names the most common
+          reason and what to do about it.{' '}
           <strong>Import&hellip;</strong> opens that file in the ordinary import flow with the data source
           already applied, so the question gets answered once and the file imports.{' '}
           <strong>Dismiss</strong> stops reporting a file without touching it, until the file itself
@@ -3052,7 +3053,8 @@ export const HELP_TOPICS = [
         <p>
           A file or folder the server cannot read is fixed on the server, by giving it to the user the
           server runs as. A folder that cannot be read imports nothing, and a task names it until the next
-          check can read it again.
+          check can read it again. A file that cannot be read is tried again on every check, so it imports
+          once fixed.
         </p>
         <p>
           The fix is made wherever it belongs &mdash; pointing a value whose account was deleted at

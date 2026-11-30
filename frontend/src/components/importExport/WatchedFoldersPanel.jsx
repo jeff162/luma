@@ -28,12 +28,19 @@ import RestoredFolderDecision from './RestoredFolderDecision.jsx'
 // `DataConnectionsPanel` uses for the same problem.
 
 const STATE_LABELS = {
-  parked: 'Needs a look',
+  parked: 'Needs review',
   error: 'Import failed',
   purge_failed: 'Not deleted',
   duplicate: 'Already imported',
   imported: 'Imported',
   dismissed: 'Put away',
+}
+
+// A file the server could not open has no import to retry by hand: its fix is the file's permissions, and
+// the next scan tries it again on its own.
+function stateLabel(file) {
+  if (file.reason_code === 'unreadable') return "Can't be opened"
+  return STATE_LABELS[file.state] || file.state
 }
 
 // About eight one-line rows. The list scrolls past that rather than growing, because what it would push
@@ -221,11 +228,11 @@ export default function WatchedFoldersPanel({ onOpenFile, onImported, onSourcesC
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 13, wordBreak: 'break-all' }}>{file.filename}</div>
                     <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
-                      {STATE_LABELS[file.state] || file.state}{file.reason ? ` · ${file.reason}` : ''}
+                      {stateLabel(file)}{file.reason ? ` · ${file.reason}` : ''}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-                    {file.state === 'purge_failed' ? null : (
+                    {file.state === 'purge_failed' || file.reason_code === 'unreadable' ? null : (
                       <Button onClick={() => openInImportFlow(file)} disabled={opening === file.id}>
                         {opening === file.id ? 'Opening…' : 'Import…'}
                       </Button>

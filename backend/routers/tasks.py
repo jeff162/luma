@@ -702,32 +702,7 @@ def _build_tasks(request: Request | None) -> list[dict]:
                 "severity":    SEVERITY_WARNING,
             })
 
-        # Files a watched folder could not take on its own. The count is read from the persisted
-        # per-file record, never from the filesystem — a badge that scanned a network share would make
-        # every page load wait on it. Each of these is answered the same way, by opening the file in the
-        # ordinary import flow, so one task carries them all.
-        from backend.routers.import_export.watch import attention_counts
-        watch_attention = attention_counts(conn)
-        if watch_attention["total"]:
-            waiting = watch_attention["total"]
-            unreadable = watch_attention["unreadable"]
-            tasks.append({
-                "id":          "watched_import_files",
-                "title":       "Files waiting in a watched folder",
-                "description": f"{waiting} file{'s were' if waiting != 1 else ' was'} left for review rather "
-                               "than imported — an account the data source has not been shown, a layout it is "
-                               + ("not set up for, or a file that could not be deleted after import. "
-                                  if watch_attention["purge_failed"] else "not set up for, or an import that failed. ")
-                               + "Open each one in the import flow to finish it."
-                               + (f" {unreadable} of them cannot be read by the server, which needs the file's owner "
-                                  "or permissions changed first."
-                                  if unreadable else ""),
-                "count":       waiting,
-                "link":        "/import-export",
-                "link_label":  "Open Import",
-                "severity":    SEVERITY_WARNING,
-            })
-
+        tasks.extend(_watched_file_tasks(conn))
         tasks.extend(_wallet_pair_tasks(conn))
 
         owed_rescan_task = _owed_rescan_task(conn)
@@ -950,6 +925,104 @@ def _rule_conflict_tasks(conn) -> list[dict]:
         "link_label":  "Review rules",
         "severity":    SEVERITY_WARNING,
     }]
+
+
+WATCHED_FILES_TASK_PREFIX = "watched_files_"
+
+
+def _files(n: int) -> str:
+    return f"{n} file{'' if n == 1 else 's'}"
+
+
+def _watched_review_clause(code: str | None, n: int) -> tuple[str, str | None]:
+    """What `n` of a source's waiting files share, and what to do about it, for one reason code. Most of
+    these are answered once for all of a source's files (one import by hand teaches the new layout or maps
+    the new account), which is why the remedy says the rest follow."""
+    from backend.routers.import_export import watch
+    one = n == 1
+    by_hand = "Import it by hand" if one else "Import one by hand"
+    follow = "." if one else ", and the rest will follow."
+    if code == watch.REASON_UNMAPPED_ACCOUNT:
+        return (f"{_files(n)} {'contains' if one else 'contain'} an account that hasn't been mapped",
+                f"{by_hand} to map it{follow}")
+    if code == watch.REASON_UNEXPECTED_FORMAT:
+        verb = "doesn't" if one else "don't"
+        return (f"{_files(n)} {verb} match the format this source expects",
+                f"{by_hand} to update the setup{follow}")
+    if code == watch.REASON_SETUP_UNPROVEN:
+        return (f"{_files(n)} {'is' if one else 'are'} waiting for this source's first import by hand",
+                f"{by_hand} to confirm the setup{follow}")
+    if code == watch.REASON_ACCOUNT_UNAVAILABLE:
+        return (f"{_files(n)} {'goes' if one else 'go'} to an account that is closed, deleted or not set",
+                f"Open {'it' if one else 'one'} to see which account.")
+    if code == watch.REASON_TOO_LARGE:
+        return f"{_files(n)} {'is' if one else 'are'} too large to import", None
+    return f"{_files(n)} couldn't be imported", f"Open {'it' if one else 'each one'} to see why."
+
+
+def _watched_file_tasks(conn) -> list[dict]:
+    """Files a watched folder could not take on its own, one task per source and per kind of fix: files to
+    review in the import flow, files the server cannot open, and imported files the purge could not delete.
+    Each source's files usually share one cause, so the review task names the most common one rather than
+    every cause there could be. Read from the persisted per-file record (`watch.attention_by_source`), never
+    from the filesystem, since a badge that scanned a network share would make every page load wait on it."""
+    from backend.routers.import_export import watch
+    sources: dict[str, dict] = {}
+    for row in watch.attention_by_source(conn):
+        source = sources.setdefault(row["profile_id"], {"name": row["name"], "codes": {}})
+        source["codes"][row["reason_code"]] = row["count"]
+
+    tasks = []
+    for profile_id, source in sources.items():
+        name, codes = source["name"], source["codes"]
+        unreadable = codes.pop(watch.REASON_UNREADABLE, 0)
+        not_deleted = codes.pop(watch.REASON_NOT_DELETED, 0)
+        review = sum(codes.values())
+        if review:
+            code, k = max(codes.items(), key=lambda kv: kv[1])
+            clause, remedy = _watched_review_clause(code, k)
+            if k < review:
+                rest = review - k
+                description = (f"{clause}, and {rest} more {'has another problem' if rest == 1 else 'have other problems'}. "
+                               "Open each one to see why.")
+            else:
+                description = f"{clause}." + (f" {remedy}" if remedy else "")
+            tasks.append({
+                "id":          f"{WATCHED_FILES_TASK_PREFIX}review_{profile_id}",
+                "title":       f"A file from {name} needs review" if review == 1 else f"Files from {name} need review",
+                "description": description,
+                "count":       review,
+                "link":        "/import-export",
+                "link_label":  "Open Import",
+                "severity":    SEVERITY_WARNING,
+            })
+        if unreadable:
+            one = unreadable == 1
+            tasks.append({
+                "id":          f"{WATCHED_FILES_TASK_PREFIX}unreadable_{profile_id}",
+                "title":       f"A file from {name} can't be opened" if one else f"Files from {name} can't be opened",
+                "description": f"The server doesn't have permission to open {_files(unreadable)} in this source's "
+                               f"watched folder. Once that is fixed, {'it' if one else 'they'} will import on the "
+                               "next check.",
+                "count":       unreadable,
+                "link":        "/import-export",
+                "link_label":  "Open Import",
+                "severity":    SEVERITY_WARNING,
+            })
+        if not_deleted:
+            one = not_deleted == 1
+            tasks.append({
+                "id":          f"{WATCHED_FILES_TASK_PREFIX}not_deleted_{profile_id}",
+                "title":       f"An imported file from {name} couldn't be deleted" if one
+                               else f"Imported files from {name} couldn't be deleted",
+                "description": f"{_files(not_deleted)} {'was' if one else 'were'} imported but couldn't be deleted "
+                               f"from the watched folder. Remove {'it' if one else 'them'} by hand.",
+                "count":       not_deleted,
+                "link":        "/import-export",
+                "link_label":  "Open Import",
+                "severity":    SEVERITY_WARNING,
+            })
+    return tasks
 
 
 WALLET_PAIRS_TASK_PREFIX = "wallet_pairs_"

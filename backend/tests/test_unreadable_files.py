@@ -5,8 +5,9 @@ another user and kept that user as owner.
 An attached document is the server's own file, so one it cannot read fails the database check, refuses a
 backup with a message naming it, and is refused with its reason when viewed rather than dropped mid-response;
 a missing one stays the tolerated drift it was. A watched folder the scan
-could not list is a Task for an administrator, since nothing in it is imported, and a watched file that could
-not be read is called out in the waiting-files Task.
+could not list is a Task for an administrator, since nothing in it is imported. A watched file that could
+not be read has a Task of its own, since its answer is its permissions rather than the import flow, and is
+tried again on every scan, since fixing its permissions leaves its size and mtime as they were.
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ from types import SimpleNamespace
 
 from backend.db import control_database
 from backend.db.database import get_db, init_db, reset_current_db_path, set_current_db_path
-from backend.routers.import_export.watch import UNREADABLE_FILE_REASON, attention_counts
+from backend.routers.import_export import watch
+from backend.routers.import_export.watch import attention_counts
 from backend.routers.tasks import get_tasks
 from backend.services import database_health
 from backend.tests._api_client import api_client
@@ -134,15 +136,62 @@ class WatchedFolderTaskTests(unittest.TestCase):
             conn.execute("UPDATE csv_import_profile SET watch_notice = NULL")
         self.assertNotIn("watched_folder_unreadable", self._tasks())
 
-    def test_a_watched_file_that_could_not_be_read_is_counted_apart_from_other_failures(self):
+    def _waiting(self, rows):
         with get_db() as conn:
             conn.executemany(
-                "INSERT INTO import_watch_file (id, profile_id, filename, size, mtime, state, reason) "
-                "VALUES (?, 'src', ?, 10, 1.0, 'error', ?)",
-                [("f1", "a.csv", f"{UNREADABLE_FILE_REASON}: Permission denied"),
-                 ("f2", "b.csv", "The import failed: bad row")])
+                "INSERT INTO import_watch_file (id, profile_id, filename, size, mtime, state, reason_code) "
+                "VALUES (?, ?, ?, 10, 1.0, ?, ?)", rows)
+
+    def test_a_watched_file_that_could_not_be_read_is_counted_apart_from_other_failures(self):
+        self._waiting([("f1", "src", "a.csv", "error", watch.REASON_UNREADABLE),
+                       ("f2", "src", "b.csv", "error", watch.REASON_IMPORT_FAILED)])
         with get_db() as conn:
             self.assertEqual(attention_counts(conn)["unreadable"], 1)
+
+    def test_waiting_files_are_a_task_per_source_and_per_kind_of_fix(self):
+        with get_db() as conn:
+            conn.execute("INSERT INTO csv_import_profile (id, name) VALUES ('src2', 'Brokerage')")
+        self._waiting([
+            ("f1", "src", "a.csv", "parked", watch.REASON_UNMAPPED_ACCOUNT),
+            ("f2", "src", "b.csv", "parked", watch.REASON_UNMAPPED_ACCOUNT),
+            ("f3", "src", "c.csv", "error", watch.REASON_IMPORT_FAILED),
+            ("f4", "src", "d.csv", "error", watch.REASON_UNREADABLE),
+            ("f5", "src", "e.csv", "purge_failed", watch.REASON_NOT_DELETED),
+            ("f6", "src2", "f.csv", "parked", watch.REASON_UNEXPECTED_FORMAT),
+            ("f7", "src2", "g.csv", "dismissed", None),
+        ])
+        counts = {task_id: task["count"] for task_id, task in self._tasks().items()
+                  if task_id.startswith("watched_files_")}
+        self.assertEqual(counts, {
+            "watched_files_review_src": 3, "watched_files_unreadable_src": 1,
+            "watched_files_not_deleted_src": 1, "watched_files_review_src2": 1,
+        })
+
+    @unittest.skipIf(CANNOT_MAKE_UNREADABLE, "needs a user that file permissions apply to")
+    def test_a_watched_file_that_could_not_be_read_imports_once_its_permissions_are_fixed(self):
+        from unittest import mock
+        import tempfile
+        import time
+        folder = Path(tempfile.mkdtemp(dir=self.tempdir.name))
+        path = folder / "january.csv"
+        path.write_text("Date,Description,Amount\n2026-02-03,Corner Market,12.50\n")
+        stamp = time.time() - watch.QUIET_SECONDS - 5
+        os.utime(path, (stamp, stamp))
+        os.chmod(path, 0)
+        self.addCleanup(os.chmod, path, 0o600)
+        with get_db() as conn:
+            conn.execute("UPDATE csv_import_profile SET watch_dir = ?", (str(folder),))
+        with mock.patch.object(watch, "reachable_from_network", return_value=False), \
+                mock.patch.object(watch.app_config, "watch_folder_roots", return_value=[]):
+            watch.scan_watched_sources(); watch.scan_watched_sources()
+            self.assertIn("watched_files_unreadable_src", self._tasks())
+
+            os.chmod(path, 0o600)
+            os.utime(path, (stamp, stamp))
+            watch.scan_watched_sources()
+        tasks = self._tasks()
+        self.assertNotIn("watched_files_unreadable_src", tasks)
+        self.assertIn("watched_files_review_src", tasks)
 
 
 if __name__ == "__main__":

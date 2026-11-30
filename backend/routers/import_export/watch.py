@@ -61,7 +61,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
@@ -114,9 +114,36 @@ WATCH_STATE_DISMISSED = "dismissed"
 
 # The states that mean "this file is waiting on a person", which is what the Task counts.
 WATCH_ATTENTION_STATES = (WATCH_STATE_PARKED, WATCH_STATE_ERROR, WATCH_STATE_PURGE_FAILED)
-# How an `error` row's reason opens when the file itself could not be read, which is what Tasks counts
-# apart: the answer is the file's owner or permissions, not the import flow.
+# How an `error` row's reason opens when the file itself could not be read.
 UNREADABLE_FILE_REASON = "This file could not be read"
+
+# Why a file is waiting, as `import_watch_file.reason_code`, beside the sentence in `reason`. Tasks groups a
+# source's waiting files by it, so it says what to do about them rather than listing every possible cause.
+# One fix usually answers all of a source's files at once (they share the new layout, the new account, the
+# permissions), so the grouping is what lets the task name the fix.
+REASON_UNMAPPED_ACCOUNT = "unmapped_account"      # an account value, card or PayPal account with no mapping
+REASON_UNEXPECTED_FORMAT = "unexpected_format"    # not the layout or kind of file this source reads
+REASON_SETUP_UNPROVEN = "setup_unproven"          # the source has no import by hand yet
+REASON_ACCOUNT_UNAVAILABLE = "account_unavailable"  # the destination is missing, deleted or closed
+REASON_TOO_LARGE = "too_large"
+REASON_IMPORT_REFUSED = "import_refused"          # the importer itself refused it
+REASON_IMPORT_FAILED = "import_failed"            # the importer raised
+REASON_UNREADABLE = "unreadable"                  # the file could not be opened: its permissions, not the import
+REASON_NOT_DELETED = "not_deleted"                # imported, and the purge could not remove it
+
+
+class Refusal(NamedTuple):
+    """Why a file cannot be imported unattended: the code Tasks groups by and the sentence shown beside it."""
+    code: str
+    reason: str
+
+
+def _parked(code: str, reason: str, content_hash: Optional[str] = None) -> dict:
+    return {"state": WATCH_STATE_PARKED, "reason_code": code, "reason": reason, "content_hash": content_hash}
+
+
+def _failed(code: str, reason: str, content_hash: Optional[str] = None) -> dict:
+    return {"state": WATCH_STATE_ERROR, "reason_code": code, "reason": reason, "content_hash": content_hash}
 
 PURGE_NEVER = "never"
 PURGE_AFTER_DAYS = "after_days"
@@ -260,7 +287,7 @@ def _live_account_ids(conn) -> set[str]:
     }
 
 
-def build_watch_import_config(conn, profile: dict, parsed) -> tuple[Optional[dict], Optional[str]]:
+def build_watch_import_config(conn, profile: dict, parsed) -> tuple[Optional[dict], Optional[Refusal]]:
     """Turn a saved source into the config `run_import_parsed` takes, or say why it cannot be run
     unattended.
 
@@ -278,18 +305,22 @@ def build_watch_import_config(conn, profile: dict, parsed) -> tuple[Optional[dic
 
     if not account_column:
         if column_map.get("single_account_new"):
-            return None, "This source creates a new account on import, which only a person can approve."
+            return None, Refusal(REASON_UNMAPPED_ACCOUNT,
+                                 "This source creates a new account on import, which only a person can approve.")
         account_id = str(profile.get("account_id") or "").strip()
         if not account_id:
-            return None, "This source has no account set."
+            return None, Refusal(REASON_ACCOUNT_UNAVAILABLE, "This source has no account set.")
         if account_id not in live_account_ids:
-            return None, "The account this source imports into no longer exists."
+            return None, Refusal(REASON_ACCOUNT_UNAVAILABLE, "The account this source imports into no longer exists.")
         if _late_on_closed(conn, rows, None, column_map, date_format, {"": account_id}):
-            return None, "The account this source imports into is closed, and the file has rows dated after the close."
+            return None, Refusal(REASON_ACCOUNT_UNAVAILABLE,
+                                 "The account this source imports into is closed, and the file has rows dated "
+                                 "after the close.")
         account_config = {"account_id": account_id, "account_map": None, "skip_accounts": None}
     else:
         if account_column not in parsed.headers:
-            return None, f'The file has no "{account_column}" column for this source to read accounts from.'
+            return None, Refusal(REASON_UNEXPECTED_FORMAT,
+                                 f'The file has no "{account_column}" column for this source to read accounts from.')
         assignments = {
             str(key): str(value)
             for key, value in safe_json_dict(column_map.get("account_assignments")).items()
@@ -318,20 +349,20 @@ def build_watch_import_config(conn, profile: dict, parsed) -> tuple[Optional[dic
                 unresolved.append(value)
 
         if needing_creation:
-            return None, (
-                f"{_quoted_list(needing_creation)} would create a new account, "
-                "which only a person can approve."
-            )
+            return None, Refusal(REASON_UNMAPPED_ACCOUNT,
+                                 f"{_quoted_list(needing_creation)} would create a new account, "
+                                 "which only a person can approve.")
         if stale:
-            return None, f"The account mapped for {_quoted_list(stale)} no longer exists."
+            return None, Refusal(REASON_ACCOUNT_UNAVAILABLE,
+                                 f"The account mapped for {_quoted_list(stale)} no longer exists.")
         if unresolved:
-            return None, f"This source has no account mapped for {_quoted_list(unresolved)}."
+            return None, Refusal(REASON_UNMAPPED_ACCOUNT,
+                                 f"This source has no account mapped for {_quoted_list(unresolved)}.")
         late = _late_on_closed(conn, rows, account_column, column_map, date_format, account_map)
         if late:
-            return None, (
-                f"The account mapped for {_quoted_list(late)} is closed, "
-                "and the file has rows dated after the close."
-            )
+            return None, Refusal(REASON_ACCOUNT_UNAVAILABLE,
+                                 f"The account mapped for {_quoted_list(late)} is closed, "
+                                 "and the file has rows dated after the close.")
         account_config = {
             "account_id": None,
             "account_map": account_map,
@@ -402,17 +433,35 @@ def attention_counts(conn) -> dict:
         f"""
         SELECT COUNT(*) AS total,
                SUM(CASE WHEN state = ? THEN 1 ELSE 0 END) AS purge_failed,
-               SUM(CASE WHEN state = ? AND reason LIKE ? THEN 1 ELSE 0 END) AS unreadable
+               SUM(CASE WHEN reason_code = ? THEN 1 ELSE 0 END) AS unreadable
         FROM   import_watch_file
         WHERE  state IN ({placeholders})
         """,
-        (WATCH_STATE_PURGE_FAILED, WATCH_STATE_ERROR, f"{UNREADABLE_FILE_REASON}%", *WATCH_ATTENTION_STATES),
+        (WATCH_STATE_PURGE_FAILED, REASON_UNREADABLE, *WATCH_ATTENTION_STATES),
     ).fetchone()
     return {
         "total": int(row["total"] or 0),
         "purge_failed": int(row["purge_failed"] or 0),
         "unreadable": int(row["unreadable"] or 0),
     }
+
+
+def attention_by_source(conn) -> list[dict]:
+    """The waiting files counted per source and reason code, for Tasks. Persisted like `attention_counts`,
+    so it never touches the filesystem. A row whose code is NULL predates the column and was not retried
+    since; it counts under no reason."""
+    placeholders = ",".join("?" * len(WATCH_ATTENTION_STATES))
+    return [dict(row) for row in conn.execute(
+        f"""
+        SELECT f.profile_id, p.name, f.reason_code, COUNT(*) AS count
+        FROM   import_watch_file f
+        JOIN   csv_import_profile p ON p.id = f.profile_id
+        WHERE  f.state IN ({placeholders})
+        GROUP  BY f.profile_id, f.reason_code
+        ORDER  BY p.name COLLATE NOCASE, f.profile_id
+        """,
+        WATCH_ATTENTION_STATES,
+    )]
 
 
 def restore_pending_folders(conn) -> list[dict]:
@@ -440,15 +489,16 @@ def unreadable_folders(conn) -> list[dict]:
 
 
 def _record_outcome(conn, file_id: str, state: str, *, reason: Optional[str] = None,
-                    content_hash: Optional[str] = None, batch_id: Optional[str] = None) -> None:
+                    reason_code: Optional[str] = None, content_hash: Optional[str] = None,
+                    batch_id: Optional[str] = None) -> None:
     conn.execute(
         """
         UPDATE import_watch_file
-        SET    state = ?, reason = ?, content_hash = COALESCE(?, content_hash),
+        SET    state = ?, reason = ?, reason_code = ?, content_hash = COALESCE(?, content_hash),
                batch_id = ?, resolved_at = ?
         WHERE  id = ?
         """,
-        (state, reason, content_hash, batch_id, utcnow_iso(), file_id),
+        (state, reason, reason_code, content_hash, batch_id, utcnow_iso(), file_id),
     )
 
 
@@ -506,6 +556,16 @@ def _already_imported(conn, content_hash: str) -> Optional[str]:
     return row["id"] if row else None
 
 
+def _worth_reading(row: dict) -> bool:
+    """Whether a settled file's row asks the scan to read it. A file that could not be opened is tried
+    again like a parked one: its fix is the file's permissions, which leave its size and mtime as they
+    were, so waiting for the file to change would leave it stuck after the fix. A failed open costs one
+    system call."""
+    if row["state"] in (WATCH_STATE_WATCHING, WATCH_STATE_PARKED):
+        return True
+    return row["state"] == WATCH_STATE_ERROR and row.get("reason_code") == REASON_UNREADABLE
+
+
 def _sync_seen_entries(conn, profile: dict, entries: list[dict], now: float) -> list[dict]:
     """Bring the per-file watermark up to date against what is on disk, and return the files a scan
     should act on: the ones that have settled, plus any parked file worth retrying.
@@ -514,7 +574,8 @@ def _sync_seen_entries(conn, profile: dict, entries: list[dict], now: float) -> 
     account, a source with nothing imported yet — and that is fixed somewhere else entirely, so
     retrying is what lets the Task clear itself. A file that *errored* is not retried: the cause is
     unknown by definition, and re-running an unknown failure on a timer is a loop with nobody
-    watching. It waits for the file to change or for someone to act on it.
+    watching. It waits for the file to change or for someone to act on it. The exception is a file
+    that could not be opened (`_worth_reading`).
     """
     known = {
         row["filename"]: dict(row)
@@ -544,14 +605,14 @@ def _sync_seen_entries(conn, profile: dict, entries: list[dict], now: float) -> 
             conn.execute(
                 """
                 UPDATE import_watch_file
-                SET    size = ?, mtime = ?, state = ?, reason = NULL, content_hash = NULL,
-                       batch_id = NULL, resolved_at = NULL
+                SET    size = ?, mtime = ?, state = ?, reason = NULL, reason_code = NULL,
+                       content_hash = NULL, batch_id = NULL, resolved_at = NULL
                 WHERE  id = ?
                 """,
                 (size, mtime, WATCH_STATE_WATCHING, row["id"]),
             )
             continue
-        if row["state"] not in (WATCH_STATE_WATCHING, WATCH_STATE_PARKED):
+        if not _worth_reading(row):
             continue
         if now - mtime < QUIET_SECONDS:
             continue
@@ -574,12 +635,12 @@ def _import_ready_file(profile: dict, candidate: dict) -> dict:
     that is running it.
     """
     if int(candidate["size"] or 0) > MAX_IMPORT_FILE_BYTES:
-        return {"state": WATCH_STATE_PARKED, "reason": import_file_too_large(None)}
+        return _parked(REASON_TOO_LARGE, import_file_too_large(None))
     kind = _file_kind(profile.get("source_kind"), candidate["filename"])
     try:
         content = kind.read(candidate["path"])
     except OSError as error:
-        return {"state": WATCH_STATE_ERROR, "reason": f"{UNREADABLE_FILE_REASON}: {error.strerror or error}"}
+        return _failed(REASON_UNREADABLE, f"{UNREADABLE_FILE_REASON}: {error.strerror or error}")
     return kind.import_file(profile, candidate, content)
 
 
@@ -595,36 +656,34 @@ def _import_ready_csv_file(profile: dict, candidate: dict, text: str) -> dict:
     try:
         parsed = parse_csv_text(text)
     except Exception as error:  # a malformed CSV is the file's problem, not this scan's
-        return {"state": WATCH_STATE_PARKED, "reason": f"This file could not be read as a CSV: {error}",
-                "content_hash": content_hash}
+        return _parked(REASON_UNEXPECTED_FORMAT, f"This file could not be read as a CSV: {error}", content_hash)
 
     fingerprint = str(profile.get("header_fingerprint") or "").strip()
     if fingerprint and fingerprint != parsed.fingerprint:
         # The way out is stated because there is one and it is not obvious: an import by hand teaches
         # the source the columns it was shown, after which this folder resumes on its own.
-        return {"state": WATCH_STATE_PARKED, "content_hash": content_hash,
-                "reason": "This file's columns are not the ones this source is set up for. "
-                          "Import one of these files by hand and the source will learn the new "
-                          "columns, after which this folder runs on its own again."}
+        return _parked(REASON_UNEXPECTED_FORMAT,
+                       "This file's columns are not the ones this source is set up for. "
+                       "Import one of these files by hand and the source will learn the new "
+                       "columns, after which this folder runs on its own again.", content_hash)
 
     with get_db() as conn:
         if not _source_has_completed_batch(conn, profile["id"]):
-            return {"state": WATCH_STATE_PARKED, "content_hash": content_hash,
-                    "reason": "Import one file from this source by hand first, so its setup is proven."}
+            return _parked(REASON_SETUP_UNPROVEN,
+                           "Import one file from this source by hand first, so its setup is proven.", content_hash)
         cfg, refusal = build_watch_import_config(conn, profile, parsed)
     if refusal:
-        return {"state": WATCH_STATE_PARKED, "reason": refusal, "content_hash": content_hash}
+        return _parked(refusal.code, refusal.reason, content_hash)
 
     try:
         result = run_import_parsed(parsed, cfg, filename=candidate["filename"])
     except HTTPException as error:
         detail = error.detail
         message = detail.get("message") if isinstance(detail, dict) else detail
-        return {"state": WATCH_STATE_PARKED, "reason": str(message), "content_hash": content_hash}
+        return _parked(REASON_IMPORT_REFUSED, str(message), content_hash)
     except Exception as error:
         log_error(f"[import-watch] import failed for {candidate['filename']}: {error}", exc_info=error)
-        return {"state": WATCH_STATE_ERROR, "reason": f"The import failed: {error}",
-                "content_hash": content_hash}
+        return _failed(REASON_IMPORT_FAILED, f"The import failed: {error}", content_hash)
 
     return {"state": WATCH_STATE_IMPORTED, "content_hash": content_hash,
             "batch_id": result.get("batch_id"), "imported": int(result.get("imported") or 0),
@@ -668,24 +727,24 @@ def _import_ready_amazon_file(profile: dict, candidate: dict, text: str) -> dict
         orders, items_by_order, names, unrecognized, _skipped, file_hashes = read_amazon_exports(
             [(candidate["filename"], text)])
     except Exception as error:   # a malformed export is the file's problem, not this scan's
-        return {"state": WATCH_STATE_PARKED, "content_hash": content_hash,
-                "reason": f"This file could not be read as an Amazon export: {error}"}
+        return _parked(REASON_UNEXPECTED_FORMAT, f"This file could not be read as an Amazon export: {error}",
+                       content_hash)
     if unrecognized or (not orders and not items_by_order):
-        return {"state": WATCH_STATE_PARKED, "content_hash": content_hash,
-                "reason": "This file is not an Amazon orders or items export. Only the files this "
-                          "source is for belong in its folder — set a filename pattern if it shares one."}
+        return _parked(REASON_UNEXPECTED_FORMAT,
+                       "This file is not an Amazon orders or items export. Only the files this "
+                       "source is for belong in its folder — set a filename pattern if it shares one.",
+                       content_hash)
 
     account_id = str(profile.get("account_id") or "").strip()
     with get_db() as conn:
         if not account_id:
-            return {"state": WATCH_STATE_PARKED, "content_hash": content_hash,
-                    "reason": "This source has no Amazon account set."}
+            return _parked(REASON_ACCOUNT_UNAVAILABLE, "This source has no Amazon account set.", content_hash)
         account = conn.execute(
             "SELECT type FROM account WHERE id = ? AND trashed_at IS NULL", (account_id,)
         ).fetchone()
         if not account:
-            return {"state": WATCH_STATE_PARKED, "content_hash": content_hash,
-                    "reason": "The Amazon account this source imports into no longer exists."}
+            return _parked(REASON_ACCOUNT_UNAVAILABLE,
+                           "The Amazon account this source imports into no longer exists.", content_hash)
         # Only an orders file names paying cards; an items file carries no instrument at all, so this
         # resolves to the empty list and the file goes straight through.
         unmapped = sorted({
@@ -693,10 +752,10 @@ def _import_ready_amazon_file(profile: dict, candidate: dict, text: str) -> dict
             if inst.get("state") == "unmapped"
         })
     if unmapped:
-        return {"state": WATCH_STATE_PARKED, "content_hash": content_hash,
-                "reason": f"No funding account is mapped for the card{'' if len(unmapped) == 1 else 's'} "
-                          f"ending {_quoted_list(unmapped)}. Import this file by hand to map them, after "
-                          "which this folder runs on its own again."}
+        return _parked(REASON_UNMAPPED_ACCOUNT,
+                       f"No funding account is mapped for the card{'' if len(unmapped) == 1 else 's'} "
+                       f"ending {_quoted_list(unmapped)}. Import this file by hand to map them, after "
+                       "which this folder runs on its own again.", content_hash)
 
     try:
         with get_db() as conn:
@@ -709,11 +768,10 @@ def _import_ready_amazon_file(profile: dict, candidate: dict, text: str) -> dict
     except HTTPException as error:
         detail = error.detail
         message = detail.get("message") if isinstance(detail, dict) else detail
-        return {"state": WATCH_STATE_PARKED, "reason": str(message), "content_hash": content_hash}
+        return _parked(REASON_IMPORT_REFUSED, str(message), content_hash)
     except Exception as error:
         log_error(f"[import-watch] Amazon import failed for {candidate['filename']}: {error}", exc_info=error)
-        return {"state": WATCH_STATE_ERROR, "reason": f"The import failed: {error}",
-                "content_hash": content_hash}
+        return _failed(REASON_IMPORT_FAILED, f"The import failed: {error}", content_hash)
 
     counts = summary.get("counts") or {}
     # One file, so the drop produced one card and `batch_id` is it. `imported` is the order rows the
@@ -739,11 +797,11 @@ def _import_ready_paypal_statement(profile: dict, candidate: dict, data: bytes) 
     try:
         statement = read_statement(data)
     except StatementError as error:
-        return {"state": WATCH_STATE_PARKED, "reason": f"This PDF could not be read as a PayPal statement: {error}"}
+        return _parked(REASON_UNEXPECTED_FORMAT, f"This PDF could not be read as a PayPal statement: {error}")
     if statement is None:
-        return {"state": WATCH_STATE_PARKED,
-                "reason": "This PDF is not a PayPal statement. Only the files this source is for belong in "
-                          "its folder — set a filename pattern if it shares one."}
+        return _parked(REASON_UNEXPECTED_FORMAT,
+                       "This PDF is not a PayPal statement. Only the files this source is for belong in "
+                       "its folder — set a filename pattern if it shares one.")
 
     content_hash = statement.content_hash
     with get_db() as conn:
@@ -761,16 +819,16 @@ def _import_ready_paypal_statement(profile: dict, candidate: dict, data: bytes) 
     with get_db() as conn:
         tied_account = _statement_accounts(conn)[0].get(paypal_id)
         if not tied_account:
-            return {"state": WATCH_STATE_PARKED, "content_hash": content_hash,
-                    "reason": f"No statement for PayPal account {paypal_id} has been imported yet. Import "
-                              "this one by hand to choose its account, after which this folder takes that "
-                              "account's statements on its own."}
+            return _parked(REASON_UNMAPPED_ACCOUNT,
+                           f"No statement for PayPal account {paypal_id} has been imported yet. Import "
+                           "this one by hand to choose its account, after which this folder takes that "
+                           "account's statements on its own.", content_hash)
         try:
             accounts = _check_assignments(conn, [statement], {paypal_id: tied_account})
         except HTTPException as error:
             detail = error.detail
             message = detail.get("message") if isinstance(detail, dict) else detail
-            return {"state": WATCH_STATE_PARKED, "reason": str(message), "content_hash": content_hash}
+            return _parked(REASON_ACCOUNT_UNAVAILABLE, str(message), content_hash)
         ledger_currency = get_ledger_currency(conn)
 
     try:
@@ -782,11 +840,10 @@ def _import_ready_paypal_statement(profile: dict, candidate: dict, data: bytes) 
     except HTTPException as error:
         detail = error.detail
         message = detail.get("message") if isinstance(detail, dict) else detail
-        return {"state": WATCH_STATE_PARKED, "reason": str(message), "content_hash": content_hash}
+        return _parked(REASON_IMPORT_REFUSED, str(message), content_hash)
     except Exception as error:
         log_error(f"[import-watch] statement import failed for {candidate['filename']}: {error}", exc_info=error)
-        return {"state": WATCH_STATE_ERROR, "reason": f"The import failed: {error}",
-                "content_hash": content_hash}
+        return _failed(REASON_IMPORT_FAILED, f"The import failed: {error}", content_hash)
 
     return {"state": WATCH_STATE_IMPORTED, "content_hash": content_hash,
             "batch_id": result.get("batch_id"), "imported": int(result.get("imported") or 0),
@@ -874,6 +931,7 @@ def _purge_pass(conn, profile: dict) -> list[dict]:
             if kind.content_hash(kind.read(path)) != row["content_hash"]:
                 _record_outcome(
                     conn, row["id"], WATCH_STATE_PURGE_FAILED, content_hash=row["content_hash"],
+                    reason_code=REASON_NOT_DELETED,
                     reason="This file changed after it was imported, so it was left in place.",
                 )
                 continue
@@ -884,6 +942,7 @@ def _purge_pass(conn, profile: dict) -> list[dict]:
         except OSError as error:
             _record_outcome(
                 conn, row["id"], WATCH_STATE_PURGE_FAILED, content_hash=row["content_hash"],
+                reason_code=REASON_NOT_DELETED,
                 reason=f"This file could not be deleted: {error.strerror or error}",
             )
             continue
@@ -927,7 +986,8 @@ def _scan_watched_sources(*, profile_id: Optional[str]) -> dict:
             with get_db() as conn:
                 _record_outcome(
                     conn, candidate["id"], outcome["state"], reason=outcome.get("reason"),
-                    content_hash=outcome.get("content_hash"), batch_id=outcome.get("batch_id"),
+                    reason_code=outcome.get("reason_code"), content_hash=outcome.get("content_hash"),
+                    batch_id=outcome.get("batch_id"),
                 )
             if outcome["state"] == WATCH_STATE_IMPORTED:
                 imported += 1
@@ -1034,7 +1094,7 @@ def watch_status():
         # only replays the last scan's directory order, which is whatever the filesystem returned.
         files = conn.execute(
             """
-            SELECT f.id, f.profile_id, f.filename, f.state, f.reason, f.batch_id, f.resolved_at
+            SELECT f.id, f.profile_id, f.filename, f.state, f.reason, f.reason_code, f.batch_id, f.resolved_at
             FROM   import_watch_file f
             JOIN   csv_import_profile p ON p.id = f.profile_id
             WHERE  f.state != ?
@@ -1327,7 +1387,8 @@ def dismiss_watch_file(file_id: str):
     the file and report it again. Editing the file clears the mark, since that is a new question."""
     with get_db() as conn:
         conn.execute(
-            "UPDATE import_watch_file SET state = ?, reason = NULL, resolved_at = ? WHERE id = ?",
+            "UPDATE import_watch_file SET state = ?, reason = NULL, reason_code = NULL, resolved_at = ? "
+            "WHERE id = ?",
             (WATCH_STATE_DISMISSED, utcnow_iso(), file_id),
         )
     return {"ok": True}
