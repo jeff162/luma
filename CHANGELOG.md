@@ -17,6 +17,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   several cards or source accounts to one account takes a click each.
 - Every transaction in a merged account group belongs to the primary account's owner, including those
   on a merged account that has an owner of its own.
+- The duplicate report matches an Amazon charge by the code in its statement text, showing that match alone
+  instead of every charge of the same amount.
 
 ### Fixed
 

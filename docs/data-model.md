@@ -2059,7 +2059,9 @@ amount.
 
 **Candidates shown for a coverage reject** (`_display_candidates`) are filtered after the verdict. A
 candidate with no textual agreement is kept only while no other candidate has any, and the list is
-ordered by tier and then date distance.
+ordered by tier and then date distance. A candidate carrying the row's own Amazon code (`amazon_charge_codes`)
+is shown alone, looked for across the whole date window even when a nearer same-amount row was found, and
+settles the row at any date distance. Codes choose among candidates only; a differing code refutes nothing.
 
 **Within one batch a worded same-day claim outranks a near-date guess at the same row**
 (`release_contested_candidates`). A candidate is dropped from a row's list when another row of the

@@ -147,7 +147,7 @@ class SourceTransactionIds:
             if isinstance(c, dict) and self._adoptable(c.get("id"))
             and not c.get("day_offset") and not c.get("cross_account")
         ]
-        exact = [c for c in eligible if c.get("text_relation") == "exact"]
+        exact = [c for c in eligible if c.get("text_relation") in ("amazon_code", "exact")]
         if exact:
             return exact[0]["id"]
         return eligible[0]["id"] if len(eligible) == 1 else None

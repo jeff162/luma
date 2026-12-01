@@ -3795,7 +3795,10 @@ export const HELP_TOPICS = [
         </ul>
         <h4>Settled</h4>
         <ul>
-          <li><strong>Matched</strong> &mdash; found on the same date or a day off.</li>
+          <li>
+            <strong>Matched</strong> &mdash; found on the same date or a day off, or further away with the
+            same Amazon code in its statement text.
+          </li>
           <li>
             <strong>Matched another account</strong> &mdash; the same charge is already on another account,
             usually because two sources both recorded it, such as an aggregator's export and the card's own

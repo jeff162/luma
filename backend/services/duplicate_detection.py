@@ -436,7 +436,8 @@ _TEXT_RELATION_REASONS = {
     "fuzzy": "cross_account_fuzzy",
     "weak":  "cross_account_weak",
 }
-_TEXT_RELATION_RANK = {"exact": 0, "fuzzy": 1, "weak": 2}
+# `amazon_code` is a coverage candidate's only (`_candidate_summary_rows_for_coverage`).
+_TEXT_RELATION_RANK = {"amazon_code": -1, "exact": 0, "fuzzy": 1, "weak": 2}
 
 # The soft-flag tiers that are NEVER auto-confirmed — not on a merge, not on a same-account cross-source
 # pairing. Both rest on similarity rather than on agreement, so the user resolves them or they stay.
@@ -468,6 +469,23 @@ def row_match_texts(merchant_name, raw_name, evidence_json) -> RowMatchTexts:
         all=frozenset(precise | source_match_texts(merchant_name, None, None)),
         precise=frozenset(precise),
     )
+
+
+# The code Amazon puts in a charge's statement text ("AMAZON MKTPL*1A2B3C4D5"). A statement may run it
+# straight into Amazon's phone number or web address, which are not part of it.
+_AMAZON_CODE_RE = re.compile(
+    r"\b(?:amazon|amzn)[^*]{0,20}\*\s*([a-z0-9]{7,9}?)(?=888-802|amzn\.com|[^a-z0-9]|$)", re.IGNORECASE,
+)
+
+
+def amazon_charge_codes(texts: RowMatchTexts) -> set[str]:
+    """The codes a row's statement texts carry. A word in the code's place ("AMAZON*GROCERIES") has no
+    digit and is not one."""
+    return {
+        match.group(1).upper()
+        for text in texts.precise for match in _AMAZON_CODE_RE.finditer(text)
+        if any(ch.isdigit() for ch in match.group(1))
+    }
 
 
 def _union_text_relation(texts_a: set[str], texts_b: set[str]) -> Optional[str]:
@@ -1162,6 +1180,7 @@ def coverage_review_substate(matched: Optional[dict]) -> Optional[str]:
                             one's candidate carries `payment_match`). Both settled; the report tells them
                             apart on that flag.
       - `matched_near_date` — the only twin turned up two or more days out, so the pair is worth a glance.
+                            Not so when it carries the row's own Amazon code, which settles it at any distance.
 
     **It says nothing about `reviewed_at` on purpose.** Acknowledging a row does not change what the row
     IS, and folding that in would mean rewriting the stored value on every Mark reviewed and every
@@ -1174,6 +1193,8 @@ def coverage_review_substate(matched: Optional[dict]) -> Optional[str]:
         return "no_match"
     if all(c.get("cross_account") for c in candidates):
         return "transfer_match"
+    if any(c.get("text_relation") == "amazon_code" for c in candidates):
+        return None
     if min(abs(c.get("day_offset", 0)) for c in candidates) >= 2:
         return "matched_near_date"
     return None
@@ -1397,6 +1418,12 @@ def _candidate_summary_rows_for_coverage(context: "DedupeContext", receiving_acc
     # here has to go through `.all` rather than the object.
     incoming_has_text = bool(incoming_texts and incoming_texts.all)
 
+    incoming_codes = amazon_charge_codes(incoming_texts) if incoming_texts else set()
+
+    def _same_code(candidate: dict) -> bool:
+        texts = candidate.get("source_texts")
+        return bool(incoming_codes and texts and incoming_codes & amazon_charge_codes(texts))
+
     def _relation(candidate: dict) -> Optional[str]:
         """The candidate's text tier, or None when it has none — or when either side has no captured
         text at all, which is not disagreement but an absence of evidence (a nameless money-movement
@@ -1426,7 +1453,7 @@ def _candidate_summary_rows_for_coverage(context: "DedupeContext", receiving_acc
         }
         if day_offset:
             row["day_offset"] = day_offset  # candidate's date is this many days off the incoming row's
-        relation = _relation(candidate)
+        relation = "amazon_code" if _same_code(candidate) else _relation(candidate)
         if relation:
             row["text_relation"] = relation  # 'exact' | 'fuzzy' | 'weak'; absent = unjudged or unrelated
         # Whether the pair was *judgeable* at all, so `_display_candidates` can tell "no agreement"
@@ -1440,7 +1467,7 @@ def _candidate_summary_rows_for_coverage(context: "DedupeContext", receiving_acc
             row["account_name"] = candidate.get("account_name")
         out.append(row)
 
-    def _probe(offsets) -> None:
+    def _probe(offsets, only_same_code: bool = False) -> None:
         for day, day_offset in offsets:
             key = duplicate_amount_key(day, amount)
             pools = [context.existing_rows_by_account_amount.get(receiving_account_id, {}).get(key, [])]
@@ -1450,6 +1477,8 @@ def _candidate_summary_rows_for_coverage(context: "DedupeContext", receiving_acc
                 pools.append(context.existing_rows_by_effective_account_amount.get(scope_id, {}).get(key, []))
             for pool in pools:
                 for candidate in pool:
+                    if only_same_code and not _same_code(candidate):
+                        continue
                     if refuted is None or not refuted(candidate.get("id")):
                         _append(candidate, day_offset)
 
@@ -1458,6 +1487,9 @@ def _candidate_summary_rows_for_coverage(context: "DedupeContext", receiving_acc
     # by a coincidental ±2 neighbor — the ±2 band is purely the timezone-shift fallback.
     if not out:
         _probe(_far_date_offsets(parsed_date))
+    elif incoming_codes and not any(row.get("text_relation") == "amazon_code" for row in out):
+        # A same-amount neighbour a day away must not hide the charge that carries this row's code.
+        _probe(_far_date_offsets(parsed_date), only_same_code=True)
     # Still nothing on this account or its linked group? A wallet funding/deposit leg's twin lives on
     # the *funding* account — cross-account, opposite-signed, so invisible above. Surface it (tagged
     # `cross_account`) as a reviewable 'possible transfer match' instead of a bare 'no specific match'.
@@ -1467,11 +1499,6 @@ def _candidate_summary_rows_for_coverage(context: "DedupeContext", receiving_acc
         ):
             _append(candidate, 0)
     return out
-
-
-# Best explanation first. Ranks the three text tiers, with everything unjudged behind them; ties keep the
-# order they were collected in, which is closest-day-first.
-_TEXT_RELATION_RANK = {"exact": 0, "fuzzy": 1, "weak": 2}
 
 
 def _display_candidates(candidates: list[dict]) -> list[dict]:
@@ -1507,6 +1534,9 @@ def _display_candidates(candidates: list[dict]) -> list[dict]:
     # Whether any candidate for THIS row agrees textually. Computed over the whole list rather than per
     # candidate, since it is precisely the comparison between candidates that decides the wordless ones.
     has_agreement = any(candidate.get("text_relation") for candidate in candidates)
+    # A code names one charge, so the row carrying it leaves nothing for another candidate to explain.
+    same_code = [c for c in candidates if c.get("text_relation") == "amazon_code"]
+    candidates = same_code or candidates
 
     def _keep(candidate: dict) -> bool:
         if candidate.get("text_relation"):
@@ -3279,6 +3309,8 @@ _RULE_LABELS = {
 # Applied when the report is READ, not when the verdict is written: the stored candidate carries only
 # the tier key, so re-wording these never requires re-importing a file to take effect.
 _CANDIDATE_TEXT_RELATION_LABELS = {
+    "amazon_code": ("Same Amazon code",
+                    "Both statement descriptions carry the code Amazon gave this charge."),
     "exact": ("Same wording",
               "A captured description of this transaction is identical to the incoming row's (or is the same text, clipped)."),
     "fuzzy": ("Similar wording",
