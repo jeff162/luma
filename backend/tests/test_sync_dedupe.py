@@ -204,6 +204,39 @@ class SyncDedupeTests(unittest.TestCase):
         self.assertEqual(res["deduped"], 1)
         self.assertIn("covered", " ".join(self._duplicate_reasons()).lower())
 
+    def test_a_rejected_row_sent_again_updates_its_one_record(self):
+        self._csv_batch([("2026-07-13", -21.25, "Northgate")])
+        self._map("existing")
+        self._sync([self._synced("p1", "2026-07-13", -21.25, None, "Payment Thank You Bill")])
+        with self._db() as conn:
+            conn.execute("UPDATE import_batch_duplicate SET reviewed_at = '2026-08-01'")
+        res = self._sync([self._synced("p1", "2026-07-13", -21.25, None, "Payment Thank You")])
+        self.assertEqual((res["added"], res["deduped"], res["skipped"]), (0, 0, 1))
+        with self._db() as conn:
+            row = conn.execute("SELECT * FROM import_batch_duplicate").fetchall()
+            card = conn.execute("SELECT row_count, deduped_count FROM import_batch WHERE id <> 'b-csv'").fetchall()
+        self.assertEqual([(json.loads(r["values_json"])["Description"], r["reviewed_at"]) for r in row],
+                         [("Payment Thank You", "2026-08-01")])
+        self.assertEqual([tuple(c) for c in card], [(1, 1)])
+
+    def test_a_rejected_row_sent_again_after_its_coverage_is_gone_comes_in(self):
+        self._csv_batch([("2026-07-13", -21.25, "Northgate")])
+        self._map("existing")
+        with self._db() as conn:
+            conn.execute("UPDATE account SET external_account_id = NULL WHERE id = ?", (self.PLAID_ACCOUNT,))
+            conn.execute("UPDATE account SET external_account_id = ? WHERE id = ?",
+                         (self.EXTERNAL, self.CSV_ACCOUNT))
+        row = self._synced("p1", "2026-07-13", -21.25, None, "Payment Thank You Bill")
+        self.assertEqual(self._sync([row])["deduped"], 1)
+        with self._db() as conn:
+            conn.execute("DELETE FROM import_batch_account WHERE batch_id = 'b-csv'")
+            conn.execute("DELETE FROM txn WHERE import_batch_id = 'b-csv'")
+        self.assertEqual(self._sync([row])["added"], 1)
+        self.assertEqual(self._duplicate_reasons(), [])
+        with self._db() as conn:
+            card = conn.execute("SELECT SUM(row_count), SUM(deduped_count) FROM import_batch WHERE id <> 'b-csv'").fetchone()
+        self.assertEqual(tuple(card), (1, 0))
+
     def test_a_pending_row_elsewhere_does_not_corroborate_a_covered_payment(self):
         # The ledger probe names a charge on another account as proof a covered payment is already held.
         # A pending row is no such proof: setting the posted copy aside left the pending one standing in

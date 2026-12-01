@@ -413,13 +413,14 @@ def refresh_planner_statistics(db_path: str | None = None, *, reason: str) -> No
 # was open. v103 adds `owner.count_uncategorized_in_tasks`, whether an owner's uncategorized transactions
 # count toward the Tasks reminder. v104 drops `txn.owner_id`, a copy of the
 # owner a row's account group already decides. v105 adds `import_watch_file.reason_code`, why a watched
-# file is waiting, which Tasks groups a source's files by.
+# file is waiting, which Tasks groups a source's files by. v106 removes the copies of a rejected synced row
+# that repeated syncs filed in the duplicate reports.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 105
+CURRENT_VERSION = 106
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports this module.
 # It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the reasoning; the same
@@ -3083,6 +3084,34 @@ def _add_watch_file_reason_code(conn):
     )
 
 
+def _collapse_repeated_held_rows(conn):
+    """Reduce the copies of a rejected transaction that repeated syncs filed to one record
+    (`services/held_sync_rows.collapse_repeated_held_rows`). Replayed after a restore, since an older backup
+    carries the copies back. Guarded like v72."""
+    tables = _table_names(conn)
+    if not {"import_batch", "import_batch_duplicate", "import_batch_account", "txn"} <= tables:
+        return
+    batch_columns = {r["name"] for r in conn.execute("PRAGMA table_info(import_batch)")}
+    duplicate_columns = {r["name"] for r in conn.execute("PRAGMA table_info(import_batch_duplicate)")}
+    if not ({"connection_id", "imported_at", "config_snapshot", "row_count", "skipped_count", "deduped_count",
+             "ignored_count", "updated_count", "source_kind"} <= batch_columns
+            and {"txn_payload_json", "values_json", "matched_transaction_json", "reviewed_at", "review_substate",
+                 "enriched_txn_id", "enriched_delta_json", "enriched_at"} <= duplicate_columns):
+        return
+    # Imported here rather than at module scope, like v72's service.
+    from backend.services.held_sync_rows import collapse_repeated_held_rows
+
+    done = collapse_repeated_held_rows(conn)
+    if done["rows"]:
+        log_info(f"[db] removed {done['rows']} repeated rows from {done['cards']} duplicate reports",
+                 keep_in_file=True)
+
+
+@migration(106)
+def _drop_repeated_held_rows(conn):
+    _collapse_repeated_held_rows(conn)
+
+
 def get_db_version(conn) -> int:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS db_meta (
@@ -3132,6 +3161,7 @@ POST_RESTORE_DATA_INIT = {
     92: _adopt_wallet_pairs,
     95: _mark_restored_watch_folders,
     101: _rename_balances_view_preference,
+    106: _collapse_repeated_held_rows,
 }
 
 

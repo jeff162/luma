@@ -139,6 +139,7 @@ from backend.services.source_capabilities import (
     zero_amount_policy_for_source,
 )
 from backend.services.connection_dedupe import build_connection_dedupe
+from backend.services.held_sync_rows import remove_held_row, remove_other_held_copies
 from backend.services.import_enrichment import enrich_duplicate_row, undo_duplicate_enrichment, reverse_batch_enrichments
 from backend.services.paypal_conversions import CONVERSION_EVIDENCE_HEADER, fold_activity_conversions
 from backend.services.account_settings_followups import settle_account_change
@@ -4795,7 +4796,8 @@ def import_held_rows(conn, batch_id: str, row_numbers: Optional[set[int]]) -> di
 
     A row that cannot be imported stays held: one with no payload, and a synced row whose provider id a row
     already holds — that transaction is in the ledger by another path since it was held (a later sync, a
-    restore), and importing it would be a second copy, besides breaking the id's uniqueness.
+    restore), and importing it would be a second copy, besides breaking the id's uniqueness. Other records
+    held for a synced row that comes in are removed, on this card and any other.
 
     Returns `imported_ids`, `settled_pairs` (each imported row with every existing row it had been
     rejected against), `not_importable_count` among the rows named, and `remaining_count`, the rows still
@@ -4812,6 +4814,7 @@ def import_held_rows(conn, batch_id: str, row_numbers: Optional[set[int]]) -> di
     # through the rules now, as a hand-entered row does, rather than landing uncategorized.
     uncategorized_ids: list[str] = []
     settled_pairs: set[tuple[str, str]] = set()
+    imported_provider_ids: set[str] = set()
     remaining_rows = []
     not_importable_count = 0
     account_increments: dict[tuple[str | None, str], int] = {}
@@ -4829,6 +4832,9 @@ def import_held_rows(conn, batch_id: str, row_numbers: Optional[set[int]]) -> di
             remaining_rows.append(entry)
             continue
         provider_id = payload.get("external_transaction_id")
+        if provider_id in imported_provider_ids:
+            remaining_rows.append(entry)     # a second record of a row just imported, removed below
+            continue
         if provider_id and conn.execute(
             "SELECT 1 FROM txn WHERE external_transaction_id = ?", (provider_id,)
         ).fetchone():
@@ -4845,6 +4851,8 @@ def import_held_rows(conn, batch_id: str, row_numbers: Optional[set[int]]) -> di
         )
         imported_ids.append(txn_id)
         imported_rows.append(row_number)
+        if provider_id:
+            imported_provider_ids.add(provider_id)
         if "category_id" not in payload:
             uncategorized_ids.append(txn_id)
         settled_pairs.update(
@@ -4853,6 +4861,12 @@ def import_held_rows(conn, batch_id: str, row_numbers: Optional[set[int]]) -> di
         )
         account_key = (payload.get("account_id"), str(payload.get("csv_value") or entry.get("csv_value") or ""))
         account_increments[account_key] = account_increments.get(account_key, 0) + 1
+
+    copies = [entry for entry in remaining_rows
+              if (entry.get("txn_payload") or {}).get("external_transaction_id") in imported_provider_ids]
+    for entry in copies:
+        remove_held_row(conn, (batch_id, int(entry.get("row") or 0)))
+        remaining_rows.remove(entry)
 
     result = {
         "imported_ids": imported_ids,
@@ -4917,6 +4931,7 @@ def import_held_rows(conn, batch_id: str, row_numbers: Optional[set[int]]) -> di
         "UPDATE import_batch SET deduped_count = ? WHERE id = ?",
         (len(remaining_rows), batch_id),
     )
+    remove_other_held_copies(conn, imported_provider_ids)
     return result
 
 

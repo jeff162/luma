@@ -24,6 +24,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   account, or confirming a flagged duplicate whose other copy had since been trashed.
 - A SimpleFIN pending charge too old to be reported again no longer widens every sync, and a routine sync
   stays within the Bridge's recommended range.
+- A duplicate a connection sent again on a later sync was recorded again each time, filling the
+  duplicate report with copies and inflating the import card's counts. Existing copies are removed.
 - A duplicate brought in with Import anyway could keep the owner its account had when the import held
   it, so the owner filters and Owner view could show it under the wrong owner.
 

@@ -1839,6 +1839,13 @@ one re-enables checking and does not revisit row decisions.
 `txn.external_transaction_id` is the provider's id for a synced row; NULL for file and hand-entered
 rows. A sync that re-fetches a row it holds finds it here, which makes an overlapping pull harmless.
 
+A row a sync rejected as a duplicate is not in the ledger to be found, so its record in the duplicate
+report carries the id (`services/held_sync_rows.py`), and **a connection holds one record per
+transaction**. A sync that receives the row again still judges it, since what it was rejected against may
+have gone. Rejected again, it updates that record wherever it is filed, keeps `reviewed_at`, and counts as
+already held; accepted, it comes in and the record goes. Import anyway removes every other record of the
+transaction it brings in.
+
 The column is `UNIQUE` and the sync lookups query it unscoped, so an id must be unique across the
 ledger. Each adapter stores ids under a prefix: `plaid:<id>`, and `simplefin:<account>:<bank id>`
 because SimpleFIN ids are unique only within an account. A new adapter namespaces by account if its

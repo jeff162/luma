@@ -123,6 +123,27 @@ class ImportAnywaySyncedRowTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM import_batch_duplicate").fetchone()[0], 1,
                              "the held row stays in the report")
 
+    def test_import_anyway_removes_the_other_records_of_the_same_transaction(self):
+        # As a ledger upgraded from before syncs looked for an existing record may hold them.
+        with get_db(self.db_path) as conn:
+            conn.execute("INSERT INTO import_batch (id, filename, row_count, deduped_count, config_snapshot, "
+                         "source_kind) VALUES ('card-2', 'sync', 2, 2, '{}', 'connection_sync')")
+        for provider_id in ("plaid:t-5", "plaid:t-5", "plaid:t-6"):
+            self._hold(provider_id)
+        with get_db(self.db_path) as conn:
+            conn.execute("INSERT INTO import_batch_duplicate (batch_id, row_number, reason, txn_payload_json) "
+                         "SELECT 'card-2', row_number, reason, txn_payload_json FROM import_batch_duplicate "
+                         "WHERE row_number > 1")
+        with self._use_db():
+            result = import_batch_duplicates(CARD, BatchDuplicateImportRequest(row_numbers=[2]))
+        self.assertEqual((result["imported_count"], result["remaining_duplicate_count"]), (1, 1))
+        with get_db(self.db_path) as conn:
+            held = [tuple(r) for r in conn.execute(
+                "SELECT batch_id, row_number FROM import_batch_duplicate ORDER BY 1, 2")]
+            counts = dict(conn.execute("SELECT id, deduped_count FROM import_batch").fetchall())
+        self.assertEqual(held, [(CARD, 3), ("card-2", 3)])
+        self.assertEqual(counts, {CARD: 1, "card-2": 1})
+
     def test_a_forced_synced_row_goes_through_the_rules(self):
         # A sync holds its row before the rules run, so the held payload has no category to restore. The
         # forced row is categorized now, as a hand-entered row is, instead of landing uncategorized.

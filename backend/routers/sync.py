@@ -63,6 +63,7 @@ from backend.services.categorizer import (
     rule_scalar_effects,
 )
 from backend.services.connection_dedupe import build_connection_dedupe
+from backend.services.held_sync_rows import held_rows_by_provider_id, remove_held_row, update_held_row
 from backend.services.import_batch_totals import refresh_batch_coverage
 from backend.services.source_capabilities import (
     CURRENCY_PER_TRANSACTION,
@@ -397,24 +398,23 @@ def _write_sync_diagnostics(conn, rows: list[dict]) -> None:
 
 
 def record_sync_duplicate(conn, *, batch_id: str, txn: dict, merchant_name, content_hash: str,
-                          evidence_json, verdict, account_id: str, source_label: str) -> None:
+                          evidence_json, verdict, account_id: str, source_label: str,
+                          held: tuple[str, int] | None = None) -> tuple[str, int]:
     """Persist a hard-rejected synced row into its card's duplicate report, through the *same* writer a
     CSV import uses — so the existing per-batch report, "Import anyway", and Restore all work on a sync
     card with no changes.
 
     `row_number` is a running per-batch ordinal rather than a file line: a sync has no lines, but the
     column is half the report's primary key, so arrivals are counted instead.
+
+    `held` is the record an earlier sync already wrote for this transaction, which is updated instead.
+    Returns the (card, row number) the row is held at.
     """
     # Lazy, like `make_hash` above: core.py pulls in many services, so it is imported only when a sync
     # actually has a duplicate to record.
     from backend.routers.import_export.core import save_batch_duplicate_rows
 
-    next_row = int(conn.execute(
-        "SELECT COALESCE(MAX(row_number), 0) + 1 AS n FROM import_batch_duplicate WHERE batch_id = ?",
-        (batch_id,),
-    ).fetchone()["n"])
-    save_batch_duplicate_rows(conn, batch_id, [{
-        "row": next_row,
+    entry = {
         "reason": verdict.reason,
         # `values` is what the report shows as "the row that was rejected". A CSV puts its raw columns
         # here; a sync has no columns, so it puts the fields the provider actually supplied.
@@ -442,7 +442,16 @@ def record_sync_duplicate(conn, *, batch_id: str, txn: dict, merchant_name, cont
             "external_transaction_id": txn["external_transaction_id"],
             "display_name_source": "import",
         },
-    }])
+    }
+    if held:
+        update_held_row(conn, held, entry)
+        return held
+    next_row = int(conn.execute(
+        "SELECT COALESCE(MAX(row_number), 0) + 1 AS n FROM import_batch_duplicate WHERE batch_id = ?",
+        (batch_id,),
+    ).fetchone()["n"])
+    save_batch_duplicate_rows(conn, batch_id, [{**entry, "row": next_row}])
+    return (batch_id, next_row)
 
 
 # The columns a synced rejected row is shown under beyond the report's own date, description and amount —
@@ -1292,11 +1301,23 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 txn_payload=txn_payload,
                 posted_date=t.get("posted_date"),
             )
+            held = held_rows.get(t["external_transaction_id"])
+            if verdict.hard_reject and held:
+                # Refused by an earlier sync and refused again: one transaction, so one record, and nothing
+                # new received. No card is resolved, for the reason the already-held branch above gives.
+                record_sync_duplicate(
+                    conn, batch_id=held[0], txn=t, merchant_name=merchant_name,
+                    content_hash=content_hash, evidence_json=evidence_json, verdict=verdict,
+                    account_id=acc["id"], source_label=source_label, held=held,
+                )
+                skipped += 1
+                _bump(tally, t["external_account_id"], "skipped_already_held")
+                return False
             card_id = get_card(t["date"])
             if verdict.hard_reject:
                 # Recorded, not discarded: the payload lands in the card's duplicate report where the
                 # existing "Import anyway" and Restore actions govern it, exactly as for a CSV.
-                record_sync_duplicate(
+                held_rows[t["external_transaction_id"]] = record_sync_duplicate(
                     conn, batch_id=card_id, txn=t, merchant_name=merchant_name,
                     content_hash=content_hash, evidence_json=evidence_json, verdict=verdict,
                     account_id=acc["id"], source_label=source_label,
@@ -1305,6 +1326,13 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 cards_touched.add(card_id)
                 card_dupes[card_id] = card_dupes.get(card_id, 0) + 1
                 return False
+
+            if held:
+                # What it was refused for is gone, so it comes in and the record of its refusal goes. The
+                # card's counts move with the rest of this sync's, when they are written.
+                remove_held_row(conn, held)
+                del held_rows[t["external_transaction_id"]]
+                card_dupes[held[0]] = card_dupes.get(held[0], 0) - 1
 
             result = categorize_transaction(
                 t["merchant_name"], t["raw_name"], t["amount"], conn,
@@ -1552,6 +1580,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 # kept separate because they answer opposite questions — dedupe needs the accounts that
                 # have a destination, reporting needs the ones that do not.
                 provider_accounts = provider_account_index(conn, connection["id"])
+                held_rows = held_rows_by_provider_id(conn, connection["id"])
                 # A provider with no app-level credential resolves to an empty config rather than a missing
                 # one — "unconfigured" is its permanent normal state, not a setup step left undone.
                 app_config = {} if not adapter.requires_app_config else resolve_app_config(
