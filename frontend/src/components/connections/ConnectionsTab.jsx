@@ -1491,8 +1491,8 @@ export default function ConnectionsTab({ onShowHistory }) {
                                 action was taken. Scoped to this connection alone, and its outcome lands
                                 on the line below rather than sending the user elsewhere to look. */}
                               <Tooltip describeTrigger content={c.has_credential === false
-                                ? 'This connection has no stored credential to sync with'
-                                : `Check this connection by pulling anything new from ${c.name || 'it'} now`}>
+                                ? 'This connection has no stored credential'
+                                : `Check for new transactions`}>
                                 <Button variant="secondary"
                                   onClick={() => sync(p.provider, { connectionId: c.id })}
                                   disabled={c.has_credential === false || ss.syncing || serverSyncing || !!refreshingConnId || !!fetchingHistoryConnId}>
@@ -1820,15 +1820,15 @@ export default function ConnectionsTab({ onShowHistory }) {
               providerById[cardMenu.provider]?.has_optional_capture_fields
                 || providerById[cardMenu.provider]?.offers_realtime_balances
                 ? {
-                    label: 'Connection settings…',
-                    title: 'Choose what each account from this connection maps to — an existing account, a new one, or skipped — and what future syncs capture. The mapping is also how Luma recognizes transactions already imported from a file.',
-                    onClick: () => openAccountMap(cardMenu.connection),
-                  }
+                  label: 'Connection settings…',
+                  title: 'Choose what each account from this connection maps to — an existing account, a new one, or skipped — and what future syncs capture. The mapping is also how Luma recognizes transactions already imported from a file.',
+                  onClick: () => openAccountMap(cardMenu.connection),
+                }
                 : {
-                    label: 'Account mapping…',
-                    title: 'Choose what each account from this connection maps to — an existing account, a new one, or skipped. The mapping is also how Luma recognizes transactions already imported from a file.',
-                    onClick: () => openAccountMap(cardMenu.connection),
-                  },
+                  label: 'Account mapping…',
+                  title: 'Choose what each account from this connection maps to — an existing account, a new one, or skipped. The mapping is also how Luma recognizes transactions already imported from a file.',
+                  onClick: () => openAccountMap(cardMenu.connection),
+                },
               {
                 label: '↻ Fetch more history',
                 separatorBefore: true,
