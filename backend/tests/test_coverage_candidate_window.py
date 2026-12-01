@@ -372,6 +372,33 @@ class CoverageCandidateWindowTests(unittest.TestCase):
         self.assertEqual([c["id"] for c in out], ["day-before-exact", "same-day-weaker"])
         self.assertEqual(out[0]["text_relation"], "exact")
 
+    def _coded(self, txn_id, day, statement):
+        return amount_key(day, 7.75), [self._texted(txn_id, day, statement, "Amazon")]
+
+    def test_the_row_with_the_same_amazon_code_is_the_only_candidate_and_settles_it(self):
+        # Several Amazon charges of one amount within days: the payee and wording agree on all of them, and
+        # only the code says which is which. The nearer one must neither be listed nor stop the search.
+        ctx = self._context(dict([self._coded("other", "2026-07-08", "AMAZON MKTPL*9Z8Y7X6W5"),
+                                  self._coded("twin", "2026-07-12", "AMAZON MKTPL*1A2B3C4D5"),
+                                  self._coded("later", "2026-07-13", "AMAZON MKTPL*5T6U7V8W9")]))
+        out = self._tiered_lookup(ctx, "2026-07-09", "Amazon.com*1A2B3C4D5AMZN.COM/BILL WA", "Amazon")
+        self.assertEqual([(c["id"], c["text_relation"]) for c in out], [("twin", "amazon_code")])
+        self.assertIsNone(duplicate_detection.coverage_review_substate({"covered": {}, "candidates": out}))
+
+    def test_a_differing_amazon_code_refutes_nothing(self):
+        ctx = self._context(dict([self._coded("other", "2026-07-09", "AMAZON MKTPL*9Z8Y7X6W5")]))
+        self.assertEqual([c["id"] for c in self._tiered_lookup(
+            ctx, "2026-07-09", "AMAZON MKTPL*1A2B3C4D5", "Amazon")], ["other"])
+
+    def test_an_amazon_code_is_read_without_what_follows_it(self):
+        for text, codes in (("AMZN Mktp US*1A2B3C4", {"1A2B3C4"}),
+                            ("AMAZON DIGIT*1A2B3C4888-802-3080 WA", {"1A2B3C4"}),
+                            ("AMAZON.COM*1A2B3C4D5 - AMZN.COM/BILL, WA", {"1A2B3C4D5"}),
+                            ("AMAZON*GROCERIES", set()), ("CORNER SHOP*1A2B3C4", set()),
+                            ("AMAZON MKTPL*1A2B3C4D5E6F", set())):
+            with self.subTest(text=text):
+                self.assertEqual(duplicate_detection.amazon_charge_codes(row_match_texts(None, text, None)), codes)
+
     def test_cross_account_fallback_without_a_connection_is_a_no_op(self):
         # A context with no connection (a pure-unit caller) skips the ledger fallback rather than
         # failing, and simply keeps 'no specific match'.

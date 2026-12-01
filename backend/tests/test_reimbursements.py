@@ -21,6 +21,7 @@ import tempfile
 import unittest
 import uuid
 from contextlib import contextmanager
+from datetime import date, timedelta
 from pathlib import Path
 
 from backend.db.database import (
@@ -792,6 +793,7 @@ class ApiContractTests(unittest.TestCase):
     def test_a_reminder_date_round_trips_through_the_patch(self):
         from backend.tests._api_client import api_client
 
+        remind_on = (date.today() + timedelta(days=30)).isoformat()
         with api_client() as (client, path):
             seeded = self._seed(path)
             created = client.post(
@@ -800,10 +802,10 @@ class ApiContractTests(unittest.TestCase):
             self.assertIsNone(created["remind_on"])
             dated = client.patch(
                 f"/api/reimbursements/{created['id']}",
-                json={"counterparty": "Friends", "remind_on": "2026-12-01"},
+                json={"counterparty": "Friends", "remind_on": remind_on},
             )
             self.assertEqual(dated.status_code, 200, dated.text)
-            self.assertEqual(dated.json()["remind_on"], "2026-12-01")
+            self.assertEqual(dated.json()["remind_on"], remind_on)
             self.assertEqual(client.get("/api/reimbursements/due").json()["total"], 0)
 
             off = client.patch(
@@ -817,16 +819,17 @@ class ApiContractTests(unittest.TestCase):
         # arrive with the claims rather than in a second write that could fail after the first.
         from backend.tests._api_client import api_client
 
+        remind_on = (date.today() + timedelta(days=30)).isoformat()
         with api_client() as (client, path):
             seeded = self._seed(path)
             dated = client.post("/api/reimbursements", json={
                 "claims": [{"txn_id": seeded["expense"]}],
                 "counterparty": "Friends",
-                "remind_on": "2026-12-01",
+                "remind_on": remind_on,
             })
             self.assertEqual(dated.status_code, 200, dated.text)
             self.assertEqual(dated.json()["counterparty"], "Friends")
-            self.assertEqual(dated.json()["remind_on"], "2026-12-01")
+            self.assertEqual(dated.json()["remind_on"], remind_on)
 
             client.delete(f"/api/reimbursements/{dated.json()['id']}")
             off = client.post("/api/reimbursements", json={
