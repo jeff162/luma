@@ -2603,7 +2603,9 @@ export const HELP_TOPICS = [
           </li>
           <li>
             A <strong>provider notice</strong> is a problem the provider reported that did not stop the
-            sync, such as one bank on a multi-bank connection needing attention.
+            sync, such as one bank on a multi-bank connection needing attention. The provider's message is
+            shown on the expanded card. The fix is made at the provider, and the notice clears on the next
+            sync that no longer reports it.
           </li>
           <li>
             <strong>To map</strong> means an account was added at the provider after the initial
@@ -3994,7 +3996,7 @@ export const HELP_TOPICS = [
           <li>a newly detected recurring series</li>
           <li>a change in the amount for a suspected member of an existing recurring series</li>
           <li>recurring detection that has not caught up with changed transactions</li>
-          <li>a problem fetching transactions from a data connection</li>
+          <li>a problem fetching transactions from a data connection, or a notice its provider reported</li>
           <li>a transaction matching a rule that raises an <HelpLink to="/help/page-rules#rule-alerts">alert</HelpLink></li>
           <li>a transaction dated after its account was closed</li>
           <li>a merged group whose primary has gone quiet while another of its accounts has not</li>

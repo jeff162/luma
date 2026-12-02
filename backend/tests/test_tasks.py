@@ -541,7 +541,7 @@ class ConnectionTaskTests(TasksFixtureTestCase):
     concrete remedy, which is why they link to different pages.
     """
 
-    def _insert_connection(self, *, institution, reauth=0, failures=0, credential="") -> str:
+    def _insert_connection(self, *, institution, reauth=0, failures=0, credential="", warnings=None) -> str:
         connection_id = str(uuid.uuid4())
         with self._use_db_path():
             with get_db() as conn:
@@ -549,10 +549,11 @@ class ConnectionTaskTests(TasksFixtureTestCase):
                     """
                     INSERT INTO connection
                       (id, provider, external_id, institution, reauth_required, consecutive_sync_failures,
-                       credential)
-                    VALUES (?, 'fixture', ?, ?, ?, ?, ?)
+                       credential, last_sync_warnings)
+                    VALUES (?, 'fixture', ?, ?, ?, ?, ?, ?)
                     """,
-                    (connection_id, f"ext_{connection_id}", institution, reauth, failures, credential),
+                    (connection_id, f"ext_{connection_id}", institution, reauth, failures, credential,
+                     json.dumps(warnings) if warnings else None),
                 )
         return connection_id
 
@@ -598,6 +599,24 @@ class ConnectionTaskTests(TasksFixtureTestCase):
         # now lives with the imports rather than in Settings.
         self.assertEqual(task["link"], "/import-export")
 
+    def test_a_provider_notice_on_a_working_connection_is_reported_with_its_messages(self):
+        # A bank behind a multi-bank connection needing its login fixed: the pull succeeds, so neither the
+        # reconnect nor the failing task sees it. Counted per message so a second bank breaking raises it.
+        self._insert_connection(institution="Harborline Savings",
+                                warnings=["Bank A may need attention.", "Bank B may need attention."])
+        task = self._task("connections_with_provider_notices")
+        self.assertIsNotNone(task)
+        self.assertEqual(task["count"], 2)
+        self.assertIn("Harborline Savings: Bank A may need attention; Bank B may need attention.",
+                      task["description"])
+        self.assertEqual(task["link"], "/accounts?tab=connections")
+
+    def test_a_provider_notice_is_left_to_the_reconnect_and_failing_tasks(self):
+        # Warnings outlive a later failed pull, so on a broken connection they describe an older sync.
+        self._insert_connection(institution="Harborline Savings", reauth=1, warnings=["Bank A"])
+        self._insert_connection(institution="Riverstone Credit Union", failures=1, warnings=["Bank B"])
+        self.assertIsNone(self._task("connections_with_provider_notices"))
+
     def test_unmapped_provider_accounts_are_counted_in_accounts_not_connections(self):
         # The number the user acts on is how many accounts still need a destination — that is what the
         # mapping dialog presents, and one connection can offer several.
@@ -628,7 +647,7 @@ class ConnectionTaskTests(TasksFixtureTestCase):
         connection = self._insert_connection(institution="Northgate Bank", credential="tok")
         self._insert_provider_account(connection, mapping_mode="skip")
         for task_id in ("connections_need_reauth", "connections_failing", "connection_accounts_unmapped",
-                        "connections_without_accounts"):
+                        "connections_without_accounts", "connections_with_provider_notices"):
             self.assertIsNone(self._task(task_id), task_id)
 
     def test_a_dismissed_reminder_returns_when_another_connection_breaks(self):

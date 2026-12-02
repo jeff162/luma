@@ -1554,6 +1554,22 @@ export default function ConnectionsTab({ onShowHistory }) {
                               </div>
                             </div>
                           ) : null}
+                          {/* The provider notice pill's text, which otherwise lives only in a hover tooltip
+                            an iPad cannot open. Left out under reconnect-needed, which supersedes it. */}
+                          {!c.reauth_required && c.last_sync_warnings?.length ? (
+                            <div style={{
+                              fontSize: 12, lineHeight: 1.5, borderRadius: 6, padding: '6px 9px',
+                              background: 'color-mix(in srgb, var(--warning) 10%, var(--surface2))',
+                              border: '1px solid color-mix(in srgb, var(--warning) 40%, var(--border))',
+                            }}>
+                              <div style={{ color: 'var(--warning)', fontWeight: 600 }}>Provider notice</div>
+                              {c.last_sync_warnings.map((message, i) => <div key={i}>{message}</div>)}
+                              <div style={{ color: 'var(--muted)', marginTop: 4 }}>
+                                Syncing continues. The fix is made at the provider, and the notice clears on
+                                the next sync that no longer reports it.
+                              </div>
+                            </div>
+                          ) : null}
                           {/* Outcome and totals, with the per-account chips behind the "Last sync"
                             disclosure. Shown outright they made this card two lists of the same
                             accounts, one from the provider and one local, and a seven-account

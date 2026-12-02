@@ -43,6 +43,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   an authorization could be taken for the payment it became or counted beside it.
 - A PayPal card deposit could be listed as having no card charge when its payment had been matched to a
   synced copy already paired with that charge.
+- A provider notice on a data connection, such as one bank needing its login fixed at the provider, now
+  raises a Task, and the expanded connection card shows the provider's message, which had appeared only in
+  a tooltip.
 
 ## [0.3.1] - 2026-11-23
 

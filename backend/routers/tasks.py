@@ -421,7 +421,7 @@ def _connection_tasks(conn) -> list[dict]:
     rows = conn.execute(
         """
         SELECT provider, COALESCE(NULLIF(TRIM(nickname), ''), institution) AS institution, reauth_required,
-               consecutive_sync_failures, credential, credential_enc,
+               consecutive_sync_failures, last_sync_warnings, credential, credential_enc,
                (SELECT COUNT(*) FROM connection_account ca WHERE ca.connection_id = connection.id) AS account_count
         FROM connection
         """
@@ -458,6 +458,32 @@ def _connection_tasks(conn) -> list[dict]:
             "count":       len(failing),
             "link":        "/import-export",
             "link_label":  "Open the sync log",
+            "severity":    SEVERITY_WARNING,
+            "level":       LEVEL_ALERT,
+        })
+
+    # A pull that succeeded while the provider reported a problem it could not resolve itself, such as one
+    # bank of several needing its login fixed at the provider. Neither task above sees it, because the
+    # credential works and nothing failed. A connection those tasks name is left to them, since its
+    # warnings describe an earlier successful pull. Counted in messages rather than connections, so a
+    # second bank on the same connection breaking brings a dismissed reminder back.
+    noticed = [(r, json.loads(r["last_sync_warnings"])) for r in rows
+               if r["last_sync_warnings"] and not r["reauth_required"]
+               and not (r["consecutive_sync_failures"] or 0)]
+    noticed = [(r, messages) for r, messages in noticed if messages]
+    if noticed:
+        count = sum(len(messages) for _, messages in noticed)
+        details = " ".join(f"{r['institution'] or r['provider']}: {'; '.join(m.rstrip('. ') for m in messages)}."
+                           for r, messages in noticed)
+        tasks.append({
+            "id":          "connections_with_provider_notices",
+            "title":       "A data connection has a provider notice"
+                           if len(noticed) == 1 else "Data connections have provider notices",
+            "description": f"{details} Syncing continues; the fix is made at the provider, and the notice "
+                           "clears on the next sync that no longer reports it.",
+            "count":       count,
+            "link":        CONNECTIONS_LINK,
+            "link_label":  "View connections",
             "severity":    SEVERITY_WARNING,
             "level":       LEVEL_ALERT,
         })
