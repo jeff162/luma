@@ -92,19 +92,18 @@ from backend.services.duplicate_detection import (
     evaluate_duplicate,
     get_effective_account_row,
     ADVISORY_REVIEW_SUBSTATES,
-    matched_existing_txn_ids,
     orphaned_rejections,
     is_settled_source_restatement,
     list_unified_batch_duplicates,
     mark_import_suspects,
     match_terminal_amount_revision,
     record_account_pair_distinct,
+    restated_transaction,
     terminal_window_days_for,
     unresolved_account_pairs,
     MIN_TERMINAL_WINDOW_DAYS,
     sweep_import_suspects,
     refresh_unexplained_coverage_candidates,
-    release_contested_candidates,
 )
 from backend.text_utils import sanitize_rule_merchant_text
 from backend.services.transaction_tags import sync_rule_tags_for_transaction
@@ -139,6 +138,8 @@ from backend.services.source_capabilities import (
     zero_amount_policy_for_source,
 )
 from backend.services.connection_dedupe import build_connection_dedupe
+from backend.services.duplicate_pairing import ReportRow, pair_rows, possible_match_ids
+from backend.services.duplicate_report_pairing import pair_report
 from backend.services.held_sync_rows import remove_held_row, remove_other_held_copies
 from backend.services.import_enrichment import enrich_duplicate_row, undo_duplicate_enrichment, reverse_batch_enrichments
 from backend.services.paypal_conversions import CONVERSION_EVIDENCE_HEADER, fold_activity_conversions
@@ -163,6 +164,7 @@ from backend.services.money_movement import (
     delete_money_movement_rules,
     money_movement_category_id_if_exists,
     ensure_paypal_account_type,
+    is_balance_hold_type,
     batch_account_ids,
     profile_account_ids,
     profile_effective_account_ids,
@@ -3607,6 +3609,7 @@ def run_import_parsed(
                 pre_date,
                 str(pre_row.get(col.description, "")).strip().lower(),
             ), []).append(pre_amount)
+        type_header = next((header for header in headers if _clean_header_key(header) == "type"), None)
         for i, row in enumerate(data_rows):
             if on_progress:
                 on_progress(i, len(data_rows))
@@ -3615,6 +3618,13 @@ def run_import_parsed(
             if skip_rows + i in parsed.absorbed_rows:
                 skipped += 1
                 row_results.append({"row": row_num, "status": "absorbed"})
+                reset_footer_detection()
+                continue
+            # A PayPal hold is not a transaction: it changes no balance, and the payment it held for is a
+            # row of its own under another Transaction ID (`is_balance_hold_type`).
+            if is_paypal and type_header and is_balance_hold_type(row.get(type_header)):
+                skipped += 1
+                row_results.append({"row": row_num, "status": "hold"})
                 reset_footer_detection()
                 continue
 
@@ -4017,6 +4027,10 @@ def run_import_parsed(
                     f"Rows {first_error_row} onward contain validation errors. The file viewer has been opened so you can inspect the bad rows."
                 )
 
+        # Before anything reads the matches: what is pruned, reported and enriched all follow from them.
+        emptied_rows = pair_rows([
+            ReportRow(int(entry.get("row") or 0), entry["matched_transaction"]) for entry in duplicate_rows
+        ])
         # Which of the refusals are this source restating its own prior import. Classified here, from
         # the verdicts as they were made, rather than re-derived later from what was stored.
         restatement_rows = id_restatement_rows | {
@@ -4106,10 +4120,8 @@ def run_import_parsed(
             conn.execute("DELETE FROM import_batch WHERE id = ?", (batch_id,))
             batch_id = None
         else:
-            # Before anything reads the candidates — the report and auto-enrich below both act on them.
-            emptied = release_contested_candidates([entry["matched_transaction"] for entry in duplicate_rows])
             save_batch_duplicate_rows(conn, batch_id, duplicate_rows)
-            if emptied:
+            if emptied_rows:
                 refresh_unexplained_coverage_candidates(conn, batch_id)
             save_batch_rejected_rows(conn, batch_id, stored_rejected_entries)
             refresh_batch_coverage(conn, [batch_id])
@@ -4136,10 +4148,15 @@ def run_import_parsed(
                     (deduped, ignored, batch_id),
                 )
             # Suppress wallet funding legs: a nameless deposit paired with its equal-and-opposite same-day
-            # purchase (both rows this batch just imported) is money movement, not income — move the leg
-            # into the excluded "Money movement" category and link it to the purchase. Always on; safe
-            # because only an unambiguous structural 1:1 pair acts. See services/money_movement.py.
-            money_movement = suppress_batch_funding_legs(conn, batch_id)
+            # purchase is money movement, not income — move the leg into the excluded "Money movement"
+            # category and link it to the purchase, which is a row this batch imported or the one
+            # transaction a rejected row restates. Always on; safe because only an unambiguous structural
+            # 1:1 pair acts. See services/money_movement.py.
+            money_movement = suppress_batch_funding_legs(conn, batch_id, restated=[
+                (txn_id, entry["txn_payload"]) for entry in duplicate_rows
+                if entry.get("reason") != AMBIGUOUS_ID_MATCH_REASON
+                and (txn_id := restated_transaction(entry.get("matched_transaction"), reviewed=False))
+            ])
             money_movement_suppressed_count = len(money_movement["suppressed"])
             import_summary["money_movement_suppressed_count"] = money_movement_suppressed_count
             import_summary["money_movement_unrecognized_types"] = money_movement["unrecognized_types"]
@@ -4680,6 +4697,9 @@ def _duplicate_match_txn_id(matched: dict) -> tuple[Optional[str], Optional[str]
             only = candidates[0]
             if only.get("cross_account") and not only.get("payment_match"):
                 return None, "transfer counterpart"
+            # One of several equally good pairings, or a transaction given to another row.
+            if only.get("tied") or matched.get("contested"):
+                return None, "ambiguous match"
             return only["id"], None
         return None, ("ambiguous match" if candidates else "no matched transaction")
     if matched.get("id"):
@@ -4697,7 +4717,7 @@ def _duplicate_match_txn_ids(matched: dict) -> list[str]:
     """
     candidates = matched.get("candidates")
     if isinstance(candidates, list):
-        return [c["id"] for c in candidates if isinstance(c, dict) and c.get("id")]
+        return list(possible_match_ids(matched))
     return [matched["id"]] if matched.get("id") else []
 
 
@@ -4932,6 +4952,8 @@ def import_held_rows(conn, batch_id: str, row_numbers: Optional[set[int]]) -> di
         (len(remaining_rows), batch_id),
     )
     remove_other_held_copies(conn, imported_provider_ids)
+    # What the rows brought in had been given is free for the rows still held.
+    pair_report(conn, batch_id, released=imported_rows)
     return result
 
 
@@ -5121,11 +5143,6 @@ def rejudge_orphaned_rejections(conn) -> dict[str, list[str]]:
             else:
                 to_import.add(row_number)
 
-        # The batch's own claims, as the import weighed them, decide which near-date guesses are shown.
-        untouched = [entry.get("matched_transaction") or {} for entry in all_entries
-                     if int(entry.get("row") or 0) not in wanted]
-        release_contested_candidates([matched for _row, _reason, matched in repointed] + untouched)
-
         enrichments = {
             int(r["row_number"]): r["enriched_txn_id"] for r in conn.execute(
                 "SELECT row_number, enriched_txn_id FROM import_batch_duplicate "
@@ -5134,7 +5151,7 @@ def rejudge_orphaned_rejections(conn) -> dict[str, list[str]]:
             ).fetchall()
         }
         for row_number, reason, matched in repointed:
-            if row_number in enrichments and enrichments[row_number] not in matched_existing_txn_ids(matched):
+            if row_number in enrichments and enrichments[row_number] not in possible_match_ids(matched):
                 undo_duplicate_enrichment(conn, batch_id, row_number)
             conn.execute(
                 """
@@ -5146,6 +5163,7 @@ def rejudge_orphaned_rejections(conn) -> dict[str, list[str]]:
             )
         for row_number in to_import & enrichments.keys():
             undo_duplicate_enrichment(conn, batch_id, row_number)
+        pair_report(conn, batch_id)
 
         if to_import:
             imported_ids = import_held_rows(conn, batch_id, to_import)["imported_ids"]

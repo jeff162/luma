@@ -414,13 +414,16 @@ def refresh_planner_statistics(db_path: str | None = None, *, reason: str) -> No
 # count toward the Tasks reminder. v104 drops `txn.owner_id`, a copy of the
 # owner a row's account group already decides. v105 adds `import_watch_file.reason_code`, why a watched
 # file is waiting, which Tasks groups a source's files by. v106 removes the copies of a rejected synced row
-# that repeated syncs filed in the duplicate reports.
+# that repeated syncs filed in the duplicate reports. v107 pairs every stored duplicate report one-to-one,
+# so an existing transaction is named by one row of a report rather than by each row that resembles it. v108
+# stores the transaction id on a PayPal file's held rows that predate reading it, and confirms as duplicates
+# the rows whose id a source's duplicate records already hold for a row of another origin.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 106
+CURRENT_VERSION = 108
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports this module.
 # It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the reasoning; the same
@@ -3112,6 +3115,85 @@ def _drop_repeated_held_rows(conn):
     _collapse_repeated_held_rows(conn)
 
 
+def _pair_stored_duplicate_reports(conn):
+    """Give each existing transaction to one row of a duplicate report, finding every row's matches again by
+    both its dates first (`services/duplicate_report_pairing.rematch_all_reports`). Replayed after a restore,
+    since an older backup carries reports stored before pairing. Guarded like v72."""
+    tables = _table_names(conn)
+    if not {"import_batch", "import_batch_duplicate", "import_batch_account", "txn"} <= tables:
+        return
+    duplicate_columns = {r["name"] for r in conn.execute("PRAGMA table_info(import_batch_duplicate)")}
+    if not {"txn_payload_json", "matched_transaction_json", "reviewed_at", "review_substate",
+            "enriched_txn_id", "enriched_at"} <= duplicate_columns:
+        return
+    # Imported here rather than at module scope, like v72's service.
+    from backend.services.duplicate_report_pairing import rematch_all_reports
+
+    changed = rematch_all_reports(conn)
+    if changed:
+        log_info(f"[db] paired {changed} duplicate-report rows again", keep_in_file=True)
+
+
+@migration(107)
+def _pair_duplicate_reports(conn):
+    _pair_stored_duplicate_reports(conn)
+
+
+def _confirm_copies_by_source_id(conn):
+    """Give a PayPal file's held rows the transaction id the importer reads from every PayPal file today, then
+    confirm as duplicates the rows whose id a source's duplicate records already hold for a row of another
+    origin (`services/source_transaction_ids.confirm_restated_copies`). Replayed after a restore, since an
+    older backup carries both. Guarded like v72."""
+    tables = _table_names(conn)
+    if not {"import_batch", "import_batch_duplicate", "txn", "txn_link_member", "txn_split", "txn_tag"} <= tables:
+        return
+    batch_columns = {r["name"] for r in conn.execute("PRAGMA table_info(import_batch)")}
+    duplicate_columns = {r["name"] for r in conn.execute("PRAGMA table_info(import_batch_duplicate)")}
+    txn_columns = {r["name"] for r in conn.execute("PRAGMA table_info(txn)")}
+    if not ({"profile_id", "source_kind"} <= batch_columns
+            and {"txn_payload_json", "matched_transaction_json", "reviewed_at"} <= duplicate_columns
+            and {"source_transaction_id", "suspect_duplicate_of", "dedupe_resolved_by"} <= txn_columns):
+        return
+    # 'source:paypal' is `PAYPAL_SOURCE_KIND` (routers/import_export/core.py), which maps the `Transaction ID`
+    # column whatever the file's mapping says; files imported before that carry the id only as evidence.
+    backfilled = 0
+    for r in conn.execute(
+        """SELECT d.batch_id, d.row_number, d.txn_payload_json
+           FROM   import_batch_duplicate d JOIN import_batch b ON b.id = d.batch_id
+           WHERE  b.source_kind = 'source:paypal' AND d.txn_payload_json LIKE '%"Transaction ID"%'"""
+    ).fetchall():
+        try:
+            payload = json.loads(r["txn_payload_json"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict) or payload.get("source_transaction_id"):
+            continue
+        evidence = payload.get("import_evidence")
+        fields = evidence.get("extra_text_fields") if isinstance(evidence, dict) else None
+        source_id = next((str(f.get("value") or "").strip() for f in fields or []
+                          if isinstance(f, dict) and str(f.get("header") or "").strip() == "Transaction ID"), "")
+        if not source_id:
+            continue
+        payload["source_transaction_id"] = source_id
+        conn.execute(
+            "UPDATE import_batch_duplicate SET txn_payload_json = ? WHERE batch_id = ? AND row_number = ?",
+            (json.dumps(payload), r["batch_id"], r["row_number"]),
+        )
+        backfilled += 1
+    # Imported here rather than at module scope, like v72's service.
+    from backend.services.source_transaction_ids import confirm_restated_copies
+
+    confirmed = confirm_restated_copies(conn)
+    if backfilled or confirmed:
+        log_info(f"[db] gave {backfilled} held PayPal rows their transaction id; confirmed {confirmed} copies "
+                 "by transaction id", keep_in_file=True)
+
+
+@migration(108)
+def _confirm_restated_copies(conn):
+    _confirm_copies_by_source_id(conn)
+
+
 def get_db_version(conn) -> int:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS db_meta (
@@ -3162,6 +3244,8 @@ POST_RESTORE_DATA_INIT = {
     95: _mark_restored_watch_folders,
     101: _rename_balances_view_preference,
     106: _collapse_repeated_held_rows,
+    107: _pair_stored_duplicate_reports,
+    108: _confirm_copies_by_source_id,
 }
 
 

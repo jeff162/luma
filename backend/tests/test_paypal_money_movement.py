@@ -46,11 +46,11 @@ class FakeUploadFile:
         return self._content
 
 
-# A PayPal export with a hold (money movement), a currency conversion (money movement), and two real
+# A PayPal export with a withdrawal (money movement), a currency conversion (money movement), and two real
 # payments. Amount stored positive = money out (single_signed stores -raw).
 PAYPAL_CSV = "\n".join([
     '"Date","Time","TimeZone","Name","Type","Status","Currency","Amount","Fees","Total","Exchange Rate","Receipt ID","Balance","Transaction ID","Item Title"',
-    '"2019-12-25","1","PST","","Account Hold for Open Authorization","Completed","USD","-7.00","0","-7.00","","R1","0","T1",""',
+    '"2019-12-25","1","PST","","User Initiated Withdrawal","Completed","USD","-7.00","0","-7.00","","R1","0","T1",""',
     '"2019-12-20","1","PST","","General Currency Conversion","Completed","USD","-3.50","0","-3.50","","R2","0","T2",""',
     '"2019-11-02","1","PST","Routeplot Ltd","Website Payment","Completed","USD","-10.00","0","-10.00","","R3","0","T3","Bike sub"',
     '"2019-11-05","1","PST","LONGRIDERS USA","General Payment","Completed","USD","-90.00","0","-90.00","","R4","0","T4",""',
@@ -135,7 +135,7 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
         with self._use_db_path(), get_db():
             data = get_money_movement_types(result["batch_id"])
         by_type = {p["type"]: p for p in data["proposals"]}
-        self.assertTrue(by_type["Account Hold for Open Authorization"]["money_movement"])
+        self.assertTrue(by_type["User Initiated Withdrawal"]["money_movement"])
         self.assertTrue(by_type["General Currency Conversion"]["money_movement"])
         self.assertFalse(by_type["Website Payment"]["money_movement"])
         self.assertFalse(by_type["General Payment"]["money_movement"])
@@ -145,19 +145,19 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
     async def test_approved_types_route_rows_to_excluded_money_movement(self):
         result = await self._import()
         # Nothing is money-movement-categorized until the user approves.
-        self.assertEqual(self._category_of("Account Hold for Open Authorization"), (None, None))
+        self.assertEqual(self._category_of("User Initiated Withdrawal"), (None, None))
 
         with self._use_db_path():
             applied = apply_money_movement_rules(
                 result["batch_id"],
-                MoneyMovementRulesRequest(add=["Account Hold for Open Authorization", "General Currency Conversion"]),
+                MoneyMovementRulesRequest(add=["User Initiated Withdrawal", "General Currency Conversion"]),
             )
         self.assertEqual(applied["created"], 2)
 
         # The approved money-movement rows now sit in the excluded "Money movement" category...
-        hold_cat, hold_excl = self._category_of("Account Hold for Open Authorization")
-        self.assertEqual(hold_cat, "Money movement")
-        self.assertEqual(hold_excl, 1)
+        withdrawal_cat, withdrawal_excl = self._category_of("User Initiated Withdrawal")
+        self.assertEqual(withdrawal_cat, "Money movement")
+        self.assertEqual(withdrawal_excl, 1)
         self.assertEqual(self._category_of("General Currency Conversion")[0], "Money movement")
         # ...and the real payments are untouched (not routed anywhere by these rules).
         self.assertNotEqual(self._category_of("Website Payment")[0], "Money movement")
@@ -202,8 +202,8 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
         # Rows carrying the same Type on the source's account: a rule-eligible row and a trusted-import row
         # (a file's categories rank below the rules, so it is not locked) are both `count` (affected); a
         # manual row (overridden=1) is `extra_count`, because the rule doesn't override a hand-set category.
-        result = await self._import()  # PAYPAL_CSV carries "Account Hold for Open Authorization" (overridden=0)
-        hold_evidence = json.dumps({"extra_text_fields": [{"header": "Type", "value": "Account Hold for Open Authorization"}]})
+        result = await self._import()  # PAYPAL_CSV carries "User Initiated Withdrawal" (overridden=0)
+        withdrawal_evidence = json.dumps({"extra_text_fields": [{"header": "Type", "value": "User Initiated Withdrawal"}]})
         with self._use_db_path(), get_db() as conn:
             for merchant, overridden, source in (("Hertz", 0, "import"), ("Avis", 1, "manual")):
                 conn.execute(
@@ -211,14 +211,14 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
                                         is_pending, category_overridden, category_source, import_evidence_json)
                        VALUES (?, ?, 9.0, ?, ?, ?, '2019-12-25', 0, ?, ?, ?)""",
                     (str(uuid.uuid4()), self.account_id, merchant, merchant, merchant,
-                     overridden, source, hold_evidence),
+                     overridden, source, withdrawal_evidence),
                 )
         # Separate block so the insert commits before the endpoint (its own connection) reads.
         with self._use_db_path(), get_db() as conn:
             props = {p["type"]: p for p in get_money_movement_types(result["batch_id"])["proposals"]}
-        hold = props["Account Hold for Open Authorization"]
-        self.assertEqual(hold["count"], 2, "the rule-eligible row and the trusted-import row are affected")
-        self.assertEqual(hold["extra_count"], 1, "the manual row is counted as extra, not affected")
+        withdrawal = props["User Initiated Withdrawal"]
+        self.assertEqual(withdrawal["count"], 2, "the rule-eligible row and the trusted-import row are affected")
+        self.assertEqual(withdrawal["extra_count"], 1, "the manual row is counted as extra, not affected")
 
     async def test_import_evidence_type_filter_selects_matching_rows(self):
         from backend.routers.transactions import _build_transaction_filter
@@ -267,7 +267,7 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
     async def test_profile_scoped_review_spans_all_imports(self):
         # Two distinct PayPal imports under the one source; the source-level review unions their Types and
         # approving routes rows from *both* imports to Money movement.
-        await self._import()  # has the hold + currency conversion
+        await self._import()  # has the withdrawal + currency conversion
         second_csv = "\n".join([
             '"Date","Time","TimeZone","Name","Type","Status","Currency","Amount","Fees","Total","Exchange Rate","Receipt ID","Balance","Transaction ID","Item Title"',
             '"2020-06-01","1","PST","","General Withdrawal","Completed","USD","-25.00","0","-25.00","","R9","0","T9",""',
@@ -277,12 +277,12 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
             profile_id = conn.execute("SELECT id FROM csv_import_profile WHERE source_kind = ?", ("source:paypal",)).fetchone()["id"]
             proposals = {p["type"]: p for p in get_profile_money_movement_types(profile_id)["proposals"]}
         # Types from both imports are present in the one review.
-        self.assertIn("Account Hold for Open Authorization", proposals)   # from file 1
+        self.assertIn("User Initiated Withdrawal", proposals)   # from file 1
         self.assertIn("General Withdrawal", proposals)                    # from file 2
 
         with self._use_db_path():
-            apply_profile_money_movement_rules(profile_id, MoneyMovementRulesRequest(add=["Account Hold for Open Authorization", "General Withdrawal"]))
-        self.assertEqual(self._category_of("Account Hold for Open Authorization")[0], "Money movement")
+            apply_profile_money_movement_rules(profile_id, MoneyMovementRulesRequest(add=["User Initiated Withdrawal", "General Withdrawal"]))
+        self.assertEqual(self._category_of("User Initiated Withdrawal")[0], "Money movement")
         self.assertEqual(self._category_of("General Withdrawal")[0], "Money movement")
 
     async def test_a_merged_paypal_account_reports_the_ids_the_filter_matches_on(self):
@@ -307,7 +307,7 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
         from backend.routers.transactions import _build_transaction_filter
         clauses, params = _build_transaction_filter(
             account_ids=",".join(data["account_ids"]),
-            import_evidence_type="Account Hold for Open Authorization",
+            import_evidence_type="User Initiated Withdrawal",
         )
         with self._use_db_path(), get_db() as conn:
             found = conn.execute(
@@ -402,19 +402,19 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
     async def test_already_ruled_and_remove_round_trip(self):
         result = await self._import()
         with self._use_db_path():
-            apply_money_movement_rules(result["batch_id"], MoneyMovementRulesRequest(add=["Account Hold for Open Authorization"]))
+            apply_money_movement_rules(result["batch_id"], MoneyMovementRulesRequest(add=["User Initiated Withdrawal"]))
         # The proposal for that type now reports it's already ruled.
         with self._use_db_path(), get_db():
             proposals = {p["type"]: p for p in get_money_movement_types(result["batch_id"])["proposals"]}
-        self.assertTrue(proposals["Account Hold for Open Authorization"]["already_ruled"])
+        self.assertTrue(proposals["User Initiated Withdrawal"]["already_ruled"])
         self.assertFalse(proposals["General Currency Conversion"]["already_ruled"])
-        self.assertEqual(self._category_of("Account Hold for Open Authorization")[0], "Money movement")
+        self.assertEqual(self._category_of("User Initiated Withdrawal")[0], "Money movement")
 
         # Changed my mind: remove it → recategorized back out of Money movement.
         with self._use_db_path():
-            removed = apply_money_movement_rules(result["batch_id"], MoneyMovementRulesRequest(remove=["Account Hold for Open Authorization"]))
+            removed = apply_money_movement_rules(result["batch_id"], MoneyMovementRulesRequest(remove=["User Initiated Withdrawal"]))
         self.assertEqual(removed["deleted"], 1)
-        self.assertNotEqual(self._category_of("Account Hold for Open Authorization")[0], "Money movement")
+        self.assertNotEqual(self._category_of("User Initiated Withdrawal")[0], "Money movement")
 
 
 if __name__ == "__main__":

@@ -63,6 +63,7 @@ from backend.services.categorizer import (
     rule_scalar_effects,
 )
 from backend.services.connection_dedupe import build_connection_dedupe
+from backend.services.duplicate_report_pairing import pair_report
 from backend.services.held_sync_rows import held_rows_by_provider_id, remove_held_row, update_held_row
 from backend.services.import_batch_totals import refresh_batch_coverage
 from backend.services.source_capabilities import (
@@ -973,6 +974,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
     # on the card's rejected report, but an already-held row is in the ledger already and the card would
     # only be restating the transaction list (see `_insert_added`).
     card_skipped: dict[str, Counter] = {}
+    reports_changed: set[str] = set()        # cards whose duplicate report changed, to be paired again whole
     synced_statuses: list = []               # each synced connection's final update_status
     more_to_poll: list[bool] = []            # per connection: is there more to deliver by polling now?
     paused: list[dict] = []                  # connections that stopped early and will resume on a later sync
@@ -1310,6 +1312,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     content_hash=content_hash, evidence_json=evidence_json, verdict=verdict,
                     account_id=acc["id"], source_label=source_label, held=held,
                 )
+                reports_changed.add(held[0])
                 skipped += 1
                 _bump(tally, t["external_account_id"], "skipped_already_held")
                 return False
@@ -1324,6 +1327,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 )
                 deduped += 1
                 cards_touched.add(card_id)
+                reports_changed.add(card_id)
                 card_dupes[card_id] = card_dupes.get(card_id, 0) + 1
                 return False
 
@@ -1331,6 +1335,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 # What it was refused for is gone, so it comes in and the record of its refusal goes. The
                 # card's counts move with the rest of this sync's, when they are written.
                 remove_held_row(conn, held)
+                reports_changed.add(held[0])
                 del held_rows[t["external_transaction_id"]]
                 card_dupes[held[0]] = card_dupes.get(held[0], 0) - 1
 
@@ -1895,6 +1900,8 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 imported=card_added.get(card_id, 0), deduped=card_dupes.get(card_id, 0),
                 account_skipped=counts.get("account_skipped", 0), rejected=counts.get("rejected", 0),
             )
+        for card_id in reports_changed:
+            pair_report(conn, card_id)
         refresh_batch_coverage(conn, {*card_added, *card_dupes, *card_skipped})
         for (card_id, csv_value), info in card_accounts.items():
             # `csv_value` is the provider account's LABEL (e.g. "CREDIT CARD ···6612"), not its opaque

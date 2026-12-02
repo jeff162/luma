@@ -1737,7 +1737,8 @@ never blocked.
 
 - **The gate is differing origin**: a different connection, or a different file when neither row came
   from a connection. Landing on different accounts also suffices. One source does not report a charge
-  twice, so two rows from one source are a real repeat.
+  twice, so two rows from one source are a real repeat. A sync card loses its connection when the connection is removed,
+  so the rows of a removed connection count as one source per account (`origin_sql`).
 - **A hand-entered row has no origin** and never pairs within its own account.
 - **Same-batch rows on different accounts are distinct**; the file's account column says so.
 - **Text is the union of each row's captured texts** (`source_match_texts`): `merchant_name`,
@@ -1753,6 +1754,10 @@ never blocked.
 - **Matching is one-to-one**: each new row takes at most one existing row and each existing row at most
   one new row, strongest text then closest date first. A purchase that repeats every few days would
   otherwise have several new rows claim one existing charge.
+- **A row has at most one copy from each other source** (`claimed_origins`), across sweeps as well as
+  within one: an existing row already flagged with a copy from the new row's source, open or confirmed,
+  is taken. A sync sweeps its card in parts, so without this two of its repeats could claim one existing
+  charge in two calls.
 - **Skipped**: pairs in `suspect_pair_distinct`, account pairs in `account_pair_distinct`, rows that
   already carry a suspect pointer, and rows the source gave different ids.
 - **Never paired** (`_never_duplicates`, in both this sweep and the existing-versus-existing scan):
@@ -1767,6 +1772,10 @@ never blocked.
     charge can add up to the order's total and be accepted as its split shipments. Linking a charge clears
     a flag already raised against another order's charge (`clear_flags_between_amazon_orders`), because
     the sweep runs before the order matching.
+  - two different Amazon orders, by the order id an orders import keeps in each order's evidence
+    (`amazon_order_of_order_row`). One order imported twice is still compared.
+  - rows a PayPal source holds different transaction ids for, its own or ones it restated
+    (`refuting_ids_by_txn`; see [source_transaction_id](#source_transaction_id)).
 - The window is wide because two sources date a charge on different bases; the text comparison is what
   rejects coincidences inside it.
 
@@ -1798,7 +1807,9 @@ stamp.
 `rescan_until_settled` loops to a fixed cap, because each row takes one partner per pass. It is not the
 schema version: a threshold change needs no migration. A flag already raised keeps its tier. Before the
 scan, `retire_flags_no_longer_raised` clears the unresolved flags the current rules would never raise,
-because the scan only adds flags.
+because the scan only adds flags. That includes a second open copy from one source of the same row; the
+copy with the strongest text and then the nearest date keeps the flag, and the scan then pairs the others
+with their own twins.
 
 ### Evidence field roles
 
@@ -1856,12 +1867,28 @@ provider's guarantee is per account. A regression shows as `added == skipped` wi
 
 `txn.source_transaction_id` is the id a file source gave a row (`column_map.transaction_id`; a
 recognized PayPal file reads `Transaction ID` regardless). It is not unique and is matched only against
-rows whose batch belongs to the importing source (`import_batch.profile_id`). The scope is read through
-the batch, so it follows a file whose batch is assigned to another source. The mechanism is
-`services/source_transaction_ids.py`.
+the importing source's rows (`import_batch.profile_id`), and against the rows of other origins that source
+has restated. The scope is read through the batch, so it follows a file whose batch is assigned to another
+source. The mechanism is `services/source_transaction_ids.py`.
 
-- **A row's id was issued by the source of the batch it belongs to.** The pending-to-posted conversion,
-  which re-homes a row, gives it the incoming id or keeps only an id the same source issued.
+- **A row's stored id was issued by the source of the batch it belongs to.** The pending-to-posted
+  conversion, which re-homes a row, gives it the incoming id or keeps only an id the same source issued.
+- **A row another origin brought in holds the id of a file row rejected as its duplicate.** The file row
+  restated that transaction, so the source has named it. The holding is read from the source's duplicate
+  records (`restated_source_ids`), not stored on the row, so it keeps the batch-derived scope and goes with
+  the record on Undo, Import anyway or a re-judgement. A record holds an id for its match only where it
+  names one row plainly (`restated_transaction`): a single-row match, or a coverage reject that pairing
+  gave one same-account transaction, not tied or contested and not asking for review unless reviewed. A
+  synced wallet row then answers a later file's row that carries its id and none of its wording, as a
+  wallet's nameless withdrawal does.
+- **Such a row answers only an equal amount, as a restatement.** The source never wrote it, so a
+  different amount is a disagreement between sources for the duplicate report.
+- **A different id refutes it only for PayPal** (`REFUTES_RESTATED_SOURCE_KINDS`), at import and in both
+  sweeps. A PayPal id names one record through every status it passes through, and the records that move
+  no money (authorizations and holds, which the payment they become records under its own id) are left out
+  at import ([PayPal source recognition](#paypal-source-recognition)). A source not known to keep to both
+  could give one transaction a second id on a row the ladder would have recognized, so for it a row of
+  another origin is only confirmed by an id.
 - **The id rung runs ahead of the ladder.** A row whose id the source already holds is that
   transaction: an equal amount restates (`ignored_count`), a held pending row converts in place, and a
   changed amount corrects the held row in place (`updated_count`).
@@ -2063,10 +2090,22 @@ ordered by tier and then date distance. A candidate carrying the row's own Amazo
 is shown alone, looked for across the whole date window even when a nearer same-amount row was found, and
 settles the row at any date distance. Codes choose among candidates only; a differing code refutes nothing.
 
-**Within one batch a worded same-day claim outranks a near-date guess at the same row**
-(`release_contested_candidates`). A candidate is dropped from a row's list when another row of the
-batch names it as its only match, in agreeing words, more strongly. A cross-account candidate is never
-released, and a wordless claim releases nothing. Verdicts do not change.
+Both of the incoming row's dates are tried, and a candidate's day offset is from the nearer. Only the
+transaction date's search decides whether the row is rejected.
+
+**Within one report an existing transaction is given to one row** (`services/duplicate_pairing.py`), in a
+file's report and a sync card's alike, whenever its rows change. Amazon code first, then wording, then date,
+and what a row already names wins a tie. Verdicts do not change.
+
+- `matched.possible` keeps every match a row could have, so the pairing can be worked out again.
+- A row left over (`matched.contested`, sub-state `contested`) names the transaction it competes for and
+  asks for review, since more rows than transactions can mean a real one was rejected. A wordless guess at a
+  transaction another row matched in words names nothing instead.
+- A match one day's search would have stopped short of is used only when the nearer one is another row's.
+- A match that could equally have gone another way is `tied`, and enrichment leaves it alone.
+- A match on another account can explain several rows and takes no part.
+- A reviewed row naming one transaction is left as it was reviewed.
+- Reports hold no claim for rows pruned from them, so a row whose rival was pruned stays contested.
 
 **Enrichment refuses a row that states a different kind of transaction**
 (`import_enrichment._conflicting_kind`): when both sides carry a captured `Type` and the kinds differ,
@@ -2449,6 +2488,10 @@ equal, opposite, nameless deposit into the balance. `suppress_batch_funding_legs
   same-amount rows on a side.
 - **A captured `Type` corroborates and is not required.** An unrecognized `Type` on a suppressed leg is
   reported as `money_movement_unrecognized_types`.
+- **A payment the batch rejected as one existing transaction is still a purchase**, standing for that
+  transaction (`restated_transaction`), and the leg is linked to it. A sync that brought the payment first
+  leaves the file's leg with no row of its own batch to pair with otherwise. A transaction another leg
+  already funds is not offered.
 - **A stated reference outranks the structure** (`_referenced_pairs`). A PayPal statement's deposit
   names the payment it paid for through `Ref ID`, so those pairs are taken as stated. Only a deposit
   `Type` can be a payment's leg this way; a refund refers to its payment the same way and is real money
@@ -2469,6 +2512,10 @@ equal, opposite, nameless deposit into the balance. `suppress_batch_funding_legs
 - **A statement belongs to one PayPal account.** Its header names the PayPal account id; the first
   import ties that id to the chosen account group, and later statements are held to it. The tie is read
   from completed batches' `config_snapshot.statement`, so undoing those imports undoes it.
+- **A hold is not imported.** A row whose `Type` is *General Authorization*, *Account Hold for Open
+  Authorization* or *Reversal of General Account Hold* (`is_balance_hold_type`) changes no balance, and an
+  authorization is reported again under its own id as its status changes while the payment it held for
+  is a row under another. It is counted as skipped, like an absorbed conversion row.
 - **`Type`, `Item Title` and `Transaction ID` are always captured** (`_forced_evidence_headers`),
   whatever the user's capture choices, because money-movement handling and refund pairing read them.
   `Transaction ID` is declared categorical (`_PAYPAL_FORCED_CATEGORICAL`): a unique value would measure
@@ -2521,6 +2568,11 @@ of the movement and links them (`wallet_pair`).
   settles it. A money-in row with no `Type` and no funding leg has no target, because a payment received
   looks the same, so a top-up from a bank into a synced wallet is not paired; its bank row is listed as
   having no wallet record and counts as filed.
+- **A funding leg whose purchase is already paired is accounted for.** The purchase is followed to the
+  copy it was merged into as a confirmed duplicate, and where that copy is paired with the card or bank
+  charge, the charge is the money the leg brought in: the leg is neither offered a counterpart nor listed
+  as unmatched. A sync describes a card-funded payment as the payment alone, which pairs with the charge
+  directly; the file describes it as the payment and its leg.
 - **Pairing clears a duplicate flag between the two rows**, and the duplicate sweeps never pair them
   afterwards ([Soft duplicates](#soft-duplicates)). The post-ingest duplicate sweep runs before this pass,
   so it can flag the wallet row against its own funding leg first.

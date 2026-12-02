@@ -72,7 +72,7 @@ class WhichRefusalsAreWorthNoRecordTests(unittest.TestCase):
         # The invariant this predicate and the card's "to review" count share: a row the count ignores
         # is a row that never needed storing. Stated here so widening one without the other fails.
         for substate in ADVISORY_REVIEW_SUBSTATES:
-            self.assertIn(substate, ("no_match", "matched_near_date"))
+            self.assertIn(substate, ("no_match", "matched_near_date", "contested"))
         kept = {
             "no_match": coverage_match(candidates=[]),
             "matched_near_date": coverage_match(candidates=[{"id": "txn-1", "day_offset": 2}]),

@@ -19,9 +19,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   on a merged account that has an owner of its own.
 - The duplicate report matches an Amazon charge by the code in its statement text, showing that match alone
   instead of every charge of the same amount.
+- A duplicate report gives each existing transaction to one row. A row left over is listed under the one that
+  has its match and marked for review, since it can be a separate charge.
 
 ### Fixed
 
+- A duplicate matched by its posted date no longer asks for review because its transaction date differs.
+- Possible duplicates no longer name one transaction as the copy of two charges from the same source, and two
+  different Amazon orders are no longer flagged as duplicates of each other.
 - Duplicate cleanup could trash both copies of a charge: re-checking a connection's rows after mapping an
   account, or confirming a flagged duplicate whose other copy had since been trashed.
 - A SimpleFIN pending charge too old to be reported again no longer widens every sync, and a routine sync
@@ -30,6 +35,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   duplicate report with copies and inflating the import card's counts. Existing copies are removed.
 - A duplicate brought in with Import anyway could keep the owner its account had when the import held
   it, so the owner filters and Owner view could show it under the wrong owner.
+- A file whose row carried a transaction ID but no description, such as a PayPal withdrawal, could import a
+  second copy of a synced transaction that an earlier file of the same source had matched. Its ID now
+  recognizes it, and existing copies are removed. For PayPal, a different ID also keeps a look-alike from
+  being taken for a synced transaction.
+- PayPal authorizations and balance holds are no longer imported as transactions. They move no money, and
+  an authorization could be taken for the payment it became or counted beside it.
+- A PayPal card deposit could be listed as having no card charge when its payment had been matched to a
+  synced copy already paired with that charge.
 
 ## [0.3.1] - 2026-11-23
 

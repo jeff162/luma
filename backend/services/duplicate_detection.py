@@ -70,10 +70,11 @@ and so never pair within one account. A same-account exact match is auto-confirm
 `promote_in_group_suspects_to_confirmed` (they trivially share an effective root) under its own
 `AUTO_CROSS_SOURCE_RESOLVED_BY` marker, so the user is not asked about it.
 
-**Three kinds of pair are never duplicates, so neither sweep raises them** (`_never_duplicates`). Rows on
+**Some pairs are never duplicates, so neither sweep raises them** (`_never_duplicates`). Rows on
 accounts whose types cannot name one real account (`account_types_can_match`) are two sides of one
 movement, such as a card payment or a PayPal funding leg. Rows already linked as a PayPal funding pair have
-been judged as one movement on two accounts. Charges of two different Amazon orders are two payments.
+been judged as one movement on two accounts. Charges of two different Amazon orders are two payments, and
+so are two rows a PayPal source gave different transaction ids (`refuting_ids_by_txn`).
 Pairing a funding pair, or linking a charge to an order, clears any flag already raised between the rows
 (`clear_flag_between`, `clear_flags_between_amazon_orders`), because the post-ingest sweep runs before
 both passes.
@@ -135,17 +136,19 @@ import json
 import re
 import sqlite3
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Callable, Iterable, NamedTuple, Optional
 
+from backend.json_utils import safe_json_dict
 from backend.services.account_groups import group_accounts_sql
 from backend.services.categorizer import source_match_text_from_json
 from backend.services.amazon_order_amount import LINK_KIND as AMAZON_ORDER_LINK_KIND
 from backend.services.connection_mapping import provider_account_label
 from backend.services.connection_names import card_title_sql
+from backend.services.duplicate_pairing import TEXT_RELATION_RANK
 from backend.services.import_evidence import evidence_field_feeds_text_match
 from backend.services.txn_trash import restore_txns, trash_txns
 from backend.text_utils import sanitize_rule_merchant_text
@@ -436,8 +439,6 @@ _TEXT_RELATION_REASONS = {
     "fuzzy": "cross_account_fuzzy",
     "weak":  "cross_account_weak",
 }
-# `amazon_code` is a coverage candidate's only (`_candidate_summary_rows_for_coverage`).
-_TEXT_RELATION_RANK = {"amazon_code": -1, "exact": 0, "fuzzy": 1, "weak": 2}
 
 # The soft-flag tiers that are NEVER auto-confirmed — not on a merge, not on a same-account cross-source
 # pairing. Both rest on similarity rather than on agreement, so the user resolves them or they stay.
@@ -1163,7 +1164,7 @@ def find_ledger_payment_match(conn, receiving_account_id: str, parsed_date: str,
 # and the decision about which refusals are worth storing have to mean the same thing by "needs a look".
 # `transfer_match` is deliberately absent — the coverage rule had already made that verdict and the
 # candidate probe only named what it matched on another account.
-ADVISORY_REVIEW_SUBSTATES = ("no_match", "matched_near_date")
+ADVISORY_REVIEW_SUBSTATES = ("no_match", "matched_near_date", "contested")
 
 
 def coverage_review_substate(matched: Optional[dict]) -> Optional[str]:
@@ -1179,6 +1180,8 @@ def coverage_review_substate(matched: Optional[dict]) -> Optional[str]:
                             leg of one movement, and the same payment already recorded elsewhere (that
                             one's candidate carries `payment_match`). Both settled; the report tells them
                             apart on that flag.
+      - `contested`       — another row of the report was given the transaction this one would match
+                            (`duplicate_pairing`), so it may be a charge of its own.
       - `matched_near_date` — the only twin turned up two or more days out, so the pair is worth a glance.
                             Not so when it carries the row's own Amazon code, which settles it at any distance.
 
@@ -1193,6 +1196,8 @@ def coverage_review_substate(matched: Optional[dict]) -> Optional[str]:
         return "no_match"
     if all(c.get("cross_account") for c in candidates):
         return "transfer_match"
+    if matched.get("contested"):
+        return "contested"
     if any(c.get("text_relation") == "amazon_code" for c in candidates):
         return None
     if min(abs(c.get("day_offset", 0)) for c in candidates) >= 2:
@@ -1377,7 +1382,9 @@ def _candidate_summary_rows_for_coverage(context: "DedupeContext", receiving_acc
                                           parsed_date: str, amount: float,
                                           scope_id: Optional[str],
                                           incoming_texts: Optional[RowMatchTexts] = None,
-                                          refuted: Optional[Callable[[str], bool]] = None) -> list[dict]:
+                                          refuted: Optional[Callable[[str], bool]] = None,
+                                          *, posted_date: Optional[str] = None,
+                                          reserve: bool = False) -> list[dict]:
     """For a coverage-window hit, look up actual same-account candidate rows by (date, amount).
     Returns a list of compact dicts the unified report renders directly. Empty list means
     'covered date but no specific match' — the report flags those for manual review.
@@ -1406,6 +1413,12 @@ def _candidate_summary_rows_for_coverage(context: "DedupeContext", receiving_acc
     descriptor with `classify_source_text_relation`, recording the result on `text_relation`. This
     function only *labels*; `_display_candidates` decides what to hide. Keeping the two apart is what
     lets the verdict path go on seeing the complete list — see `_coverage_reject_verdict`.
+
+    `posted_date` is measured from as well, a candidate's offset being from whichever date is nearer. The
+    verdict's own lookup leaves it out: what is found there decides whether the row is rejected.
+
+    `reserve` also collects the far band when a nearer match was found, marked `reserve` and only where the
+    text agrees, for a row whose nearest match turns out to belong to another row (`duplicate_pairing`).
 
     `refuted` withholds rows the incoming row's own source id says are other transactions (see
     `evaluate_duplicate`). It applies to this account and its linked group only: the transfer lookup at the
@@ -1438,7 +1451,7 @@ def _candidate_summary_rows_for_coverage(context: "DedupeContext", receiving_acc
             relation_cache[cid] = classify_source_text_relation(incoming_texts, candidate_texts)
         return relation_cache[cid]
 
-    def _append(candidate: dict, day_offset: int) -> None:
+    def _append(candidate: dict, day_offset: int, in_reserve: bool = False) -> None:
         cid = candidate.get("id")
         if not cid or cid in seen_ids:
             return
@@ -1460,6 +1473,10 @@ def _candidate_summary_rows_for_coverage(context: "DedupeContext", receiving_acc
         # (a real signal) apart from "nothing to compare" (never grounds to hide a row).
         candidate_texts = candidate.get("source_texts")
         row["_text_comparable"] = incoming_has_text and bool(candidate_texts and candidate_texts.all)
+        if in_reserve:
+            if not relation:
+                return
+            row["reserve"] = True
         if candidate.get("cross_account"):
             # A transfer twin on the funding account — carry the marker + account label so the report
             # can label it 'possible transfer match on <account>' rather than a same-account match.
@@ -1467,7 +1484,14 @@ def _candidate_summary_rows_for_coverage(context: "DedupeContext", receiving_acc
             row["account_name"] = candidate.get("account_name")
         out.append(row)
 
-    def _probe(offsets, only_same_code: bool = False) -> None:
+    def _offsets(of) -> list[tuple[str, int]]:
+        nearest: dict[str, int] = {}
+        for day, offset in [pair for d in (parsed_date, posted_date) if d for pair in of(d)]:
+            if day not in nearest or abs(offset) < abs(nearest[day]):
+                nearest[day] = offset
+        return sorted(nearest.items(), key=lambda pair: abs(pair[1]))
+
+    def _probe(offsets, only_same_code: bool = False, in_reserve: bool = False) -> None:
         for day, day_offset in offsets:
             key = duplicate_amount_key(day, amount)
             pools = [context.existing_rows_by_account_amount.get(receiving_account_id, {}).get(key, [])]
@@ -1480,16 +1504,18 @@ def _candidate_summary_rows_for_coverage(context: "DedupeContext", receiving_acc
                     if only_same_code and not _same_code(candidate):
                         continue
                     if refuted is None or not refuted(candidate.get("id")):
-                        _append(candidate, day_offset)
+                        _append(candidate, day_offset, in_reserve)
 
-    _probe(_adjacent_date_offsets(parsed_date))
+    _probe(_offsets(_adjacent_date_offsets))
     # Only reach to ±2 when exact/±1 produced nothing, so a real exact/±1 match is never diluted
     # by a coincidental ±2 neighbor — the ±2 band is purely the timezone-shift fallback.
     if not out:
-        _probe(_far_date_offsets(parsed_date))
+        _probe(_offsets(_far_date_offsets))
     elif incoming_codes and not any(row.get("text_relation") == "amazon_code" for row in out):
         # A same-amount neighbour a day away must not hide the charge that carries this row's code.
-        _probe(_far_date_offsets(parsed_date), only_same_code=True)
+        _probe(_offsets(_far_date_offsets), only_same_code=True)
+    if reserve and out:
+        _probe(_offsets(_far_date_offsets), in_reserve=True)
     # Still nothing on this account or its linked group? A wallet funding/deposit leg's twin lives on
     # the *funding* account — cross-account, opposite-signed, so invisible above. Surface it (tagged
     # `cross_account`) as a reviewable 'possible transfer match' instead of a bare 'no specific match'.
@@ -1550,90 +1576,13 @@ def _display_candidates(candidates: list[dict]) -> list[dict]:
 
     kept = sorted(
         (candidate for candidate in candidates if _keep(candidate)),
-        key=lambda candidate: (_TEXT_RELATION_RANK.get(candidate.get("text_relation"), 3),
+        key=lambda candidate: (TEXT_RELATION_RANK.get(candidate.get("text_relation"), 3),
                                abs(candidate.get("day_offset") or 0)),
     )
     return [
         {key: value for key, value in candidate.items() if key != "_text_comparable"}
         for candidate in kept
     ]
-
-
-def _claim_strength(candidate: dict) -> tuple[int, int]:
-    """How strongly a coverage candidate is this row's twin, lower being stronger: the text tier first,
-    then the date distance — the same order `_display_candidates` ranks a row's own list by."""
-    return (_TEXT_RELATION_RANK.get(candidate.get("text_relation"), 3), abs(candidate.get("day_offset") or 0))
-
-
-# A specific match the ladder made (exact hash, terminal day, text strategy) outranks any coverage guess.
-_SPECIFIC_MATCH_STRENGTH = (-1, 0)
-
-
-def _sole_claims(matched_entries: list[dict]) -> dict[str, tuple[tuple[int, int], int]]:
-    """Each existing row some entry names as its **only** same-account match **in agreeing words** (or
-    as a specific match), with the strongest such claim and the index of the entry making it. A row
-    naming several candidates claims none of them — it may be any one — and a wordless claim proves no
-    more than the wordless guess it would displace."""
-    claims: dict[str, tuple[tuple[int, int], int]] = {}
-    for index, matched in enumerate(matched_entries):
-        if not isinstance(matched, dict):
-            continue
-        if "covered" in matched:
-            candidates = [c for c in (matched.get("candidates") or []) if isinstance(c, dict) and c.get("id")]
-            if len(candidates) != 1 or candidates[0].get("cross_account") or not candidates[0].get("text_relation"):
-                continue
-            txn_id, strength = candidates[0]["id"], _claim_strength(candidates[0])
-        elif matched.get("id"):
-            txn_id, strength = matched["id"], _SPECIFIC_MATCH_STRENGTH
-        else:
-            continue
-        if txn_id not in claims or strength < claims[txn_id][0]:
-            claims[txn_id] = (strength, index)
-    return claims
-
-
-def _outclaimed(candidate: dict, claims: dict, own_index: Optional[int]) -> bool:
-    """Whether another entry's claim on this candidate is stronger. A cross-account candidate is never
-    outclaimed: it explains a row as the *other* leg of a movement, or the same payment recorded on
-    another account, and a file carrying both legs rightly has two rows pointing at it in two senses."""
-    if candidate.get("cross_account"):
-        return False
-    claim = claims.get(candidate.get("id"))
-    return claim is not None and claim[1] != own_index and claim[0] < _claim_strength(candidate)
-
-
-def release_contested_candidates(matched_entries: list[dict]) -> int:
-    """Take an existing row out of a coverage reject's candidate list when another row of the **same
-    batch** names it as its only match, more strongly. Mutates the entries; returns how many were emptied.
-
-    One file does not describe one transaction twice, so two of its rows naming the same existing row
-    means at most one of them is right. The coverage lookup cannot see that, because it judges each row
-    alone, on amount and date: a PayPal purchase and its refund two days later each carry a nameless
-    card leg of the same amount, and each leg found the *other* day's purchase or refund — the only
-    same-amount row in reach — while that row's own same-day, same-wording twin was claiming it too.
-    Auto-enrich then folded the leg's `Type` into the wrong row, and a refund that reads as a card
-    deposit is what the wallet reconciliation went looking for a counterpart for.
-
-    Only a **sole**, **worded**, **strictly stronger** claim releases a candidate (`_sole_claims`), and
-    only a same-account one (`_outclaimed`): a row naming several candidates might be any of them, two
-    equal claims leave nothing to choose between, and two wordless ones prove nothing, so all stand. The
-    verdict is untouched — every row here stays rejected — so like `_display_candidates` this changes
-    only what the report names, and through it what enrichment reaches. An entry left with nothing reads
-    as `no_match`, and `refresh_unexplained_coverage_candidates` (which honours the same claims) may name
-    a better explanation from the wider ledger.
-    """
-    claims = _sole_claims(matched_entries)
-    emptied = 0
-    for index, matched in enumerate(matched_entries):
-        if not isinstance(matched, dict) or "covered" not in matched or not matched.get("candidates"):
-            continue
-        kept = [c for c in matched["candidates"] if not (isinstance(c, dict) and _outclaimed(c, claims, index))]
-        if len(kept) == len(matched["candidates"]):
-            continue
-        matched["candidates"] = kept
-        matched["candidate_count"] = len(kept)
-        emptied += not kept
-    return emptied
 
 
 def _coverage_matched(cov: dict, candidates: list[dict]) -> dict:
@@ -1672,7 +1621,8 @@ def _coverage_reject_verdict(context: "DedupeContext", cov: dict, receiving_acco
                              parsed_date: str, amount: float, scope_id: Optional[str],
                              incoming_merchant, reason: str,
                              incoming_texts: Optional[RowMatchTexts] = None,
-                             refuted: Optional[Callable[[str], bool]] = None):
+                             refuted: Optional[Callable[[str], bool]] = None,
+                             posted_date: Optional[str] = None):
     """The verdict for a coverage-window hit: a hard-reject, carrying any same-account/transfer candidates
     for the report. One exception keeps real spending from being silently dropped: a **named** row (a real
     payment, not a nameless money-movement leg) with no such candidate is only treated as a duplicate when
@@ -1699,7 +1649,11 @@ def _coverage_reject_verdict(context: "DedupeContext", cov: dict, receiving_acco
         if payment_match is None:
             return None  # genuinely-new named payment → let it import
         candidates = [payment_match]
-    display = _display_candidates(candidates)
+    display, possible = _report_candidates(
+        context, receiving_account_id, parsed_date, amount, scope_id, incoming_texts, refuted, posted_date,
+    )
+    if not display:
+        display = _display_candidates(candidates)
     if not display and candidates and incoming_merchant and context.conn is not None:
         # Everything the same-account lookup found was a coincidence the tiering discarded, so the row
         # is about to report "covered, no specific match" — while the ledger probe above, the only step
@@ -1724,8 +1678,27 @@ def _coverage_reject_verdict(context: "DedupeContext", cov: dict, receiving_acco
             display = [payment_match]
     return DedupeVerdict(
         hard_reject=True, passthrough=False,
-        matched=_coverage_matched(cov, display), reason=reason,
+        matched={**_coverage_matched(cov, display), **({"possible": possible} if len(possible) > 1 else {})},
+        reason=reason,
     )
+
+
+def _report_candidates(context: "DedupeContext", receiving_account_id: str, parsed_date: str, amount: float,
+                       scope_id: Optional[str], incoming_texts: Optional[RowMatchTexts],
+                       refuted: Optional[Callable[[str], bool]], posted_date: Optional[str],
+                       ) -> tuple[list[dict], list[dict]]:
+    """What a coverage reject may name on its own account or group, found by either of its dates: the
+    candidates worth showing, and every one the pairing may fall back on (`duplicate_pairing`)."""
+    found = [c for c in _candidate_summary_rows_for_coverage(
+        replace(context, conn=None), receiving_account_id, parsed_date, amount, scope_id, incoming_texts, refuted,
+        posted_date=posted_date, reserve=True,
+    )]
+    display = _display_candidates([c for c in found if not c.get("reserve")])
+    if any(c.get("text_relation") == "amazon_code" for c in display):
+        return display, display
+    in_reserve = [c for c in found if c.get("reserve")]
+    in_reserve = [{k: v for k, v in c.items() if k != "_text_comparable"} for c in in_reserve]
+    return display, display + in_reserve
 
 
 def evaluate_duplicate(
@@ -1809,7 +1782,7 @@ def evaluate_duplicate(
             verdict = _coverage_reject_verdict(
                 context, cov, receiving_account_id, parsed_date, amount,
                 scope_id=scope_id, incoming_merchant=incoming_merchant, incoming_texts=incoming_texts,
-                refuted=refuted,
+                refuted=refuted, posted_date=posted_date,
                 reason="Falls within the fully covered date range from an earlier import for this source account",
             )
             if verdict is not None:
@@ -1839,7 +1812,7 @@ def evaluate_duplicate(
             verdict = _coverage_reject_verdict(
                 context, cov, receiving_account_id, parsed_date, amount,
                 scope_id=scope_id, incoming_merchant=incoming_merchant, incoming_texts=incoming_texts,
-                refuted=refuted,
+                refuted=refuted, posted_date=posted_date,
                 reason="Falls within the fully covered date range from an earlier import in this account scope",
             )
             if verdict is not None:
@@ -2763,7 +2736,51 @@ def restore_auto_merged_after_detach(conn: sqlite3.Connection,
     return len(ids)
 
 
-def _select_best_cross_account_matches(candidate_rows) -> list[dict]:
+def origin_sql(batch: str, txn: str) -> str:
+    """SQL for what reported a row, given the aliases of its `import_batch` and `txn`: the connection it
+    came from, else its file. NULL for a manual entry. A sync card keeps no link to a connection that has
+    been removed, so its rows are taken as one source per account; read as one source per card, two months
+    of one removed connection would be paired with each other."""
+    return (f"COALESCE({batch}.connection_id, "
+            f"CASE WHEN {batch}.source_kind = 'connection_sync' THEN 'removed-connection:' || {txn}.account_id END, "
+            f"{txn}.import_batch_id)")
+
+
+# Which flags say a row is a copy of another: an open one, or one confirmed by the user or a sweep (the copy
+# was trashed). A flag answered "Keep both" says the two are distinct, so it claims nothing.
+_CLAIMING_FLAG_SQL = """
+    t.suspect_duplicate_of IS NOT NULL
+    AND ((t.suspect_resolved_at IS NULL AND t.trashed_at IS NULL)
+         OR t.rejection_reason = 'duplicate_confirmed')
+"""
+
+
+def claimed_origins(conn: sqlite3.Connection, target_ids: Optional[Iterable[str]] = None) -> dict[str, set[str]]:
+    """``row id → the origins of the rows already flagged as its copy``, for every row or those of
+    ``target_ids``. One source does not report a charge twice, so a row can be the twin of at most one row
+    from each other source; a second row from that source is a second charge. Origin is the connection a
+    row came from, else its file, as in the pairing gate."""
+    query = f"""SELECT t.suspect_duplicate_of AS target, {origin_sql('b', 't')} AS origin
+                FROM   txn t LEFT JOIN import_batch b ON b.id = t.import_batch_id
+                WHERE  {_CLAIMING_FLAG_SQL}"""
+    if target_ids is None:
+        rows = conn.execute(query).fetchall()
+    else:
+        ids = list(dict.fromkeys(target_ids))
+        rows = []
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            rows += conn.execute(f"{query} AND t.suspect_duplicate_of IN ({','.join('?' * len(chunk))})",
+                                 chunk).fetchall()
+    claimed: dict[str, set[str]] = {}
+    for r in rows:
+        if r["origin"]:
+            claimed.setdefault(r["target"], set()).add(r["origin"])
+    return claimed
+
+
+def _select_best_cross_account_matches(candidate_rows,
+                                       claimed: Optional[dict[str, set[str]]] = None) -> list[dict]:
     """From the raw (new-row × existing-row) candidate pairs — already narrowed in SQL to cross-account,
     equal rounded amount, within the date window, cross-batch, and not `account_pair_distinct` — pair each
     new row with at most ONE existing row, and each existing row with at most one new row, and classify
@@ -2772,7 +2789,9 @@ def _select_best_cross_account_matches(candidate_rows) -> list[dict]:
 
     Pairs are taken greedily in order: strongest text match (exact before fuzzy), then closest date (so a
     near-date candidate never displaces an exact-day twin), then the ids. A new row whose best partner is
-    taken falls to its next-best one. Pairs whose source texts
+    taken falls to its next-best one. An existing row already flagged with a copy from the new row's
+    source (`claimed`, from `claimed_origins`) is taken too, so the rule holds across the calls of a sync
+    that sweeps its card in parts. Pairs whose source texts
     don't match at all are dropped, as are pairs carrying explicit, different check numbers (two distinct
     checks can share date/amount). Returns [{new_id, existing_id, reason}] with reason `'cross_account'`
     for an exact text match or `'cross_account_fuzzy'` for a near-miss (review-only) match.
@@ -2797,8 +2816,10 @@ def _select_best_cross_account_matches(candidate_rows) -> list[dict]:
         )
         if kind is None:
             continue
+        if r["new_origin"] in (claimed or {}).get(r["existing_id"], ()):
+            continue
         ranked.append((
-            _TEXT_RELATION_RANK[kind],
+            TEXT_RELATION_RANK[kind],
             _date_distance_days(r["new_date"], r["existing_date"]),
             str(r["new_id"]),
             str(r["existing_id"]),
@@ -2875,7 +2896,8 @@ def mark_import_suspects(conn: sqlite3.Connection, batch_id: str, *,
                       if (r["new_id"], r["existing_id"]) not in exclude_pairs]
     if not candidates:
         return 0
-    matches = _select_best_cross_account_matches(candidates)
+    matches = _select_best_cross_account_matches(
+        candidates, claimed_origins(conn, (r["existing_id"] for r in candidates)))
     if not matches:
         return 0
     conn.executemany(
@@ -2916,19 +2938,116 @@ def account_types_can_match(type_a: Optional[str], type_b: Optional[str]) -> boo
 
 def _never_duplicates(conn: sqlite3.Connection) -> Callable[[str, Optional[str], str, Optional[str]], bool]:
     """A test, for both sweeps, of whether two rows (each with its account's effective type) can never be
-    a duplicate pair: their account types cannot be one account, the rows are a wallet funding pair, or
-    they are the charges of two different Amazon orders."""
+    a duplicate pair: their account types cannot be one account, the rows are a wallet funding pair, they
+    are the charges of two different Amazon orders, they are two different Amazon orders, or a PayPal
+    source gave them different transaction ids (`refuting_ids_by_txn`)."""
     # Imported here: `services.wallet_pairs` imports this module.
     from backend.services.wallet_pairs import funding_pairs
     paired = funding_pairs(conn)
     order_of = amazon_order_of_charge(conn)
+    placed = amazon_order_of_order_row(conn)
+    issued = refuting_ids_by_txn(conn)
+
+    def different(lookup: dict[str, str], id_a: str, id_b: str) -> bool:
+        a, b = lookup.get(id_a), lookup.get(id_b)
+        return a is not None and b is not None and a != b
 
     def never(id_a: str, type_a: Optional[str], id_b: str, type_b: Optional[str]) -> bool:
         if not account_types_can_match(type_a, type_b) or _sorted_pair(id_a, id_b) in paired:
             return True
-        order_a, order_b = order_of.get(id_a), order_of.get(id_b)
-        return order_a is not None and order_b is not None and order_a != order_b
+        a, b = issued.get(id_a), issued.get(id_b)
+        if a is not None and b is not None and a[0] == b[0] and a[1] != b[1]:
+            return True
+        return different(order_of, id_a, id_b) or different(placed, id_a, id_b)
     return never
+
+
+# The source kinds whose transaction ids say two rows are two transactions wherever the rows arrived from,
+# not only between the source's own rows (see `services/source_transaction_ids.py`).
+REFUTES_RESTATED_SOURCE_KINDS = frozenset({"source:paypal"})
+
+
+def refuting_ids_by_txn(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
+    """``txn id → (data source, transaction id)`` for every row a source of `REFUTES_RESTATED_SOURCE_KINDS`
+    holds an id for: its own rows, and the rows of other origins its duplicate records restate
+    (`restated_source_ids`). Such a source names one record per id and its records that move no money are
+    not imported, so two rows it gave different ids are two transactions."""
+    profiles = [r[0] for r in conn.execute(
+        "SELECT id FROM csv_import_profile WHERE source_kind IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(REFUTES_RESTATED_SOURCE_KINDS)),)).fetchall()]
+    issued: dict[str, tuple[str, str]] = {}
+    for profile_id in profiles:
+        for txn_id, source_id in restated_source_ids(conn, profile_id=profile_id).get(profile_id, {}).items():
+            issued[txn_id] = (profile_id, source_id)
+        for r in conn.execute(
+            """SELECT t.id, t.source_transaction_id FROM txn t JOIN import_batch b ON b.id = t.import_batch_id
+               WHERE  b.profile_id = ? AND t.source_transaction_id IS NOT NULL""", (profile_id,)
+        ).fetchall():
+            issued[r["id"]] = (profile_id, r["source_transaction_id"])
+    return issued
+
+
+def restated_transaction(matched: dict, *, reviewed: bool) -> Optional[str]:
+    """The one existing transaction a stored duplicate record says its row restates, or None where it does
+    not name one plainly: a single-row match is taken at its word; a coverage reject only when the report's
+    pairing gave it one same-account transaction outright (not tied with another, not contested) and it
+    asks for no review, or the user reviewed it."""
+    if not isinstance(matched, dict):
+        return None
+    if "covered" not in matched:
+        return matched.get("id") or None
+    if matched.get("contested"):
+        return None
+    same_account = [c for c in matched.get("candidates") or []
+                    if isinstance(c, dict) and c.get("id") and not c.get("cross_account")]
+    if len(same_account) != 1 or same_account[0].get("tied"):
+        return None
+    if coverage_review_substate(matched) and not reviewed:
+        return None
+    return same_account[0]["id"]
+
+
+def restated_source_ids(conn: sqlite3.Connection, *, profile_id: Optional[str] = None,
+                        exclude_batch_id: Optional[str] = None) -> dict[str, dict[str, str]]:
+    """``data source → {txn id → transaction id}``: the existing rows each source's duplicate records restate
+    (`restated_transaction`), with the id the record's row carried. This is how a row another origin brought
+    in holds the id of the source that recognized it (`services/source_transaction_ids.py`). A row two records
+    of one source give different ids holds neither, since the source has not said which it is. Narrowed to
+    one source with `profile_id`, leaving out one file's records with `exclude_batch_id`."""
+    named: dict[str, dict[str, Optional[str]]] = {}
+    for r in conn.execute(
+        """SELECT b.profile_id, d.matched_transaction_json, d.reviewed_at,
+                  json_extract(d.txn_payload_json, '$.source_transaction_id') AS source_id
+           FROM   import_batch_duplicate d JOIN import_batch b ON b.id = d.batch_id
+           WHERE  b.profile_id IS NOT NULL AND (? IS NULL OR b.profile_id = ?) AND b.id IS NOT ?
+             AND  json_valid(d.txn_payload_json)
+             AND  json_extract(d.txn_payload_json, '$.source_transaction_id') IS NOT NULL""",
+        (profile_id, profile_id, exclude_batch_id),
+    ).fetchall():
+        source_id = str(r["source_id"] or "").strip()
+        txn_id = restated_transaction(safe_json_dict(r["matched_transaction_json"]), reviewed=bool(r["reviewed_at"]))
+        if not source_id or not txn_id:
+            continue
+        held = named.setdefault(r["profile_id"], {})
+        held[txn_id] = source_id if held.get(txn_id, source_id) == source_id else None
+    return {profile: {txn_id: source_id for txn_id, source_id in held.items() if source_id}
+            for profile, held in named.items()}
+
+
+def amazon_order_of_order_row(conn: sqlite3.Connection) -> dict[str, str]:
+    """``order txn id → Amazon order id`` for every order an Amazon orders import made a transaction of,
+    read from the order id the import puts in its evidence, whether or not a charge is linked. Two orders
+    are two purchases, however alike their totals and dates."""
+    rows = conn.execute(
+        """SELECT t.id, json_extract(f.value, '$.value') AS order_id
+           FROM   txn t
+           JOIN   import_batch b ON b.id = t.import_batch_id,
+                  json_each(CASE WHEN json_valid(t.import_evidence_json) THEN t.import_evidence_json ELSE '{}' END,
+                            '$.extra_text_fields') f
+           WHERE  b.source_kind = 'marketplace:amazon'
+             AND  json_extract(f.value, '$.header') = 'Amazon Order'"""
+    ).fetchall()
+    return {r["id"]: str(r["order_id"]) for r in rows if r["order_id"]}
 
 
 def amazon_order_of_charge(conn: sqlite3.Connection, txn_ids: Optional[Iterable[str]] = None) -> dict[str, str]:
@@ -2996,7 +3115,8 @@ def _cross_account_candidates(conn: sqlite3.Connection, batch_id: str, window: i
     """The raw (new row × existing row) pairs for `mark_import_suspects`, narrowed in SQL."""
     def _run(id_clause: str, id_params: list) -> list:
         return conn.execute(
-            _CROSS_ACCOUNT_CANDIDATE_SQL.format(id_clause=id_clause),
+            _CROSS_ACCOUNT_CANDIDATE_SQL.format(id_clause=id_clause, origin1=origin_sql("b1", "t1"),
+                                                origin2=origin_sql("b2", "t2")),
             (*([f"-{window} days", f"+{window} days"] * 3), batch_id, *id_params),
         ).fetchall()
 
@@ -3016,6 +3136,7 @@ _CROSS_ACCOUNT_CANDIDATE_SQL = """
           t1.id AS new_id, t1.date AS new_date,
           t1.merchant_name AS new_merchant, t1.raw_name AS new_raw,
           t1.import_evidence_json AS new_evidence,
+          {origin1} AS new_origin,
           t2.id AS existing_id, t2.date AS existing_date,
           t2.merchant_name AS existing_merchant, t2.raw_name AS existing_raw,
           t2.import_evidence_json AS existing_evidence,
@@ -3063,15 +3184,14 @@ _CROSS_ACCOUNT_CANDIDATE_SQL = """
           -- NECESSARY once two connections could each map `existing` onto ONE local account, at which
           -- point the same charge arrives twice on that account and an account-difference test cannot
           -- see it. The second arm asks the question directly: different connection, or different file
-          -- when neither row came from a connection. Manual rows (no ingesting source) are excluded from
+          -- when neither row came from a connection (`origin_sql`). Manual rows (no ingesting source) are excluded from
           -- it — they assert nothing about each other, and two same-amount manual entries days apart on
           -- one account are far likelier a legitimate repeat than a duplicate. (In the WHERE rather than
           -- the join's ON only because it reads `b2`, which cannot be joined before t2 itself.)
           AND  (   t2.account_id != t1.account_id
-                OR (    COALESCE(b1.connection_id, t1.import_batch_id) IS NOT NULL
-                    AND COALESCE(b2.connection_id, t2.import_batch_id) IS NOT NULL
-                    AND COALESCE(b1.connection_id, t1.import_batch_id)
-                        != COALESCE(b2.connection_id, t2.import_batch_id)))
+                OR (    {origin1} IS NOT NULL
+                    AND {origin2} IS NOT NULL
+                    AND {origin1} != {origin2}))
           -- Two files of ONE data source still count as two origins above, which is right when neither
           -- carries ids — but where the source gave each row its own id and the two differ, the source has
           -- said outright that these are two transactions (services/source_transaction_ids.py).
@@ -3227,6 +3347,9 @@ _SOFT_FLAG_CLASSIFIERS = {
     # Written by Replace onto the row it removes. That row was the *existing* side of someone else's flag,
     # so it had no reason of its own to show, and whatever it did carry described a different pairing.
     "replaced":           ("replaced",           "medium"),
+    # Confirmed because one data source gave both rows one transaction id (`ID_COPY_FLAG_REASON` in
+    # `services/source_transaction_ids.py`, which imports this module and so cannot be imported here).
+    "source_transaction_id": ("source_transaction_id", "high"),
 }
 
 # User-facing labels keyed by rule_key. Short label is what shows up in the badge; long label is
@@ -3236,6 +3359,8 @@ _SOFT_FLAG_CLASSIFIERS = {
 _RULE_LABELS = {
     "source_transaction_id":           ("Same transaction ID",
                                         "The source gave this row the same transaction ID as a transaction already imported from this data source."),
+    "source_transaction_id_confirmed": ("Same transaction ID",
+                                        "The data source gave this row the same transaction ID as a transaction it already matched in the ledger, so the row stays out of the active ledger."),
     "exact_hash_same_account":         ("Exact match (same account)",
                                         "Identical date, amount, and payee already exist on the receiving account."),
     "exact_hash_linked_group":         ("Exact match (linked group)",
@@ -3364,6 +3489,7 @@ _REMOVED_REASON_TEXT = {
     "replaced": "Replaced by another copy of this transaction on {side}",
     "amazon_merge": "Merged into another copy of this charge on {side}",
     "connection_rescan": "Removed by a re-scan as a duplicate of a transaction on {side}",
+    "source_transaction_id": "Removed as a duplicate: same transaction ID as a transaction on {side}",
 }
 
 
@@ -3567,84 +3693,39 @@ def _safe_json_list(raw) -> list:
         return []
 
 
-def refresh_unexplained_coverage_candidates(conn: sqlite3.Connection, batch_id: str) -> int:
-    """Re-run the candidate lookup for this batch's coverage rejects that currently name nothing.
+def _stored_row_probe(conn, payload: dict) -> Optional[dict]:
+    """What it takes to look a stored row's match up again, or None for a row whose payload cannot place it."""
+    account_id = str(payload.get("account_id") or "").strip()
+    parsed_date = str(payload.get("date") or "").strip()
+    amount = payload.get("amount")
+    if not account_id or not parsed_date or amount is None:
+        return None  # a row whose payload can't place it is not something to guess about
+    # Both coverage rules fold in the linked group, so the explanation does too, whichever produced
+    # the verdict. The scope is re-derived from the account rather than stored on the entry — a group
+    # the account joined after the import is the case this refresh most wants to see.
+    effective_row = get_effective_account_row(conn, account_id)
+    scope_id = str(effective_row["id"]) if effective_row else account_id
+    return {
+        "account_id": account_id,
+        "parsed_date": parsed_date,
+        "posted_date": str(payload.get("posted_date") or "").strip() or None,
+        "amount": float(amount),
+        "scope_id": scope_id,
+        # The same text tiering the import applied. Without it this pass would hand back exactly
+        # the coincidental same-amount rows the import filtered out, one report-open later.
+        "incoming_texts": row_match_texts(
+            payload.get("merchant_name"), payload.get("raw_name"),
+            payload.get("import_evidence"),
+        ),
+        # Named rows only reach the ledger probe below; a nameless money-movement leg has no
+        # distinctive token to corroborate and never had one.
+        "merchant": payload.get("merchant_name"),
+    }
 
-    The report *replays* a stored answer: `matched_transaction_json` is written once, during the import,
-    and read back forever after. So a row rejected as "date covered" that could not name its twin at the
-    time keeps showing **no specific match** even after the lookup that produces that name improves —
-    which is the worst state to leave a row in, since the row is out of the ledger AND the report cannot
-    say what replaced it. This recomputes only that missing explanation.
 
-    Deliberately narrow:
-
-      * Only entries whose stored verdict is a coverage reject with an **empty** candidate list are
-        touched. An entry that already named a candidate keeps it — a re-run must not re-point an
-        explanation the user may have acted on.
-      * Only `candidates` / `candidate_count` are rewritten. The verdict, the reason, the rejected
-        state, and `reviewed_at` are all left exactly as they were: this explains a decision, it never
-        revisits one.
-      * It recomputes against **today's** ledger, not the ledger as of the import. For an advisory
-        label that is the better answer — a later import may have brought in the very twin this row
-        duplicates — but it does mean an entry can gain a candidate that did not exist at the time.
-
-    Cost is why this can sit on the read path: it returns after one cheap query when nothing qualifies
-    (the normal case), and when something does, it fetches only rows matching the specific *amounts* of
-    the unexplained entries rather than indexing every transaction on the account.
-
-    Returns how many entries gained an explanation.
-    """
-    pending: list[dict] = []
-    # Every entry's stored match, so a refreshed explanation honours the batch's own claims exactly as
-    # the import did (`release_contested_candidates`) — otherwise the row it released re-names on read.
-    batch_matched: list[dict] = []
-    for row in conn.execute(
-        """
-        SELECT row_number, reason, matched_transaction_json, txn_payload_json
-        FROM   import_batch_duplicate
-        WHERE  batch_id = ?
-        """,
-        (batch_id,),
-    ).fetchall():
-        try:
-            matched = json.loads(row["matched_transaction_json"]) if row["matched_transaction_json"] else {}
-            payload = json.loads(row["txn_payload_json"]) if row["txn_payload_json"] else {}
-        except (TypeError, ValueError):
-            continue
-        batch_matched.append(matched)
-        if not isinstance(matched, dict) or "covered" not in matched or matched.get("candidates"):
-            continue
-        account_id = str((payload or {}).get("account_id") or "").strip()
-        parsed_date = str((payload or {}).get("date") or "").strip()
-        amount = (payload or {}).get("amount")
-        if not account_id or not parsed_date or amount is None:
-            continue  # a row whose payload can't place it is not something to guess about
-        # Both coverage rules fold in the linked group, so the explanation does too, whichever produced
-        # the verdict. The scope is re-derived from the account rather than stored on the entry — a group
-        # the account joined after the import is the case this refresh most wants to see.
-        effective_row = get_effective_account_row(conn, account_id)
-        scope_id = str(effective_row["id"]) if effective_row else account_id
-        pending.append({
-            "row_number": row["row_number"],
-            "matched": matched,
-            "account_id": account_id,
-            "parsed_date": parsed_date,
-            "amount": float(amount),
-            "scope_id": scope_id,
-            # The same text tiering the import applied. Without it this pass would hand back exactly
-            # the coincidental same-amount rows the import filtered out, one report-open later.
-            "incoming_texts": row_match_texts(
-                (payload or {}).get("merchant_name"), (payload or {}).get("raw_name"),
-                (payload or {}).get("import_evidence"),
-            ),
-            # Named rows only reach the ledger probe below; a nameless money-movement leg has no
-            # distinctive token to corroborate and never had one.
-            "merchant": (payload or {}).get("merchant_name"),
-        })
-
-    if not pending:
-        return 0
-
+def _stored_row_context(conn, pending: list[dict], skip_batch_ids: Iterable[str] = ()) -> "DedupeContext":
+    """The existing rows any of these could match, indexed as the import's own lookup reads them."""
+    skipped = set(skip_batch_ids)
     account_ids = {p["account_id"] for p in pending}
     scope_ids = {p["scope_id"] for p in pending if p["scope_id"]}
     amounts = {round(p["amount"], 2) for p in pending}
@@ -3654,7 +3735,8 @@ def refresh_unexplained_coverage_candidates(conn: sqlite3.Connection, batch_id: 
     # would otherwise pull every such row in the ledger into memory to find one twin.
     probe_dates = {
         d for p in pending
-        for d, _ in (*_adjacent_date_offsets(p["parsed_date"]), *_far_date_offsets(p["parsed_date"]))
+        for row_date in (p["parsed_date"], p["posted_date"]) if row_date
+        for d, _ in (*_adjacent_date_offsets(row_date), *_far_date_offsets(row_date))
     }
     account_ph = _placeholders(account_ids)
     amount_ph = _placeholders(amounts)
@@ -3689,6 +3771,8 @@ def refresh_unexplained_coverage_candidates(conn: sqlite3.Connection, batch_id: 
               AND  t.trashed_at IS NULL""",
         [*account_ids, *scope_ids, *amounts, *probe_dates, *probe_dates],
     ).fetchall():
+        if r["import_batch_id"] in skipped:
+            continue
         summary = {
             "id": r["id"],
             "date": r["date"],
@@ -3710,11 +3794,91 @@ def refresh_unexplained_coverage_candidates(conn: sqlite3.Connection, batch_id: 
             context.existing_rows_by_account_amount.setdefault(r["account_id"], {}).setdefault(key, []).append(summary)
             context.existing_rows_by_effective_account_amount.setdefault(
                 r["effective_account_id"], {}).setdefault(key, []).append(summary)
+    return context
 
-    claims = _sole_claims(batch_matched)
+
+def find_stored_row_matches(conn, batch_id: str, rows: list[tuple[int, dict]]) -> dict[int, list[dict]]:
+    """What each stored (row number, payload) could match in today's ledger, found as an import finds it. The
+    card's own rows and its connection's are left out: one source does not send one transaction twice."""
+    pending = [{**probe, "row_number": number}
+               for number, payload in rows if (probe := _stored_row_probe(conn, payload)) is not None]
+    if not pending:
+        return {}
+    own = [r["id"] for r in conn.execute(
+        "SELECT id FROM import_batch WHERE id = ? OR connection_id = "
+        "(SELECT connection_id FROM import_batch WHERE id = ?)", (batch_id, batch_id)).fetchall()]
+    context = _stored_row_context(conn, pending, own)
+    return {
+        p["row_number"]: _report_candidates(
+            context, p["account_id"], p["parsed_date"], p["amount"], p["scope_id"], p["incoming_texts"], None,
+            p["posted_date"])[1]
+        for p in pending
+    }
+
+
+def refresh_unexplained_coverage_candidates(conn: sqlite3.Connection, batch_id: str) -> int:
+    """Re-run the candidate lookup for this batch's coverage rejects that currently name nothing.
+
+    The report *replays* a stored answer: `matched_transaction_json` is written once, during the import,
+    and read back forever after. So a row rejected as "date covered" that could not name its twin at the
+    time keeps showing **no specific match** even after the lookup that produces that name improves —
+    which is the worst state to leave a row in, since the row is out of the ledger AND the report cannot
+    say what replaced it. This recomputes only that missing explanation.
+
+    Deliberately narrow:
+
+      * Only entries whose stored verdict is a coverage reject with an **empty** candidate list are
+        touched. An entry that already named a candidate keeps it — a re-run must not re-point an
+        explanation the user may have acted on.
+      * Only `candidates` / `candidate_count` are rewritten. The verdict, the reason, the rejected
+        state, and `reviewed_at` are all left exactly as they were: this explains a decision, it never
+        revisits one.
+      * It recomputes against **today's** ledger, not the ledger as of the import. For an advisory
+        label that is the better answer — a later import may have brought in the very twin this row
+        duplicates — but it does mean an entry can gain a candidate that did not exist at the time.
+
+    Cost is why this can sit on the read path: it returns after one cheap query when nothing qualifies
+    (the normal case), and when something does, it fetches only rows matching the specific *amounts* of
+    the unexplained entries rather than indexing every transaction on the account.
+
+    Returns how many entries gained an explanation.
+    """
+    pending: list[dict] = []
+    # Every entry's stored match, so a refreshed explanation does not name a transaction another row of the
+    # report was given (`duplicate_pairing`).
+    batch_matched: list[dict] = []
+    for row in conn.execute(
+        """
+        SELECT row_number, reason, matched_transaction_json, txn_payload_json
+        FROM   import_batch_duplicate
+        WHERE  batch_id = ?
+        """,
+        (batch_id,),
+    ).fetchall():
+        try:
+            matched = json.loads(row["matched_transaction_json"]) if row["matched_transaction_json"] else {}
+            payload = json.loads(row["txn_payload_json"]) if row["txn_payload_json"] else {}
+        except (TypeError, ValueError):
+            continue
+        batch_matched.append(matched)
+        if not isinstance(matched, dict) or "covered" not in matched or matched.get("candidates"):
+            continue
+        probe = _stored_row_probe(conn, payload or {})
+        if probe is not None:
+            pending.append({**probe, "row_number": row["row_number"], "matched": matched})
+
+    if not pending:
+        return 0
+
+    context = _stored_row_context(conn, pending)
+    taken = {
+        c["id"] for matched in batch_matched if isinstance(matched, dict)
+        for c in (matched.get("candidates") or [] if "covered" in matched else [matched])
+        if isinstance(c, dict) and c.get("id") and not c.get("cross_account")
+    }
 
     def _unclaimed(candidates: list[dict]) -> list[dict]:
-        return [c for c in candidates if not _outclaimed(c, claims, None)]
+        return [c for c in candidates if c.get("cross_account") or c["id"] not in taken]
 
     updated = 0
     for p in pending:
@@ -3723,9 +3887,11 @@ def refresh_unexplained_coverage_candidates(conn: sqlite3.Connection, batch_id: 
         # actually turns up is a file carrying the same charge twice under two different account
         # labels — one copy imports, the other is rejected by coverage. Suppressing the imported copy
         # hid exactly the explanation the report exists to give.
-        candidates = _unclaimed(_display_candidates(_candidate_summary_rows_for_coverage(
-            context, p["account_id"], p["parsed_date"], p["amount"], p["scope_id"], p["incoming_texts"],
-        )))
+        candidates = _unclaimed(_report_candidates(
+            context, p["account_id"], p["parsed_date"], p["amount"], p["scope_id"], p["incoming_texts"], None,
+            p["posted_date"],
+        )[0])[:1]
+        taken.update(c["id"] for c in candidates)
         if not candidates:
             # Nothing on the account or in its group, so look across accounts — in the order the import
             # uses, transfer twin first. One difference, and it favours the row: at import the transfer
@@ -4373,7 +4539,7 @@ def resolve_suspect(conn: sqlite3.Connection, txn_id: str, *, action: str) -> di
 # them together would either force a migration for a threshold tweak or silently skip a re-scan whenever
 # a migration happened to land first. Bump it in the same commit as the rule change, the way
 # CURRENT_VERSION is bumped with a schema change.
-DUPLICATE_DETECTION_VERSION = 4
+DUPLICATE_DETECTION_VERSION = 5
 _DETECTION_VERSION_META_KEY = "duplicate_detection_version"
 
 # A pass only lets each row take one partner, so rows that lose a contest become available on the next
@@ -4458,7 +4624,40 @@ def retire_flags_no_longer_raised(conn: sqlite3.Connection) -> int:
         return 0
     never = _never_duplicates(conn)
     return sum(clear_flag_between(conn, r["id_a"], r["id_b"]) for r in rows
-               if never(r["id_a"], r["type_a"], r["id_b"], r["type_b"]))
+               if never(r["id_a"], r["type_a"], r["id_b"], r["type_b"])) + _retire_repeated_claims(conn)
+
+
+_FLAG_REASON_RANK = {reason: TEXT_RELATION_RANK[kind] for kind, reason in _TEXT_RELATION_REASONS.items()}
+
+
+def _retire_repeated_claims(conn: sqlite3.Connection) -> int:
+    """Clear the open flags naming a row that another copy from the same source already claims
+    (`claimed_origins`), raised before the sweeps held to that. A confirmed copy keeps its claim; among
+    open ones the strongest text, then the nearest date, keeps it. The scan that follows is then free to
+    pair the cleared rows with their own twins. Returns the number cleared."""
+    rows = conn.execute(
+        f"""SELECT t.id, t.suspect_duplicate_of AS target, t.suspect_duplicate_reason AS reason,
+                   t.date, x.date AS target_date, t.rejection_reason,
+                   {origin_sql('b', 't')} AS origin
+            FROM   txn t
+            JOIN   txn x ON x.id = t.suspect_duplicate_of
+            LEFT   JOIN import_batch b ON b.id = t.import_batch_id
+            WHERE  {_CLAIMING_FLAG_SQL}"""
+    ).fetchall()
+    claims: dict[tuple[str, str], list] = {}
+    for r in rows:
+        if r["origin"]:
+            claims.setdefault((r["target"], r["origin"]), []).append(r)
+    cleared = 0
+    for group in claims.values():
+        if len(group) < 2:
+            continue
+        group.sort(key=lambda r: (r["rejection_reason"] != "duplicate_confirmed",
+                                  _FLAG_REASON_RANK.get(r["reason"], len(TEXT_RELATION_RANK)),
+                                  _date_distance_days(r["date"], r["target_date"]), r["id"]))
+        cleared += sum(clear_flag_between(conn, r["id"], r["target"]) for r in group[1:]
+                       if r["rejection_reason"] != "duplicate_confirmed")
+    return cleared
 
 
 def stamp_detection_version(conn: sqlite3.Connection) -> None:
@@ -4543,9 +4742,9 @@ def scan_scope_for_cross_account_duplicates(conn: sqlite3.Connection,
                t.suspect_duplicate_of,
                COALESCE(b.imported_at, '') AS imported_at,
                b.profile_id, t.source_transaction_id,
-               -- What reported this row: the connection if it came from one, else the file. NULL for a
-               -- manual entry, which asserts nothing and therefore pairs with nothing on its own account.
-               COALESCE(b.connection_id, t.import_batch_id) AS origin_id,
+               -- What reported this row (`origin_sql`). NULL for a manual entry, which asserts nothing and
+               -- therefore pairs with nothing on its own account.
+               {origin_sql('b', 't')} AS origin_id,
                COALESCE(p.type, a.type) AS account_type
         FROM   txn t
         LEFT JOIN import_batch b ON b.id = t.import_batch_id
@@ -4564,6 +4763,7 @@ def scan_scope_for_cross_account_duplicates(conn: sqlite3.Connection,
     # with no captured text can never match, so it is dropped here.
     judged = load_suspect_pair_distinct(conn)
     never = _never_duplicates(conn)
+    claimed = claimed_origins(conn)
     row_texts: dict[str, RowMatchTexts] = {}
     groups: dict[float, list] = {}
     for r in rows:
@@ -4590,7 +4790,8 @@ def scan_scope_for_cross_account_duplicates(conn: sqlite3.Connection,
     for members in groups.values():
         if len(members) < 2:
             continue
-        # Pair cross-source rows within the date window, each row to at most one partner. Ordering: an
+        # Pair cross-source rows within the date window, each row to at most one partner per pass, and a
+        # canonical to at most one copy from each other source across passes. Ordering: an
         # exact text match binds before a fuzzy one and a fuzzy before a weak one, then a same-day twin
         # before a near-date one, then the priority tie-break. Two distinct same-amount charges more than
         # `window` days apart never pair (so a monthly repeat isn't flagged against itself), a differing
@@ -4614,7 +4815,7 @@ def scan_scope_for_cross_account_duplicates(conn: sqlite3.Connection,
                 kind = classify_source_text_relation(row_texts[a["id"]], row_texts[b["id"]])
                 if kind is None:
                     continue
-                candidates.append((_TEXT_RELATION_RANK[kind], dist, kind, a, b))
+                candidates.append((TEXT_RELATION_RANK[kind], dist, kind, a, b))
         candidates.sort(key=lambda c: (c[0], c[1], _priority(c[3]), _priority(c[4])))
         matched: set = set()
         for _kind_rank, _dist, kind, a, b in candidates:
@@ -4625,6 +4826,9 @@ def scan_scope_for_cross_account_duplicates(conn: sqlite3.Connection,
                 continue  # already flagged/compared — leave the existing pointer intact
             if canonical["suspect_duplicate_of"] == other["id"]:
                 continue  # the pair is already linked the other way — don't add a reciprocal flag
+            if other["origin_id"] in claimed.get(canonical["id"], ()):
+                continue  # the canonical already has its copy from that source (`claimed_origins`)
+            claimed.setdefault(canonical["id"], set()).add(other["origin_id"])
             flagged.append((canonical["id"], other["id"], _TEXT_RELATION_REASONS[kind]))
             matched.add(a["id"])
             matched.add(b["id"])
@@ -4726,7 +4930,7 @@ def promote_in_group_suspects_to_confirmed(conn: sqlite3.Connection,
     inverted = [
         r for r in rows
         if not r["suspect_pending"] and r["target_pending"] and targets[r["target_id"]] == 1
-        and not _carries_structure(conn, r["target_id"])
+        and not carries_structure(conn, r["target_id"])
     ]
     for r in inverted:
         promote_posted_over_pending(
@@ -4811,7 +5015,7 @@ def _ambiguous_among_repeats(conn: sqlite3.Connection, flag) -> bool:
     return any(n["date"] in (flag["suspect_date"], flag["target_date"]) for n in look_alikes)
 
 
-def _carries_structure(conn: sqlite3.Connection, txn_id: str) -> bool:
+def carries_structure(conn: sqlite3.Connection, txn_id: str) -> bool:
     """Whether a row holds a split or belongs to a transaction link: structure `carry_user_edits` does not
     move, so trashing the row in favour of another would strand it."""
     return bool(conn.execute(
@@ -4861,18 +5065,17 @@ def carry_user_edits(conn: sqlite3.Connection, from_id: str, to_id: str, *, cate
     )
 
 
-def promote_posted_over_pending(conn: sqlite3.Connection, *, posted_id: str, pending_id: str,
-                                reason: Optional[str]) -> None:
-    """Confirm a posted row and a pending row as one charge, keeping the posted copy. The pending row is
-    trashed as the duplicate, pointing at the posted row and marked as an automatic resolution (by merge
-    when the two sit on different accounts of a group, so a detach undoes it), and the posted row takes
-    over its edits."""
+def confirm_duplicate(conn: sqlite3.Connection, *, keep_id: str, drop_id: str, reason: Optional[str]) -> None:
+    """Confirm two rows as one transaction without asking, keeping `keep_id`. The other is trashed as the
+    duplicate, pointing at the kept row and marked as an automatic resolution (by merge when the two sit on
+    different accounts of a group, so a detach undoes it), and the kept row takes over its edits and loses
+    any flag of its own, which described the pair just settled."""
     same_account = conn.execute(
         "SELECT a.account_id = b.account_id AS same FROM txn a, txn b WHERE a.id = ? AND b.id = ?",
-        (posted_id, pending_id),
+        (keep_id, drop_id),
     ).fetchone()
     resolved_by = AUTO_CROSS_SOURCE_RESOLVED_BY if same_account and same_account["same"] else "auto_merge"
-    carry_user_edits(conn, pending_id, posted_id)
+    carry_user_edits(conn, drop_id, keep_id)
     conn.execute(
         """
         UPDATE txn
@@ -4881,7 +5084,7 @@ def promote_posted_over_pending(conn: sqlite3.Connection, *, posted_id: str, pen
                dedupe_resolved_by = ?, suspect_duplicate_of = ?, suspect_duplicate_reason = ?
         WHERE  id = ?
         """,
-        (resolved_by, posted_id, reason, pending_id),
+        (resolved_by, keep_id, reason, drop_id),
     )
     conn.execute(
         """
@@ -4890,9 +5093,15 @@ def promote_posted_over_pending(conn: sqlite3.Connection, *, posted_id: str, pen
                suspect_resolved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
         WHERE  id = ?
         """,
-        (posted_id,),
+        (keep_id,),
     )
-    trash_txns(conn, [pending_id])
+    trash_txns(conn, [drop_id])
+
+
+def promote_posted_over_pending(conn: sqlite3.Connection, *, posted_id: str, pending_id: str,
+                                reason: Optional[str]) -> None:
+    """Confirm a posted row and a pending row as one charge, keeping the posted copy (`confirm_duplicate`)."""
+    confirm_duplicate(conn, keep_id=posted_id, drop_id=pending_id, reason=reason)
 
 
 def reinstate_displaced_posted(conn: sqlite3.Connection, pending_id: str) -> Optional[str]:

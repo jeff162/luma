@@ -237,6 +237,29 @@ class SyncDedupeTests(unittest.TestCase):
             card = conn.execute("SELECT SUM(row_count), SUM(deduped_count) FROM import_batch WHERE id <> 'b-csv'").fetchone()
         self.assertEqual(tuple(card), (1, 0))
 
+    def test_a_later_sync_pairs_against_what_the_card_already_holds(self):
+        # Two identical charges, one existing row, delivered by two syncs. The second must see the first's claim.
+        self._csv_batch([("2026-07-13", 6.0, "Northgate Creamery")])
+        self._map("existing")
+        self._sync([self._synced("p0", "2026-07-01", 9.0, "Northgate", "NORTHGATE")])   # the initial import's card
+        for txn_id in ("p1", "p2"):
+            self._sync([self._synced(txn_id, "2026-07-13", 6.0, "Northgate Creamery", "NORTHGATE CREAMERY")])
+        with self._db() as conn:
+            found = [(r["review_substate"], json.loads(r["matched_transaction_json"]).get("contested"))
+                     for r in conn.execute("SELECT * FROM import_batch_duplicate WHERE txn_payload_json NOT LIKE '%p0%' "
+                                           "ORDER BY row_number")]
+        self.assertEqual(found, [(None, None), ("contested", {"row": 1})])
+
+    def test_a_match_on_the_posted_date_asks_for_no_review(self):
+        self._csv_batch([("2026-07-13", 6.0, "Northgate Creamery")])
+        self._map("existing")
+        self._sync([self._synced("p1", "2026-07-11", 6.0, "Northgate Creamery", "NORTHGATE CREAMERY",
+                                 posted_date="2026-07-13")])
+        with self._db() as conn:
+            row = conn.execute("SELECT * FROM import_batch_duplicate").fetchone()
+        self.assertIsNone(row["review_substate"])
+        self.assertNotIn("day_offset", json.loads(row["matched_transaction_json"])["candidates"][0])
+
     def test_a_pending_row_elsewhere_does_not_corroborate_a_covered_payment(self):
         # The ledger probe names a charge on another account as proof a covered payment is already held.
         # A pending row is no such proof: setting the posted copy aside left the pending one standing in

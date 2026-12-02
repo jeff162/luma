@@ -367,6 +367,85 @@ class OriginNotAccountTests(_LedgerTestCase):
         with self._db() as conn:
             self.assertEqual(scan_scope_for_cross_account_duplicates(conn, [ACCOUNT]), 0)
 
+    def test_two_cards_of_a_removed_connection_are_still_one_source(self):
+        self._seed_pair(second_connection="conn-a")
+        with self._db() as conn:
+            conn.execute("UPDATE import_batch SET connection_id = NULL")
+            self.assertEqual(scan_scope_for_cross_account_duplicates(conn, [ACCOUNT]), 0)
+            self.assertEqual(mark_import_suspects(conn, "card-b"), 0)
+
+
+class OneCopyPerSourceTests(_LedgerTestCase):
+    """A row is the twin of at most one row from each other source: one source does not report a charge
+    twice, so its second same-amount row nearby is a second charge, which has its own twin or none."""
+
+    def _repeats(self):
+        self._sync_card("card-a", "conn-a")
+        self._sync_card("card-b", "conn-b")
+        self._row("a1", "card-a", label=LABEL_A, date="2026-08-03", amount=-6.5, text="Transit Fare")
+        self._row("b1", "card-b", label=LABEL_B, date="2026-08-04", amount=-6.5, text="Transit Fare")
+        self._row("b2", "card-b", label=LABEL_B, date="2026-08-05", amount=-6.5, text="Transit Fare")
+
+    def test_the_scan_does_not_give_a_row_a_second_copy_from_one_source(self):
+        self._repeats()
+        with self._db() as conn:
+            rescan_until_settled(conn, [ACCOUNT])
+        self.assertEqual((self._suspect("b1")["suspect_duplicate_of"], self._suspect("b2")["suspect_duplicate_of"]),
+                         ("a1", None))
+
+    def test_a_sync_swept_in_parts_does_not_either(self):
+        self._repeats()
+        with self._db() as conn:
+            mark_import_suspects(conn, "card-b", txn_ids=["b1"])
+            self.assertEqual(mark_import_suspects(conn, "card-b", txn_ids=["b2"]), 0)
+
+    def test_a_rescan_moves_a_second_claim_to_the_rows_own_twin(self):
+        self._repeats()
+        self._row("a2", "card-a", label=LABEL_A, date="2026-08-05", amount=-6.5, text="Transit Fare")
+        with self._db() as conn:
+            conn.execute("UPDATE txn SET suspect_duplicate_of = 'a1', suspect_duplicate_reason = 'cross_account'"
+                         " WHERE id IN ('b1', 'b2')")
+            conn.execute("UPDATE db_meta SET value = ? WHERE key = 'duplicate_detection_version'",
+                         (str(DUPLICATE_DETECTION_VERSION - 1),))
+            maybe_rescan_for_detection_change(conn)
+        self.assertEqual((self._suspect("b1")["suspect_duplicate_of"], self._suspect("b2")["suspect_duplicate_of"]),
+                         ("a1", "a2"))
+
+
+class AmazonOrderRowsTests(_LedgerTestCase):
+    """Two orders are two purchases, however alike their totals, dates and item text."""
+
+    def _order(self, txn_id, account_id, order_id, date):
+        with self._db() as conn:
+            conn.execute("INSERT INTO import_batch (id, filename, status, source_kind)"
+                         " VALUES (?, 'orders', 'completed', 'marketplace:amazon')", (f"batch-{txn_id}",))
+            conn.execute(
+                "INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date, import_batch_id,"
+                " import_evidence_json) VALUES (?, ?, 2.99, 'Streaming rental', 'Streaming rental', ?, ?, ?)",
+                (txn_id, account_id, date, f"batch-{txn_id}", json.dumps({"extra_text_fields": [
+                    {"header": "Item", "value": "Streaming rental"},
+                    {"header": "Amazon Order", "value": order_id}]})),
+            )
+
+    def setUp(self):
+        super().setUp()
+        with self._db() as conn:
+            for account_id in ("amazon-one", "amazon-two"):
+                conn.execute("INSERT INTO account (id, name, display_name, type, owner_id)"
+                             " VALUES (?, ?, ?, 'amazon', ?)", (account_id, account_id, account_id, SHARED_OWNER_ID))
+
+    def test_two_different_orders_are_never_flagged(self):
+        self._order("o1", "amazon-one", "111-0000001", "2026-05-14")
+        self._order("o2", "amazon-two", "111-0000002", "2026-05-18")
+        with self._db() as conn:
+            self.assertEqual(scan_scope_for_cross_account_duplicates(conn, ["amazon-one", "amazon-two"]), 0)
+
+    def test_one_order_imported_twice_still_is(self):
+        self._order("o1", "amazon-one", "111-0000001", "2026-05-14")
+        self._order("o2", "amazon-two", "111-0000001", "2026-05-14")
+        with self._db() as conn:
+            self.assertEqual(scan_scope_for_cross_account_duplicates(conn, ["amazon-one", "amazon-two"]), 1)
+
 
 class SameAccountResolutionTests(_LedgerTestCase):
     """How a same-account pair is resolved once flagged."""

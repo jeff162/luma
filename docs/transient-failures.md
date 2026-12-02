@@ -98,14 +98,24 @@ say so directly: an inverted pair with ascending rowids is that, and nothing els
 
 ## 3. A click on a same-span trend bar does not navigate
 
-**Status: fixed in the product (2026-11-09). Sunset: 2026-12-07.** The chart was still dimmed as stale
-when the test clicked, and a dimmed chart ignored pointer events (below). The cause was read from the
-evidence but not reproduced on demand, so the sunset stands in for that: four failures in about two weeks
-of runs means four quiet weeks would almost certainly have shown it again. If it has not fired by then,
+**Status: fixed in the product (2026-11-09), then failed again (2026-12-01). Sunset: 2026-12-29.** The chart
+was still dimmed as stale when the test clicked, and a dimmed chart ignored pointer events (below). The
+cause was read from the evidence but not reproduced on demand, so the sunset stands in for that: four
+failures in about two weeks of runs means four quiet weeks would almost certainly have shown it again. The
+sunset moved from 2026-12-07 when the spec failed again (see *The 2026-12-01 failure*). If it has not fired
+by then,
 delete this entry and the spec's diagnostics (`instrumentTrendClick`, `trendClickReport`), drop the entry
 reference in `StaleWhileRefreshing`'s comment, and add the lesson below to `agent-profile.md`.
 
-**Last seen: 2026-11-09.**
+**Last seen: 2026-12-01.**
+
+### The 2026-12-01 failure
+
+The spec failed once in a full `ui:test:all` run on 7 workers, outside the gate, and passed when that run
+was repeated. Only the summary line was kept, and the repeat replaced `frontend/test-results/`, so neither
+the step that failed nor the `trendClickReport` output survives. It is therefore unknown whether this was
+the click failure below getting past the fix, or a different failure in the same spec. The next occurrence
+needs its report read before anything is re-run.
 
 ### Symptom
 

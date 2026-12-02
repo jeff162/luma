@@ -26,11 +26,11 @@ def march(day: int) -> str:
     return f"2026-03-{day:02d}"
 
 
-def csv_text(rows, *, with_id: bool = True) -> str:
+def csv_text(rows, *, with_id: bool = True, account: str = ACCOUNT) -> str:
     """`rows` are (date, merchant, amount, id) tuples."""
     lines = [WITH_ID if with_id else WITHOUT_ID]
     for date, merchant, amount, source_id in rows:
-        cells = [date, merchant, ACCOUNT, f"{amount:.2f}"]
+        cells = [date, merchant, account, f"{amount:.2f}"]
         if with_id:
             cells.append(source_id)
         lines.append(",".join(cells))
@@ -71,13 +71,14 @@ class SourceTransactionIdTests(unittest.TestCase):
         finally:
             reset_current_db_path(token)
 
-    def _import(self, text: str, *, filename: str, profile_id: str = "src-agg", map_id: bool = True) -> dict:
+    def _import(self, text: str, *, filename: str, profile_id: str = "src-agg", map_id: bool = True,
+                account: str = ACCOUNT) -> dict:
         column_map = {"date": "Date", "description": "Merchant", "account": "Account", "amount": "Amount"}
         if map_id:
             column_map["transaction_id"] = "Id"
         cfg = {
             "profile_id": profile_id,
-            "account_map": {ACCOUNT: "acc-card"},
+            "account_map": {account: "acc-card"},
             "column_map": column_map,
             "date_format": "%Y-%m-%d",
             "amount_convention": "single_signed",
@@ -166,6 +167,45 @@ class SourceTransactionIdTests(unittest.TestCase):
         self.assertEqual((result["imported"], result["updated"]), (1, 0))
         amounts = sorted(f"{r['amount']:.2f}" for r in self._ledger())
         self.assertEqual(amounts, ["13.25", "99.00"], "another source's 1001 is a different transaction")
+
+    def test_a_row_another_origin_brought_in_holds_the_id_the_source_restated_it_with(self):
+        # The month arrives first from another origin, then from this source, whose rows are each rejected
+        # as a duplicate of the other origin's row. A later export of this source rewords and re-dates the
+        # last row past what the month covered: only its id still says which transaction it is.
+        other = "Harborline via aggregator"
+        self._import(csv_text(month_of_rows(), with_id=False, account=other), filename="other.csv",
+                     profile_id="src-other", map_id=False, account=other)
+        self.assertEqual(self._import(csv_text(month_of_rows()), filename="agg.csv")["imported"], 0)
+        held = next(r for r in self._ledger() if r["raw_name"] == "Merchant 31")
+        last = month_of_rows()[-1]
+
+        result = self._import(csv_text([("2026-04-02", "MERCHANT31 REF 88", last[2], "m31")]),
+                              filename="agg-later.csv")
+
+        self.assertEqual((result["imported"], result["ignored"], result["deduped"]), (0, 1, 0),
+                         "a restatement by id, not a second copy")
+        with get_db(str(self.db_path)) as conn:
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM import_batch_duplicate WHERE batch_id = ?", (result["batch_id"],)).fetchone())
+        self.assertEqual(next(r for r in self._ledger() if r["raw_name"] == "Merchant 31")["id"], held["id"])
+        self.assertEqual(len(self._ledger()), 31)
+
+    def test_a_paypal_id_refutes_a_row_another_origin_brought_in_under_another_id(self):
+        # The same months as above, from a PayPal source, whose ids name one record each and which leaves
+        # out the records that move no money. A later row like the restated one but under another id is a
+        # second charge, where another source's id only ever confirms such a row.
+        other = "Harborline via aggregator"
+        with get_db(str(self.db_path)) as conn:
+            conn.execute("UPDATE csv_import_profile SET source_kind = 'source:paypal' WHERE id = 'src-agg'")
+        self._import(csv_text(month_of_rows(), with_id=False, account=other), filename="other.csv",
+                     profile_id="src-other", map_id=False, account=other)
+        self._import(csv_text(month_of_rows()), filename="agg.csv")
+        tenth = month_of_rows()[9]
+
+        result = self._import(csv_text([tenth[:3] + ("m10-second",)]), filename="agg-later.csv")
+
+        self.assertEqual(result["imported"], 1)
+        self.assertEqual(len([r for r in self._ledger() if r["raw_name"] == "Merchant 10"]), 2)
 
 
 class PaypalTransactionIdTests(unittest.TestCase):

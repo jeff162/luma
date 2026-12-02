@@ -24,7 +24,9 @@ from backend.routers.accounts import AccountUpdate, update_account
 from backend.routers.import_export import list_batches, run_import
 from backend.routers.import_export.core import undo_batch
 from backend.routers.import_export.wallet_pairs import PairRequest, wallet_pair_endpoint
-from backend.services import wallet_pairs as pf
+from backend.services import txn_links, wallet_pairs as pf
+from backend.services.excluded_categories import ensure_excluded_transfers_leaf
+from backend.services.money_movement import LINK_KIND as WALLET_FUNDING_KIND, MONEY_MOVEMENT_CATEGORY
 from backend.services.money_movement import money_movement_category_id_if_exists
 from backend.services.excluded_categories import find_reimbursable_group_id
 from backend.services.reimbursements import create_reimbursement
@@ -362,6 +364,69 @@ class WalletPairTests(unittest.IsolatedAsyncioTestCase):
                 "SELECT category_id FROM txn WHERE import_batch_id = ? AND amount > 0", (result["batch_id"],)
             ).fetchone()
         self.assertNotEqual(purchase["category_id"], mm)
+
+    async def test_a_leg_whose_payment_is_already_in_the_ledger_is_linked_to_it_and_accounted_for(self):
+        # The payment arrived first; the card charge is paired with it. A later file restates the payment
+        # beside its card deposit: the payment is rejected as the row already there, and the deposit is
+        # that row's leg, not a deposit from a card that nothing explains.
+        charge = self._txn(self.card, "2026-09-28", 20.0, "PAYPAL *TRAILCLUB", category=self.fun)
+        first = await self._import_paypal("\n".join([
+            PAYPAL_HEADER, paypal_line("2026-09-29", "Trail Club", "Website Payment", "-20.00", "P1")]))
+        with self._db() as conn:
+            payment = conn.execute("SELECT id FROM txn WHERE import_batch_id = ?", (first["batch_id"],)).fetchone()["id"]
+        self.assertEqual([p["counterpart"]["id"] for p in self._report()["matched"]], [charge])
+
+        later = await self._import_paypal("\n".join([
+            PAYPAL_HEADER,
+            paypal_line("2026-09-29", "Trail Club", "Website Payment", "-20.00", "P1"),
+            paypal_line("2026-09-29", "", "General Card Deposit", "20.00", "P2"),
+        ]))
+
+        with self._db() as conn:
+            leg = conn.execute("SELECT id FROM txn WHERE import_batch_id = ?", (later["batch_id"],)).fetchone()["id"]
+            linked = conn.execute(
+                """SELECT m.txn_id FROM txn_link l JOIN txn_link_member m ON m.link_id = l.id
+                   WHERE l.kind = 'wallet_funding' AND m.role = 'purchase'
+                     AND l.id IN (SELECT link_id FROM txn_link_member WHERE txn_id = ?)""", (leg,)).fetchall()
+        self.assertEqual([r["txn_id"] for r in linked], [payment])
+        self.assertEqual(self._category_of(leg)[0], self._money_movement())
+        self.assertEqual(self._report(later["batch_id"])["unmatched"], [])
+
+    def test_a_leg_whose_payment_was_merged_into_a_paired_copy_is_accounted_for(self):
+        # The file's payment and its leg arrived together, and the payment was then merged into the copy a
+        # sync brought, which is paired with the card charge. That charge is the money the leg brought in.
+        synced = self._txn(self.paypal, "2026-09-29", 20.0, "Payment to Trail Club", category=self.fun)
+        self._txn(self.card, "2026-09-28", 20.0, "PAYPAL *TRAILCLUB", category=self.fun)
+        self.assertEqual(self._pass()["paired"], 1)
+        merged = self._txn(self.paypal, "2026-09-29", 20.0, "Trail Club", category=self.fun)
+        leg = self._txn(self.paypal, "2026-09-29", -20.0, "", category=self._money_movement_leaf(),
+                        type_value="General Card Deposit")
+        with self._db() as conn:
+            txn_links.create_link(conn, WALLET_FUNDING_KIND, [(leg, "leg"), (merged, "purchase")])
+            conn.execute(
+                "UPDATE txn SET trashed_at = '2026-10-01T00:00:00Z', rejection_reason = 'duplicate_confirmed', "
+                "suspect_duplicate_of = ? WHERE id = ?", (synced, merged))
+        self.assertEqual(self._report()["unmatched"], [])
+        self.assertEqual(self._pass()["paired"], 0)
+
+    def _money_movement_leaf(self):
+        with self._db() as conn:
+            return ensure_excluded_transfers_leaf(conn, MONEY_MOVEMENT_CATEGORY)
+
+    async def test_paypal_holds_and_authorizations_are_not_imported(self):
+        result = await self._import_paypal("\n".join([
+            PAYPAL_HEADER,
+            paypal_line("2026-08-23", "Harbor Relief Fund", "General Authorization", "-50.00", "A1"),
+            paypal_line("2026-08-25", "Harbor Relief Fund", "Website Payment", "-50.00", "P1"),
+            paypal_line("2026-08-25", "Harbor Relief Fund", "General Authorization", "-50.00", "A1"),
+            paypal_line("2026-08-26", "", "Account Hold for Open Authorization", "-7.00", "H1"),
+            paypal_line("2026-08-27", "", "Reversal of General Account Hold", "7.00", "H2"),
+        ]))
+        self.assertEqual((result["imported"], result["skipped"]), (1, 4))
+        with self._db() as conn:
+            rows = conn.execute("SELECT source_transaction_id FROM txn WHERE import_batch_id = ?",
+                                (result["batch_id"],)).fetchall()
+        self.assertEqual([r["source_transaction_id"] for r in rows], ["P1"])
 
     # --- what the pass will not decide -----------------------------------------------------------------
 

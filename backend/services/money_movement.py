@@ -33,16 +33,21 @@ Deliberately conservative, because suppression must never swallow a genuine inbo
     the link, and any *unrecognized* type seen on a suppressed leg is reported, so the recognized set (a
     code constant today) can be grown deliberately later.
 
-Both legs of a pair are rows the batch owns, so ``undo_batch`` / re-import replace delete them directly;
-the reverse pass exists to drop the now-orphaned link (``txn_link`` has no FK to ``txn``) and — for
-robustness against a future cross-batch pairing — restore any surviving leg's prior category.
+**A purchase the batch did not import still takes its leg.** When the file's payment is rejected as a
+duplicate of one transaction already in the ledger (a sync brought the payment first), that transaction is
+the purchase, and the leg is linked to it. Without the link the leg reads as a deposit from a card that
+nothing explains, while the card charge it stands for is already paired with the payment.
+
+The leg is always a row the batch owns, so ``undo_batch`` / re-import replace delete it directly; the
+reverse pass drops the now-orphaned link (``txn_link`` has no FK to ``txn``), which for a purchase outside
+the batch would otherwise outlive the leg, and restores a surviving leg's prior category.
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Optional
+from typing import Iterable, Optional
 
 from backend.services import txn_links
 from backend.services.account_groups import effective_account_ids, group_accounts_sql
@@ -69,6 +74,23 @@ _MONEY_MOVEMENT_TYPES = frozenset({
     "general credit card deposit",
     "general credit card withdrawal",
 })
+
+
+# PayPal `Type`s that record a hold on funds rather than money moving (casefolded): an authorization, which
+# PayPal reports again under the same Transaction ID as its status changes and which the payment it becomes
+# records under an ID of its own, and a hold on the balance with the reversal that lifts it. None changes
+# the balance, so a row of one is left out at import (`is_balance_hold_type`).
+_BALANCE_HOLD_TYPES = frozenset({
+    "general authorization",
+    "account hold for open authorization",
+    "reversal of general account hold",
+})
+
+
+def is_balance_hold_type(type_value: Optional[str]) -> bool:
+    """Whether a PayPal `Type` records a hold rather than a transaction. Matched exactly, unlike the
+    money-movement vocabulary: a row this says yes to is not imported at all."""
+    return str(type_value or "").strip().casefold() in _BALANCE_HOLD_TYPES
 
 
 def _default_money_movement_category(conn: sqlite3.Connection) -> str:
@@ -389,7 +411,8 @@ def delete_money_movement_rules(conn: sqlite3.Connection, type_values) -> int:
 
 
 def suppress_batch_funding_legs(conn: sqlite3.Connection, batch_id: str, *,
-                                txn_ids: Optional[list[str]] = None) -> dict:
+                                txn_ids: Optional[list[str]] = None,
+                                restated: Optional[list[tuple[str, dict]]] = None) -> dict:
     """Pair and suppress the batch's wallet funding legs. Returns
     ``{"suppressed": [ {leg_id, counterpart_id, amount, date, leg_type, recognized_type}, … ],
        "unrecognized_types": [sorted str]}`` — the count is ``len(suppressed)``.
@@ -399,7 +422,12 @@ def suppress_batch_funding_legs(conn: sqlite3.Connection, batch_id: str, *,
     link metadata for reversal.
 
     `txn_ids` narrows the pass to rows added to a batch after its import (rejections brought back in), so
-    rows the import already paired are not paired a second time."""
+    rows the import already paired are not paired a second time.
+
+    `restated` are the rows the import rejected as one existing transaction, each as that transaction's id
+    and the row's payload (`duplicate_detection.restated_transaction` says which rows name one). Each can be
+    a purchase standing for that transaction: the row is matched as the file has it, and the link goes to
+    the transaction already in the ledger. Never a leg, since a leg is a row this batch owns."""
     wanted = None if txn_ids is None else set(txn_ids)
     rows = [
         row for row in conn.execute(
@@ -412,20 +440,22 @@ def suppress_batch_funding_legs(conn: sqlite3.Connection, batch_id: str, *,
         if wanted is None or row["id"] in wanted
     ]
 
-    pairs = _referenced_pairs(rows)
+    restated_rows = _restated_purchases(conn, restated or [])
+    restated_ids = {row["id"] for row in restated_rows}
+    pairs = _referenced_pairs(rows, restated_rows)
     paired = {row["id"] for leg, counterpart, _role in pairs for row in (leg, counterpart)}
 
     # Group the rest by the pairing key: same account, same date, same magnitude. A funding leg and its
     # purchase share all three; anything ambiguous within a group is left alone.
     groups: dict[tuple, dict[str, list]] = {}
-    for row in rows:
+    for row in (*rows, *restated_rows):
         if row["amount"] is None or row["id"] in paired:
             continue
         key = (row["account_id"], row["date"], round(abs(float(row["amount"])), 2))
         bucket = groups.setdefault(key, {"legs": [], "purchases": []})
         amount = float(row["amount"])
         named = bool(_resolved_name(row))
-        if amount < 0 and not named:          # nameless credit → money into the wallet: a funding leg
+        if amount < 0 and not named and row["id"] not in restated_ids:   # nameless credit → a funding leg
             bucket["legs"].append(row)
         elif amount > 0 and named:            # named debit → a real purchase
             bucket["purchases"].append(row)
@@ -470,7 +500,32 @@ def suppress_batch_funding_legs(conn: sqlite3.Connection, batch_id: str, *,
     return {"suppressed": suppressed, "unrecognized_types": sorted(unrecognized)}
 
 
-def _referenced_pairs(rows) -> list[tuple]:
+def _restated_purchases(conn: sqlite3.Connection, restated: list[tuple[str, dict]]) -> list[dict]:
+    """The rejected rows that can stand as a purchase, each as the file has it but carrying the id of the one
+    transaction it restates. A transaction some leg already funds is left out, and so is one two rows name."""
+    rows: dict[str, Optional[dict]] = {}
+    for txn_id, payload in restated:
+        if not txn_id or payload.get("amount") is None:
+            continue
+        rows[txn_id] = None if txn_id in rows else {
+            "id": txn_id,
+            "account_id": payload.get("account_id"),
+            "date": payload.get("date"),
+            "amount": payload.get("amount"),
+            "display_name": payload.get("display_name"),
+            "merchant_name": payload.get("merchant_name"),
+            "raw_name": payload.get("raw_name"),
+            "import_evidence_json": json.dumps(payload.get("import_evidence") or {}),
+        }
+    funded = {r[0] for r in conn.execute(
+        """SELECT m.txn_id FROM txn_link l JOIN txn_link_member m ON m.link_id = l.id
+           WHERE  l.kind = ? AND m.role = 'purchase' AND m.txn_id IN (SELECT value FROM json_each(?))""",
+        (LINK_KIND, json.dumps(list(rows))),
+    )}
+    return [row for txn_id, row in rows.items() if row is not None and txn_id not in funded]
+
+
+def _referenced_pairs(rows, restated: Iterable[dict] = ()) -> list[tuple]:
     """The ``(leg, counterpart, role)`` pairs the source states outright, each counterpart taking one leg:
 
       * a funding deposit whose ``Ref ID`` is the ``Transaction ID`` of the equal-and-opposite payment it
@@ -479,9 +534,9 @@ def _referenced_pairs(rows) -> list[tuple]:
         the payment both refer to, which is how a statement writes it — equal and opposite to that refund
         (role ``refund``).
 
-    Both rows of a pair are on the same account."""
+    Both rows of a pair are on the same account. `restated` rows can be counterparts, never legs."""
     by_transaction_id, refunds_by_reference = {}, {}
-    for row in rows:
+    for row in (*rows, *restated):
         evidence = row["import_evidence_json"]
         transaction_id = captured_field(evidence, "transaction id")
         if transaction_id:

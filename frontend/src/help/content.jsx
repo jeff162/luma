@@ -2949,8 +2949,12 @@ export const HELP_TOPICS = [
           mapping.
         </p>
         <p>
-          The IDs are compared only with transactions imported through the same data source, so this
-          works best with one data source per provider. When a provider changes the columns in its
+          The IDs are compared only with transactions of the same data source: those imported through
+          it, and a synced transaction one of its files was matched to as a duplicate, which a later file
+          then recognizes by ID even when its row carries none of the wording. For PayPal, a different
+          ID also keeps such a synced transaction from being taken for a look-alike, since PayPal gives
+          each record one ID; its authorizations and holds, which move no money, are skipped rather
+          than imported. This works best with one data source per provider. When a provider changes the columns in its
           export, continue with the existing data source rather than creating a new one; it takes on
           the new layout. Transactions imported before the provider added an ID column receive their
           IDs when the first file carrying the column is imported, and importing an older file without
@@ -3673,8 +3677,9 @@ export const HELP_TOPICS = [
             what the <em>Possible duplicate transactions</em> task on the Tasks page counts.
           </li>
           <li>
-            <strong>Matched &middot; review</strong> and <strong>Rejected &middot; review</strong> (the
-            {' '}<strong>Matched nearby date</strong> and <strong>No specific match</strong> pills) &mdash;
+            <strong>Matched &middot; review</strong>, <strong>Possibly separate &middot; review</strong> and
+            {' '}<strong>Rejected &middot; review</strong> (the <strong>Matched nearby date</strong>,
+            {' '}<strong>Possibly separate</strong> and <strong>No specific match</strong> pills) &mdash;
             rows already held back that are worth a look. <strong>Import anyway</strong> brings in one that
             should not have been held back, and <strong>Mark reviewed</strong> clears the rest. They count
             toward the file card's to-review number but not toward the Tasks page.
@@ -3767,7 +3772,7 @@ export const HELP_TOPICS = [
     section: 'duplicates',
     title: 'Reviewing covered-range duplicates',
     surfaces: ['Duplicate-detection report'],
-    summary: 'A row dated inside a period an earlier import already covered is held back as a duplicate, and the report names the transaction it matched. Matched nearby date and No specific match are worth a look. The rest are settled.',
+    summary: 'A row dated inside a period an earlier import already covered is held back as a duplicate, and the report names the transaction it matched. Matched nearby date, Possibly separate and No specific match are worth a look. The rest are settled.',
     body: () => (
       <>
         <p>*needs review*</p>
@@ -3786,6 +3791,13 @@ export const HELP_TOPICS = [
             are different transactions, <strong>Import anyway</strong> brings the row in.
           </li>
           <li>
+            <strong>Possibly separate &middot; review</strong> (the <strong>Possibly separate</strong> pill)
+            {' '}&mdash; the report has more rows like this than there are existing transactions to match
+            them. It may be the same transaction listed twice, or a separate one that was left out.
+            {' '}<strong>Mark reviewed</strong> if it is the same one. <strong>Import anyway</strong> if it is
+            separate.
+          </li>
+          <li>
             <strong>Rejected &middot; review</strong> (the <strong>No specific match</strong> pill) &mdash;
             nothing matched it. This is the row to investigate: it is often missing from the other source,
             and <strong>Import anyway</strong> brings it in. Searching for the amount sometimes finds the
@@ -3796,7 +3808,8 @@ export const HELP_TOPICS = [
         <h4>Settled</h4>
         <ul>
           <li>
-            <strong>Matched</strong> &mdash; found on the same date or a day off, or further away with the
+            <strong>Matched</strong> &mdash; found on the same date or a day off, by its transaction date or its
+            posted date, or further away with the
             same Amazon code in its statement text.
           </li>
           <li>

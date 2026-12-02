@@ -14,6 +14,7 @@ import json
 
 from backend.json_utils import safe_json_dict
 from backend.services.duplicate_detection import coverage_review_substate, matched_existing_txn_ids
+from backend.services.duplicate_pairing import possible_match_ids
 from backend.services.import_batch_totals import IMPORT_SUMMARY_KEY, refresh_batch_totals
 from backend.services.import_enrichment import undo_duplicate_enrichment
 
@@ -56,7 +57,7 @@ def update_held_row(conn, held: tuple[str, int], entry: dict) -> None:
             and safe_json_dict(stored["values_json"]) == entry["values"]
             and _any_live(conn, matched_existing_txn_ids(stored_matched))):
         matched, reason = stored_matched, stored["reason"]
-    if stored["enriched_at"] and stored["enriched_txn_id"] not in matched_existing_txn_ids(matched):
+    if stored["enriched_at"] and stored["enriched_txn_id"] not in possible_match_ids(matched):
         undo_duplicate_enrichment(conn, *held)
     conn.execute(
         """

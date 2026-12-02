@@ -48,6 +48,7 @@ import {
   useRestorablePanelGeometry,
 } from './detailShared.jsx'
 import { isMatchedElsewhere, isMatchedTransfer, kindMeta, kindRank } from '../lib/duplicateKinds.js'
+import { groupSharedMatches } from '../lib/sharedMatches.js'
 import { UndoToast } from './CategoryTreePrimitives.jsx'
 import { summarizeBulkOutcome } from '../lib/bulkRequestOutcome.js'
 import { useStableOrder } from '../lib/useStableOrder.js'
@@ -75,6 +76,7 @@ const DEFAULT_SORT_STATE = { key: 'kind', dir: 'asc' }
 const REVIEW_KIND_PILLS = [
   { key: 'review', label: 'Review', topic: 'cross-account-duplicates' },
   { key: 'matched_near_date', label: 'Matched nearby date', topic: 'covered-range-review' },
+  { key: 'contested', label: 'Possibly separate', topic: 'covered-range-review' },
   { key: 'no_match', label: 'No specific match', topic: 'covered-range-review' },
 ]
 
@@ -110,6 +112,7 @@ function matchesKindFilter(entry, key) {
 function reviewKindOf(entry) {
   if (entry.kind === 'soft_flag') return 'review'
   if (entry.review_substate === 'matched_near_date') return 'matched_near_date'
+  if (entry.review_substate === 'contested') return 'contested'
   if (entry.review_substate === 'no_match') return 'no_match'
   if (entry.kind === 'hard_reject' && isMatchedElsewhere(entry)) return 'matched_elsewhere'
   if (entry.kind === 'hard_reject' && isMatchedTransfer(entry)) return 'matched_transfer'
@@ -162,6 +165,8 @@ function enrichTargetExists(entry) {
     // A cross-account transfer twin isn't an enrich target — the row is the funding leg of a transfer,
     // not richer detail for the matched transaction; its only resolutions are Mark reviewed / Import anyway.
     if (matched.candidates.some(c => c.cross_account)) return false
+    // One of several equally good matches, or one given to another row, may be the wrong one to change.
+    if (matched.contested || matched.candidates[0]?.tied) return false
     return matched.candidates.length === 1
   }
   return !!matched.id
@@ -316,7 +321,7 @@ export default function UnifiedDuplicatesDialog({
   const scopedRemovedCount = useMemo(() => scopedEntries.filter(e => e.removed).length, [scopedEntries])
 
   const reviewKindBreakdown = useMemo(() => {
-    const counts = { review: 0, matched_near_date: 0, no_match: 0, matched_elsewhere: 0, matched_transfer: 0 }
+    const counts = { review: 0, matched_near_date: 0, contested: 0, no_match: 0, matched_elsewhere: 0, matched_transfer: 0 }
     for (const e of scopedEntries) {
       const k = reviewKindOf(e)
       if (k) counts[k] += 1
@@ -364,12 +369,16 @@ export default function UnifiedDuplicatesDialog({
 
   // Resolving a row changes its Kind, which is the default sort, so a re-sort after the reload would
   // carry it to the top of the list. The order holds until the user picks a sort, a filter or a scope.
-  const visibleEntries = useStableOrder(scopedEntries, {
+  const orderedEntries = useStableOrder(scopedEntries, {
     getId: entryId,
     compare: compareEntries,
     include: matchesActiveFilter,
     resetKey: [batchId, accountFilter?.id || '', activeKindFilter || '', activeRuleFilter || '', sortState.key, sortState.dir].join('|'),
   })
+
+  const { entries: visibleEntries, repeats: repeatedMatches } = useMemo(
+    () => groupSharedMatches(orderedEntries), [orderedEntries],
+  )
 
   const visibleIds = useMemo(() => new Set(visibleEntries.map(entryId)), [visibleEntries])
 
@@ -645,6 +654,11 @@ export default function UnifiedDuplicatesDialog({
               }) : null}
             </div>
           ))}
+          {matched.contested ? (
+            <div style={{ color: 'var(--muted)', fontSize: 10.5, fontStyle: 'italic' }}>
+              Another row already accounts for this transaction, so this one may be separate.
+            </div>
+          ) : null}
           {candidates.length === 0 ? (
             <div style={{ color: 'var(--muted)', fontSize: 10.5, fontStyle: 'italic' }}>
               The date is in the covered range of the earlier import above, but no row on this account matches by date+amount. Open the source file to investigate.
@@ -775,7 +789,7 @@ export default function UnifiedDuplicatesDialog({
           persistentButton={false}
           style={{ margin: '10px 16px 4px' }}
         />
-        {(ruleBreakdown.length > 0 || reviewKindBreakdown.review || reviewKindBreakdown.matched_near_date || reviewKindBreakdown.no_match || settledKindTotal > 0 || scopedRemovedCount > 0) ? (
+        {(ruleBreakdown.length > 0 || reviewKindBreakdown.review || reviewKindBreakdown.matched_near_date || reviewKindBreakdown.contested || reviewKindBreakdown.no_match || settledKindTotal > 0 || scopedRemovedCount > 0) ? (
           <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--border)', display: 'flex', gap: 6, alignItems: 'baseline', background: 'color-mix(in srgb, var(--surface2) 50%, transparent)' }}>
             <span style={{ fontSize: 11, color: 'var(--muted)', flexShrink: 0 }}>Show:</span>
             <FilterChip
@@ -807,7 +821,7 @@ export default function UnifiedDuplicatesDialog({
                 </FilterChip>
               )
             })}
-            {(reviewKindBreakdown.review || reviewKindBreakdown.matched_near_date || reviewKindBreakdown.no_match) ? (
+            {(reviewKindBreakdown.review || reviewKindBreakdown.matched_near_date || reviewKindBreakdown.contested || reviewKindBreakdown.no_match) ? (
               <span style={{ width: 1, alignSelf: 'stretch', margin: '0 2px', background: 'var(--border)' }} />
             ) : null}
             {REVIEW_KIND_PILLS.map(k => {
@@ -953,10 +967,10 @@ export default function UnifiedDuplicatesDialog({
               : "No duplicate decisions recorded for this import.")
             : "No entries match the current filter."}
           columns={[
-            { key: 'kind', label: 'Kind', width: 90, minWidth: 76, sortable: true, render: (entry) => {
+            { key: 'kind', label: 'Kind', width: 110, minWidth: 76, sortable: true, render: (entry) => {
               const meta = kindMeta(entry)
               return (
-                <div style={{ color: meta.warn ? 'var(--warning)' : meta.positive ? 'var(--success)' : 'var(--muted)', fontWeight: meta.warn || meta.positive ? 600 : 400, whiteSpace: 'nowrap' }}>
+                <div style={{ color: meta.warn ? 'var(--warning)' : meta.positive ? 'var(--success)' : 'var(--muted)', fontWeight: meta.warn || meta.positive ? 600 : 400, whiteSpace: 'normal' }}>
                   {meta.label}
                   {entry.enriched ? <div style={{ fontSize: 10, color: 'var(--success)', fontWeight: 600, marginTop: 2 }} title="This row's detail was folded into the transaction it matched.">✓ enriched</div> : null}
                 </div>
@@ -964,7 +978,9 @@ export default function UnifiedDuplicatesDialog({
             } },
             { key: 'rule', label: 'Rule', width: 150, minWidth: 90, sortable: true, render: (entry) => ruleBadge(entry) },
             { key: 'date', label: 'Incoming', width: 300, minWidth: 160, sortable: true, render: (entry) => partyBlock(entry.incoming) },
-            { key: 'matched', label: 'Matched existing', width: 340, minWidth: 160, render: (entry) => matchedBlock(entry.matched, entry.reason_text) },
+            { key: 'matched', label: 'Matched existing', width: 340, minWidth: 160, render: (entry) => (repeatedMatches.has(entry)
+              ? <div style={{ fontSize: 11, color: 'var(--muted)', fontStyle: 'italic' }}>Same match as the row above, which can account for only one of them</div>
+              : matchedBlock(entry.matched, entry.reason_text)) },
             { key: 'resolve', label: 'Resolve', width: 210, minWidth: 140, render: (entry) => {
               const a = actionsFor(entry)
               const replace = a.replace ? (

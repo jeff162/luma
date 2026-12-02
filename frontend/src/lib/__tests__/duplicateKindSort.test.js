@@ -11,22 +11,31 @@ const SAMPLES = [
   { label: 'Review',                 entry: { kind: 'soft_flag' } },
   { label: 'Rejected · review',      entry: { kind: 'hard_reject', review_substate: 'no_match', incoming: { row_number: 1 } } },
   { label: 'Matched · review',       entry: { kind: 'hard_reject', review_substate: 'matched_near_date', incoming: { row_number: 2 } } },
+  { label: 'Possibly separate · review', entry: { kind: 'hard_reject', review_substate: 'contested', incoming: { row_number: 2 } } },
   { label: 'Resolved',               entry: { kind: 'hard_reject', incoming: { txn_id: 't1' } } },
   { label: 'Matched another account', entry: { kind: 'hard_reject', incoming: { row_number: 3 },
                                                matched: { covered: true, candidates: [{ id: 'a', cross_account: true, payment_match: true }] } } },
   { label: 'Matched transfer',       entry: { kind: 'hard_reject', incoming: { row_number: 4 },
                                                matched: { covered: true, candidates: [{ id: 'b', cross_account: true }] } } },
   { label: 'Matched',                entry: { kind: 'hard_reject', enriched: true, incoming: { row_number: 5 } } },
+  { label: 'Matched',                entry: { kind: 'hard_reject', incoming: { row_number: 8 },
+                                               matched: { covered: true, candidates: [{ id: 'c' }] } } },
   { label: 'Reviewed',               entry: { kind: 'hard_reject', reviewed: true, matched: { covered: true }, incoming: { row_number: 6 } } },
   { label: 'Rejected',               entry: { kind: 'hard_reject', incoming: { row_number: 7 } } },
 ]
 
 describe('duplicate-report Kind column', () => {
-  it('gives every label its own distinct sort rank', () => {
+  it('gives a label shared by two states adjacent ranks, so its rows sort as one block', () => {
     const labels = KIND_STATES.map(s => s.label)
-    expect(new Set(labels).size).toBe(labels.length)          // no two states share a label
-    const ranks = KIND_STATES.map((_, i) => i)
-    expect(new Set(ranks).size).toBe(ranks.length)            // ...and each has a distinct rank (the index)
+    labels.forEach((label, i) => {
+      if (labels.indexOf(label) !== i) expect(labels[i - 1]).toBe(label)
+    })
+  })
+
+  it('reads a settled row that names its match as Matched, and one that names nothing as Rejected', () => {
+    expect(kindMeta({ kind: 'hard_reject', matched: { id: 't1' }, incoming: { row_number: 1 } }).label).toBe('Matched')
+    expect(kindMeta({ kind: 'hard_reject', matched: { covered: true, candidates: [] }, incoming: { row_number: 2 } }).label)
+      .toBe('Rejected')
   })
 
   it('maps each state to the label + rank the table promises', () => {

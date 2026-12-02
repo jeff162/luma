@@ -139,7 +139,7 @@ def _conflicting_kind(existing_evidence: dict, incoming_evidence: dict) -> bool:
     away, and folding its "General Card Withdrawal" into that purchase made the PayPal reconciliation read
     the purchase's money as leaving for a card. A row with no captured type yet has nothing to disagree
     with, so this cannot stop a first enrichment — the duplicate report's own claims are what keep the
-    wrong row from reaching it (`release_contested_candidates`)."""
+    wrong row from reaching it (`duplicate_pairing`)."""
     existing, incoming = _type_kinds(existing_evidence), _type_kinds(incoming_evidence)
     return bool(existing and incoming and not incoming <= existing)
 
