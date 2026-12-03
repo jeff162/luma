@@ -119,7 +119,8 @@ test('in the report, Use majority corrects a row’s file category and Preserve 
   await page.getByRole('button', { name: 'Use majority' }).first().click()
   await expect(page.getByRole('button', { name: 'Use majority' })).toHaveCount(1)
   await page.getByRole('button', { name: 'Preserve This Categorization' }).click()
-  await expect(page.getByRole('button', { name: 'Preserve This Categorization' })).toHaveCount(0)
+  // The button reads "Keeping…" while the save is in flight, so the row has settled only once both are gone.
+  await expect(page.getByRole('button', { name: /^(Preserve This Categorization|Keeping…)$/ })).toHaveCount(0)
 
   const byCategory = (await rowsFor(request, 'Hearthside Hardware')).reduce((counts, row) => ({
     ...counts, [`${row.category_name}/${row.category_source}`]: (counts[`${row.category_name}/${row.category_source}`] || 0) + 1,
