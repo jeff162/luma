@@ -356,6 +356,18 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
               Ignored (not an Amazon export): {scan.unrecognized_files.join(', ')}
             </div>
           ) : null}
+          {/* An AZAD export this version cannot read, and one it reads without some detail: each names its
+              file, since the sentence is about that file's layout and the others may be fine. */}
+          {(scan?.unsupported_files || []).map(f => (
+            <div key={f.filename} style={{ marginTop: 8, color: '#b45309', fontSize: 12 }}>
+              Ignored ({f.filename}): {f.message}
+            </div>
+          ))}
+          {(scan?.format_notes || []).map(n => (
+            <div key={n.filename} style={{ marginTop: 8, color: 'var(--muted)', fontSize: 12 }}>
+              {n.filename}: {n.message}
+            </div>
+          ))}
         </div>
 
         <FieldLabel htmlFor={ACCOUNT_FIELD_ID}>Import into account</FieldLabel>

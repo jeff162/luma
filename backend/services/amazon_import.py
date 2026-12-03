@@ -9,14 +9,18 @@ The AZAD extension (``philipmulcahy/azad``) exports two related CSVs that join o
   * **orders** — one row per order, carrying the charge/link half: ``total``, ``tax``, ``shipping``,
     ``refund`` and the compound ``payments`` string (``"Fablecard ending in 4455: 2024-12-22:
     $9.55; "``).
-  * **items** — one row per item, carrying the categorization half: per-item ``price``, Amazon
+  * **items** — one row per item, carrying the categorization half: per-item price, Amazon
     ``category``, ``ASIN``.
+
+AZAD changes its column names between releases, and people run more than one release at once, so every
+column this module reads is declared once, in :data:`ORDERS_COLUMNS` and :data:`ITEMS_COLUMNS`, with each
+header it has been seen under and whether an import can go ahead without it (see the comment above them).
 
 This module is the **source-pluggable parsing layer** for the Amazon feature (see
 ``docs/architecture.md`` → "Amazon order import contract"). It splits cleanly into:
 
-  * a thin ``bytes/text → rows`` front-end (:func:`read_export`, which sniffs whether a file is the
-    orders or the items export by its header), and
+  * a thin ``bytes/text → rows`` front-end (:func:`read_export`, which works out from the header which
+    export a file is and which of its columns are missing), and
   * a reusable ``rows → structured orders`` core (:func:`parse_order_rows`, :func:`parse_item_rows`,
     :func:`merge`).
 
@@ -162,17 +166,75 @@ def parse_payments(payments: Optional[str]) -> list[PaymentLeg]:
 
 def _clean_key(key: str) -> str:
     # Strip a UTF-8 BOM (the AZAD files carry one on the first header) and surrounding whitespace.
-    return (key or "").lstrip("﻿").strip()
+    return (key or "").lstrip("\ufeff").strip()
 
 
 def _normalize_row(row: dict) -> dict:
-    return {_clean_key(k): (v if v is None else str(v)) for k, v in row.items()}
+    # Keys are lower-cased so a column is found whatever case a release spells its header in.
+    return {_clean_key(k).lower(): (v if v is None else str(v)) for k, v in row.items()}
+
+
+@dataclass(frozen=True)
+class ExportColumn:
+    """One column the parser reads. ``names`` are the headers it has appeared under, lower-case, in the
+    order a row's value is taken: the first one present *and non-blank in that row* wins, so a release
+    that fills one of two columns per row still reads as one value. ``required`` columns are ones an
+    import cannot be correct without. ``lost`` says what an import goes without when an optional column
+    is missing, for the note shown with it; ``None`` marks one nothing reads yet, which is not worth a
+    note."""
+
+    names: tuple[str, ...]
+    required: bool = False
+    lost: Optional[str] = None
+
+
+# Every column the two exports are read through. A renamed column is a new entry in its `names`; a new
+# release's layout gets a fixture in `test_amazon_import.py`, so a supported layout cannot quietly stop
+# reading. **Required** means the ledger would be wrong without it — the order id joins the two files, an
+# order's date, total, payments and refund decide which charge it matches and what it nets to, and an item
+# with no description has nothing to show. Anything else is optional: a file missing it imports with a
+# note, rather than being refused over detail nothing in the ledger depends on.
+ORDER_ID = ExportColumn(("order id",), required=True)
+ORDER_URL = ExportColumn(("order url",), lost="order links")
+
+ORDER_DATE = ExportColumn(("date",), required=True)
+ORDER_TOTAL = ExportColumn(("total",), required=True)
+ORDER_PAYMENTS = ExportColumn(("payments",), required=True)
+ORDER_REFUND = ExportColumn(("refund",), required=True)
+ORDER_TAX = ExportColumn(("tax",))
+ORDER_SHIPPING = ExportColumn(("shipping",))
+ORDER_ITEMS = ExportColumn(("items",), lost="order item lists")
+
+ITEM_DESCRIPTION = ExportColumn(("description",), required=True)
+# Older releases carry one `price`; newer ones split it into `unit price` and `total price`, filled from
+# the same figure — both for a quantity of one, and for a larger quantity whichever one `price` held.
+# Taking `unit price` first reproduces the single column exactly.
+ITEM_PRICE = ExportColumn(("unit price", "total price", "price"), lost="item prices")
+ITEM_QUANTITY = ExportColumn(("quantity",), lost="item quantities")
+ITEM_ASIN = ExportColumn(("asin",), lost="item ASINs")
+ITEM_ORDER_DATE = ExportColumn(("order date",), lost="dates for items whose orders are not imported yet")
+ITEM_CATEGORY = ExportColumn(("category",))
+ITEM_URL = ExportColumn(("item url",))
+
+ORDERS_COLUMNS = (ORDER_ID, ORDER_URL, ORDER_DATE, ORDER_TOTAL, ORDER_PAYMENTS, ORDER_REFUND, ORDER_TAX,
+                  ORDER_SHIPPING, ORDER_ITEMS)
+ITEMS_COLUMNS = (ORDER_ID, ORDER_URL, ITEM_DESCRIPTION, ITEM_PRICE, ITEM_QUANTITY, ITEM_ASIN, ITEM_ORDER_DATE,
+                 ITEM_CATEGORY, ITEM_URL)
+
+
+def _cell(row: dict, column: ExportColumn) -> str:
+    """The row's value for ``column``, stripped: the first of its names present and non-blank, else ``""``."""
+    for name in column.names:
+        value = (row.get(name) or "").strip()
+        if value:
+            return value
+    return ""
 
 
 def is_footer_row(row: dict) -> bool:
     """AZAD appends a spreadsheet footer whose numeric cells are ``=SUBTOTAL(...)`` formulas and whose
     order id is blank. Skip any row with no order id or a formula in a cell."""
-    order_id = (row.get("order id") or "").strip()
+    order_id = _cell(row, ORDER_ID)
     if not order_id or order_id.startswith("="):
         return True
     return any(isinstance(v, str) and v.strip().startswith("=") for v in row.values())
@@ -188,15 +250,15 @@ def parse_order_rows(rows: list[dict]) -> list[AmazonOrder]:
             continue
         orders.append(
             AmazonOrder(
-                order_id=row["order id"].strip(),
-                order_date=(row.get("date") or "").strip() or None,
-                total=parse_money(row.get("total")),
-                tax=parse_money(row.get("tax")),
-                shipping=parse_money(row.get("shipping")),
-                refund=parse_money(row.get("refund")),
-                order_url=(row.get("order url") or "").strip() or None,
-                items_summary=(row.get("items") or "").strip() or None,
-                payment_legs=parse_payments(row.get("payments")),
+                order_id=_cell(row, ORDER_ID),
+                order_date=_cell(row, ORDER_DATE) or None,
+                total=parse_money(_cell(row, ORDER_TOTAL)),
+                tax=parse_money(_cell(row, ORDER_TAX)),
+                shipping=parse_money(_cell(row, ORDER_SHIPPING)),
+                refund=parse_money(_cell(row, ORDER_REFUND)),
+                order_url=_cell(row, ORDER_URL) or None,
+                items_summary=_cell(row, ORDER_ITEMS) or None,
+                payment_legs=parse_payments(_cell(row, ORDER_PAYMENTS)),
                 has_order_detail=True,
             )
         )
@@ -210,16 +272,15 @@ def parse_item_rows(rows: list[dict]) -> dict[str, list[AmazonItem]]:
         row = _normalize_row(raw)
         if is_footer_row(row):
             continue
-        order_id = row["order id"].strip()
-        by_order.setdefault(order_id, []).append(
+        by_order.setdefault(_cell(row, ORDER_ID), []).append(
             AmazonItem(
-                description=(row.get("description") or "").strip(),
-                price=parse_money(row.get("price")),
-                category=(row.get("category") or "").strip() or None,
-                asin=(row.get("ASIN") or "").strip() or None,
-                quantity=parse_quantity(row.get("quantity")),
-                item_url=(row.get("item url") or "").strip() or None,
-                order_date=(row.get("order date") or "").strip() or None,
+                description=_cell(row, ITEM_DESCRIPTION),
+                price=parse_money(_cell(row, ITEM_PRICE)),
+                category=_cell(row, ITEM_CATEGORY) or None,
+                asin=_cell(row, ITEM_ASIN) or None,
+                quantity=parse_quantity(_cell(row, ITEM_QUANTITY)),
+                item_url=_cell(row, ITEM_URL) or None,
+                order_date=_cell(row, ITEM_ORDER_DATE) or None,
             )
         )
     return by_order
@@ -327,31 +388,93 @@ def merge(
 # Thin source front-end: text → (kind, rows)
 # --------------------------------------------------------------------------------------------------
 
-# Header signatures that identify which export a file is. The items export is distinguished by its
-# per-item columns (ASIN / description / price); the orders export by its charge columns (payments /
-# total). A future combined or pasted source is just another front-end producing the same rows.
-_ITEMS_MARKERS = {"asin", "description", "price"}
-_ORDERS_MARKERS = {"payments", "total"}
+# Every AZAD export, orders or items, carries these two; together they are what says "this is an AZAD
+# export" before anything says which one or whether its layout is one this module reads. Mirrored by the
+# front end's `lib/amazonDetect.js`, which routes a file dropped on the CSV importer by the same test —
+# deliberately this loose one, so a layout the server cannot read still reaches the Amazon form and is
+# told what is missing, instead of being taken for a bank CSV.
+AZAD_SIGNATURE = frozenset({"order id", "order url"})
+
+
+def _names(columns) -> set[str]:
+    return {name for column in columns for name in column.names}
+
+
+# What tells the two exports apart: the headers only one of them uses.
+_ORDERS_ONLY = _names(ORDERS_COLUMNS) - _names(ITEMS_COLUMNS)
+_ITEMS_ONLY = _names(ITEMS_COLUMNS) - _names(ORDERS_COLUMNS)
+
+
+@dataclass
+class ExportRead:
+    """What :func:`read_export` makes of a file. ``is_azad`` says the header is an AZAD export's at all;
+    ``kind`` is ``'orders'`` or ``'items'`` when it can tell which. ``missing_required`` names the columns
+    the kind cannot import without (header names, as an AZAD release that has them spells them), and
+    ``lost`` what an import goes without because an optional column is missing."""
+
+    kind: Optional[str]
+    rows: list[dict]
+    is_azad: bool = False
+    missing_required: list[str] = field(default_factory=list)
+    lost: list[str] = field(default_factory=list)
+
+    @property
+    def importable(self) -> bool:
+        return self.kind is not None and not self.missing_required
+
+    def problem(self) -> Optional[str]:
+        """Why an AZAD export cannot be imported, as a sentence for the person holding the file; ``None``
+        when it can (or when it is not an AZAD export at all — that sentence is the caller's)."""
+        if not self.is_azad or self.importable:
+            return None
+        if self.kind is None:
+            return ("This looks like an AZAD export, but not like its orders or its items file. "
+                    "AZAD may have changed its export format.")
+        columns = _join([f'"{name}"' for name in self.missing_required], "or")
+        return (f"This looks like an AZAD {self.kind} export, but it has no {columns} column, which an "
+                "import needs. AZAD may have changed its export format.")
+
+    def note(self) -> Optional[str]:
+        """What an import of this file goes without, as a sentence; ``None`` when nothing is missing."""
+        if not self.importable or not self.lost:
+            return None
+        return f"No {_join(self.lost, 'or')}: this file has no column for them."
+
+
+def _join(parts: list[str], conjunction: str) -> str:
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} {conjunction} {parts[-1]}"
+
+
+def check_header(headers: list[str]) -> ExportRead:
+    """Classify an export by its header row (see :class:`ExportRead`), without its rows."""
+    cols = {_clean_key(h).lower() for h in headers}
+    if not AZAD_SIGNATURE <= cols:
+        return ExportRead(kind=None, rows=[])
+    orders_score, items_score = len(cols & _ORDERS_ONLY), len(cols & _ITEMS_ONLY)
+    if orders_score == items_score:
+        return ExportRead(kind=None, rows=[], is_azad=True)
+    kind, columns = ("orders", ORDERS_COLUMNS) if orders_score > items_score else ("items", ITEMS_COLUMNS)
+    absent = [column for column in columns if not cols.intersection(column.names)]
+    return ExportRead(
+        kind=kind, rows=[], is_azad=True,
+        missing_required=[column.names[0] for column in absent if column.required],
+        lost=[column.lost for column in absent if not column.required and column.lost],
+    )
 
 
 def sniff_kind(headers: list[str]) -> Optional[str]:
-    """Classify an export by its header row: ``'orders'``, ``'items'``, or ``None`` if unrecognized."""
-    cols = {_clean_key(h).lower() for h in headers}
-    if _ITEMS_MARKERS.issubset(cols):
-        return "items"
-    if _ORDERS_MARKERS.issubset(cols):
-        return "orders"
-    return None
+    """``'orders'`` or ``'items'`` for a header this module can import, else ``None``."""
+    found = check_header(headers)
+    return found.kind if found.importable else None
 
 
-def read_export(text: str) -> tuple[Optional[str], list[dict]]:
-    """The thin front-end: decode CSV text into ``(kind, rows)`` where ``kind`` is ``'orders'`` or
-    ``'items'`` (or ``None`` if the header matches neither). Rows are raw dicts; the core parses them."""
+def read_export(text: str) -> ExportRead:
+    """The thin front-end: decode CSV text into an :class:`ExportRead`. Rows are raw dicts; the core
+    parses them."""
     reader = csv.DictReader(io.StringIO(text))
-    headers = [_clean_key(h) for h in (reader.fieldnames or [])]
-    kind = sniff_kind(headers)
-    rows = [dict(r) for r in reader]
-    return kind, rows
+    found = check_header(reader.fieldnames or [])
+    found.rows = [dict(r) for r in reader]
+    return found
 
 
 # The inverse of the router's `_order_evidence` item lines. That formatter is the only place an order's

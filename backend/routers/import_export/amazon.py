@@ -35,6 +35,7 @@ import uuid
 from collections import Counter
 from datetime import date
 from urllib.parse import urlsplit
+from dataclasses import dataclass, field
 from typing import NamedTuple, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -904,6 +905,7 @@ def run_amazon_import(
     apply_categorization: bool = True,
     file_hashes: Optional[list[dict]] = None,
     profile_id: Optional[str] = None,
+    format_notes: Optional[dict] = None,
 ) -> dict:
     """Import a drop of parsed Amazon orders, split into **one batch (card) per source file** rather than one
     card for the whole drop: orders are grouped by the file they came from (``source_file_hash``), and each
@@ -917,7 +919,9 @@ def run_amazon_import(
     single ``batch_id`` at top level (``None`` when the drop produced several cards). ``file_hashes``
     (``{filename, hash}`` per taken file) is persisted per card so a later upload of the same file is
     recognized and skipped (see ``_imported_amazon_file_hashes``); a file with any discarded rows is left
-    re-importable across the whole drop, not just within one card."""
+    re-importable across the whole drop, not just within one card. ``format_notes`` (``hash →
+    {filename, message}``, :class:`AmazonDrop`) is persisted on the card each file fed, whatever became of
+    its hash, so the card says what its file was imported without."""
     # Group by the source file's content hash, preserving first-seen order so cards list in upload order.
     groups: dict = {}
     for order in orders:
@@ -941,15 +945,18 @@ def run_amazon_import(
                       if "discarded" in info["kinds"]}
     persistable = [f for f in (file_hashes or []) if f.get("hash") and f["hash"] not in discard_hashes]
 
+    notes = format_notes or {}
     for res in batch_results:
         touched = set(res["file_outcomes"].keys())
         # Persist each taken file's hash on every card its rows fed (so undoing a card frees exactly the files
         # it took); a hash matched to no card is pinned to the first so the drop as a whole still remembers it.
         attributed = [f for f in persistable if f["hash"] in touched]
-        _persist_batch_snapshot(conn, res, attributed)
+        _persist_batch_snapshot(conn, res, attributed, [note for h, note in notes.items() if h in touched])
     orphans = [f for f in persistable if not any(f["hash"] in res["file_outcomes"] for res in batch_results)]
-    if orphans and batch_results:
-        _persist_batch_snapshot(conn, batch_results[0], orphans, append=True)
+    orphan_notes = [note for h, note in notes.items()
+                    if not any(h in res["file_outcomes"] for res in batch_results)]
+    if (orphans or orphan_notes) and batch_results:
+        _persist_batch_snapshot(conn, batch_results[0], orphans, orphan_notes, append=True)
 
     # Fold an empty items-only card into the orders card that holds its matching orders — so a split
     # items↔orders import ends on one card, labeled with both files, exactly as a combined drop would. Both
@@ -1012,17 +1019,21 @@ def run_amazon_import(
     }
 
 
-def _persist_batch_snapshot(conn: sqlite3.Connection, res: dict, file_hashes: list[dict], *, append: bool = False) -> None:
+def _persist_batch_snapshot(conn: sqlite3.Connection, res: dict, file_hashes: list[dict],
+                            format_notes: Optional[list[dict]] = None, *, append: bool = False) -> None:
     """Persist a card's investigable ``import_summary`` + the per-file content hashes it took, so the file
     card and the import-detail report can show the outcome on a later page load (the counts otherwise live
     only in the endpoint's return value → the notice shown as the import lands). ``append`` merges extra hashes into an
-    already-written snapshot (for a file that fed no card's rows but still belongs to the drop)."""
+    already-written snapshot (for a file that fed no card's rows but still belongs to the drop).
+    ``format_notes`` are the ``{filename, message}`` notes of the files this card took (see
+    :class:`AmazonDrop`)."""
     if append:
         row = conn.execute("SELECT config_snapshot FROM import_batch WHERE id = ?", (res["batch_id"],)).fetchone()
         snap = json.loads(row["config_snapshot"]) if row and row["config_snapshot"] else {}
         existing = snap.get("amazon_file_hashes") or []
         seen = {f["hash"] for f in existing}
         snap["amazon_file_hashes"] = existing + [f for f in file_hashes if f["hash"] not in seen]
+        _add_format_notes(snap, format_notes)
     else:
         snap = {IMPORT_SUMMARY_KEY: {**res["counts"],
                                      "enriched_items": res["enriched_items"],
@@ -1036,7 +1047,22 @@ def _persist_batch_snapshot(conn: sqlite3.Connection, res: dict, file_hashes: li
                 # Per-file content hashes (kept out of import_summary — provenance, not outcome), so a
                 # re-uploaded file is recognized and skipped instead of re-processed as all-duplicates.
                 "amazon_file_hashes": [{"filename": f["filename"], "hash": f["hash"]} for f in file_hashes]}
+        _add_format_notes(snap, format_notes)
     conn.execute("UPDATE import_batch SET config_snapshot = ? WHERE id = ?", (json.dumps(snap), res["batch_id"]))
+
+
+# What a card's files were imported without (`AmazonDrop.format_notes`), kept in the snapshot beside the
+# hashes rather than in `import_summary`: it describes the file, not the import's outcome.
+FORMAT_NOTES_KEY = "amazon_format_notes"
+
+
+def _add_format_notes(snap: dict, notes: Optional[list[dict]]) -> None:
+    """Append ``notes`` to the snapshot's format notes, once per file."""
+    existing = snap.get(FORMAT_NOTES_KEY) or []
+    have = {n.get("filename") for n in existing}
+    added = [n for n in notes or [] if n.get("filename") not in have]
+    if added:
+        snap[FORMAT_NOTES_KEY] = existing + added
 
 
 def _merge_items_card_into_orders(conn: sqlite3.Connection, *, items_card_id: str, items_filename: Optional[str],
@@ -1085,6 +1111,8 @@ def _merge_items_card_into_orders(conn: sqlite3.Connection, *, items_card_id: st
     # the items card would drop that provenance. A no-op for the parked direction (a parked card enriched
     # nothing); the resolved discards / order counts are deliberately not carried (the orders card owns them).
     _merge_enrichment_summary(snap, _summary_of(items_card["config_snapshot"]))
+    # The items file's format note describes a file the orders card now carries.
+    _add_format_notes(snap, safe_json_dict(items_card["config_snapshot"]).get(FORMAT_NOTES_KEY))
     conn.execute("UPDATE import_batch SET filename = ?, config_snapshot = ? WHERE id = ?",
                  (merged_filename, json.dumps(snap), orders_card_id))
     # The orders card now carries both files, so undoing it undoes the items file too: its parked rows have
@@ -1741,6 +1769,7 @@ def amazon_import_detail(conn: sqlite3.Connection, batch_id: str) -> dict:
         "items_discarded": summary.get("discarded_items") or [],
         "duplicate_orders": _duplicate_rows(summary.get("duplicate_orders")),
         "payments": payments,
+        "format_notes": (snap.get(FORMAT_NOTES_KEY) or []) if isinstance(snap, dict) else [],
     }
 
 
@@ -2795,16 +2824,38 @@ def _restore_charge(conn: sqlite3.Connection, charge_id: str, prior: dict) -> No
     restore_review_flag(conn, charge_id, prior)
 
 
-async def _read_amazon_uploads(files, known_files: "dict | None" = None):
-    """Decode + parse the uploaded AZAD files into
-    ``(orders, items_by_order, names, unrecognized, skipped, file_hashes)``. Shared by the scan and
-    import endpoints; files are sniffed by header, so upload order and file names don't matter.
+@dataclass
+class AmazonDrop:
+    """What reading a drop of AZAD files found (:func:`read_amazon_exports`).
+
+    ``names`` and ``file_hashes`` (``{filename, hash}``) list only the files taken. A file that is not an
+    AZAD export at all is in ``unrecognized``; one that is, in a layout this version cannot import, is in
+    ``unsupported`` as ``{filename, message}`` instead, because "not an Amazon export" sends its owner
+    looking for the wrong file when what changed is AZAD. ``format_notes`` maps a taken file's hash to
+    ``{filename, message}`` saying what it is imported without (an optional column it lacks).
+    ``skipped`` is described on :func:`read_amazon_exports`."""
+
+    orders: list[AmazonOrder] = field(default_factory=list)
+    items_by_order: dict[str, list[AmazonItem]] = field(default_factory=dict)
+    names: list[str] = field(default_factory=list)
+    unrecognized: list[str] = field(default_factory=list)
+    unsupported: list[dict] = field(default_factory=list)
+    skipped: list[dict] = field(default_factory=list)
+    file_hashes: list[dict] = field(default_factory=list)
+    format_notes: dict[str, dict] = field(default_factory=dict)
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.orders and not self.items_by_order
+
+
+async def _read_amazon_uploads(files, known_files: "dict | None" = None) -> AmazonDrop:
+    """Decode + parse the uploaded AZAD files into an :class:`AmazonDrop`. Shared by the scan and import
+    endpoints; files are sniffed by header, so upload order and file names don't matter.
 
     Each file is content-hashed and one whose hash has been seen already is **skipped** rather than
     re-processed into a confusing all-duplicates batch. ``known_files`` maps a hash a *completed* import
-    already took to its ``{filename, batch_id}`` (see :func:`_imported_amazon_file_hashes`). ``file_hashes``
-    carries ``{filename, hash}`` for the files actually taken, for the batch to persist; ``names`` likewise
-    lists only the files taken."""
+    already took to its ``{filename, batch_id}`` (see :func:`_imported_amazon_file_hashes`)."""
     named_texts = []
     for upload in files:
         content = await read_import_upload(upload)
@@ -2816,9 +2867,10 @@ async def _read_amazon_uploads(files, known_files: "dict | None" = None):
     return read_amazon_exports(named_texts, known_files)
 
 
-def read_amazon_exports(named_texts, known_files: "dict | None" = None):
-    """The decoding-free half of `_read_amazon_uploads`: `(filename, text)` pairs in, the same six-tuple
-    out. Kept separate so an in-process caller (the demo loader) parses files exactly as an upload is.
+def read_amazon_exports(named_texts, known_files: "dict | None" = None) -> AmazonDrop:
+    """The decoding-free half of `_read_amazon_uploads`: `(filename, text)` pairs in, the same
+    :class:`AmazonDrop` out. Kept separate so an in-process caller (the demo loader) parses files exactly
+    as an upload is.
 
     A skipped file is reported as ``{filename, reason, matched_filename, matched_batch_id}``, because the
     two ways a hash repeats need different sentences and only one of them is about a past import: a file
@@ -2826,12 +2878,7 @@ def read_amazon_exports(named_texts, known_files: "dict | None" = None):
     named), while a second copy of a file *inside this same drop* was never imported at all
     (``reason='duplicate_in_drop'``, naming the copy that was taken). Reporting both as "already imported"
     sent a reader looking in the ledger for rows that were never created."""
-    orders: list[AmazonOrder] = []
-    items_by_order: dict[str, list[AmazonItem]] = {}
-    names: list[str] = []
-    unrecognized: list[str] = []
-    skipped: list[dict] = []
-    file_hashes: list[dict] = []
+    drop = AmazonDrop()
     known = dict(known_files or {})
     # Hash → the name it was taken under earlier *in this drop*, which is what a within-drop duplicate
     # is told to look at. Kept apart from `known` so the two reasons stay distinguishable.
@@ -2841,37 +2888,44 @@ def read_amazon_exports(named_texts, known_files: "dict | None" = None):
         content_hash = make_import_file_hash(text)
         if content_hash in known:
             prior = known[content_hash]
-            skipped.append({"filename": filename, "reason": "already_imported",
-                            "matched_filename": prior.get("filename"),
-                            "matched_batch_id": prior.get("batch_id")})
+            drop.skipped.append({"filename": filename, "reason": "already_imported",
+                                 "matched_filename": prior.get("filename"),
+                                 "matched_batch_id": prior.get("batch_id")})
             continue
         if content_hash in taken_here:
-            skipped.append({"filename": filename, "reason": "duplicate_in_drop",
-                            "matched_filename": taken_here[content_hash],
-                            "matched_batch_id": None})
+            drop.skipped.append({"filename": filename, "reason": "duplicate_in_drop",
+                                 "matched_filename": taken_here[content_hash],
+                                 "matched_batch_id": None})
             continue
-        kind, rows = read_export(text)
+        export = read_export(text)
+        if not export.importable:
+            problem = export.problem()
+            if problem:
+                drop.unsupported.append({"filename": filename, "message": problem})
+            else:
+                drop.unrecognized.append(raw_filename or "(unnamed)")
+            continue
         # Tag each parsed row with the file it came from so the import-detail report can answer
         # "which file did this order / discarded item come from?".
-        if kind == "orders":
-            parsed = parse_order_rows(rows)
+        if export.kind == "orders":
+            parsed = parse_order_rows(export.rows)
             for order in parsed:
                 order.source_file = filename
                 order.source_file_hash = content_hash
-            orders.extend(parsed)
-        elif kind == "items":
-            for order_id, items in parse_item_rows(rows).items():
+            drop.orders.extend(parsed)
+        else:
+            for order_id, items in parse_item_rows(export.rows).items():
                 for item in items:
                     item.source_file = filename
                     item.source_file_hash = content_hash
-                items_by_order.setdefault(order_id, []).extend(items)
-        else:
-            unrecognized.append(raw_filename or "(unnamed)")
-            continue
-        names.append(filename)
+                drop.items_by_order.setdefault(order_id, []).extend(items)
+        note = export.note()
+        if note:
+            drop.format_notes[content_hash] = {"filename": filename, "message": note}
+        drop.names.append(filename)
         taken_here[content_hash] = filename
-        file_hashes.append({"filename": filename, "hash": content_hash})
-    return orders, items_by_order, names, unrecognized, skipped, file_hashes
+        drop.file_hashes.append({"filename": filename, "hash": content_hash})
+    return drop
 
 
 def _imported_amazon_file_hashes(conn: sqlite3.Connection) -> dict:
@@ -2947,16 +3001,18 @@ async def amazon_scan_endpoint(
     what an import would take."""
     with get_db() as conn:
         known = _imported_amazon_file_hashes(conn)
-    orders, items_by_order, names, unrecognized, skipped, _hashes = await _read_amazon_uploads(files, known)
+    drop = await _read_amazon_uploads(files, known)
     with get_db() as conn:
-        instruments = _scan_instruments(conn, orders, account_id)
+        instruments = _scan_instruments(conn, drop.orders, account_id)
     return {
         "instruments": instruments,
-        "order_count": len(orders),
-        "has_items": bool(items_by_order),
-        "names": names,
-        "unrecognized_files": unrecognized,
-        "skipped_uploads": skipped,
+        "order_count": len(drop.orders),
+        "has_items": bool(drop.items_by_order),
+        "names": drop.names,
+        "unrecognized_files": drop.unrecognized,
+        "unsupported_files": drop.unsupported,
+        "format_notes": list(drop.format_notes.values()),
+        "skipped_uploads": drop.skipped,
     }
 
 
@@ -2979,29 +3035,36 @@ async def amazon_import_endpoint(
         require_no_pending_restore(conn, "importing")
         known = _imported_amazon_file_hashes(conn)
 
-    orders, items_by_order, names, unrecognized, skipped, file_hashes = await _read_amazon_uploads(files, known)
-    if not orders and not items_by_order:
-        if skipped:
+    drop = await _read_amazon_uploads(files, known)
+    if drop.is_empty:
+        if drop.skipped:
             # Every usable file was skipped — nothing to do, and deliberately *no new batch* (the files
             # already have their cards). The import form's host reports it from this summary.
             return {"batch_id": None, "batches": [], "order_count": 0, "counts": {}, "instruments": [],
-                    "skipped_uploads": skipped, "unrecognized_files": unrecognized}
+                    "skipped_uploads": drop.skipped, "unrecognized_files": drop.unrecognized,
+                    "unsupported_files": drop.unsupported}
         raise HTTPException(status_code=400, detail={
             "code": "unrecognized_files",
-            "message": "None of the uploaded files looked like an Amazon orders or items export.",
-            "unrecognized": unrecognized,
+            # One unreadable AZAD file is the usual case (a new release), and its own sentence says what
+            # changed; anything else gets the general one.
+            "message": (drop.unsupported[0]["message"] if len(drop.unsupported) == 1 and not drop.unrecognized
+                        else "None of the uploaded files could be imported as an Amazon orders or items export."),
+            "unrecognized": drop.unrecognized,
+            "unsupported": drop.unsupported,
         })
 
-    merged = merge(orders, items_by_order)
+    merged = merge(drop.orders, drop.items_by_order)
     with get_db() as conn:
         if not conn.execute("SELECT 1 FROM account WHERE id = ?", (account_id,)).fetchone():
             raise HTTPException(status_code=400, detail="Unknown account")
         summary = run_amazon_import(
-            conn, merged, account_id=account_id, filename=", ".join(names) or "amazon",
-            apply_categorization=apply_categorization, file_hashes=file_hashes,
+            conn, merged, account_id=account_id, filename=", ".join(drop.names) or "amazon",
+            apply_categorization=apply_categorization, file_hashes=drop.file_hashes,
+            format_notes=drop.format_notes,
         )
-    summary["unrecognized_files"] = unrecognized
-    summary["skipped_uploads"] = skipped
+    summary["unrecognized_files"] = drop.unrecognized
+    summary["unsupported_files"] = drop.unsupported
+    summary["skipped_uploads"] = drop.skipped
     return summary
 
 

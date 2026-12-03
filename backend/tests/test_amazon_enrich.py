@@ -804,18 +804,17 @@ class AmazonOrdersTests(unittest.TestCase):
         # The skip names the card that covers it, which is what the notice tells the reader to look at.
         import asyncio
         from backend.routers.import_export.amazon import _imported_amazon_file_hashes, _read_amazon_uploads
-        orders, _items, names, _unrec, skipped, hashes = asyncio.run(
-            _read_amazon_uploads([self._Upload("2016-orders.csv", self._ORDERS_CSV)]))
+        drop = asyncio.run(_read_amazon_uploads([self._Upload("2016-orders.csv", self._ORDERS_CSV)]))
+        orders, names, skipped, hashes = drop.orders, drop.names, drop.skipped, drop.file_hashes
         self.assertEqual((names, skipped, len(hashes)), (["2016-orders.csv"], [], 1))
         with self._use_db_path(), get_db() as conn:
             summary = run_amazon_import(conn, orders, account_id="amazon", filename="2016-orders.csv",
                                         file_hashes=hashes)
             known = _imported_amazon_file_hashes(conn)
         self.assertEqual(set(known), {hashes[0]["hash"]})
-        orders2, _i2, names2, _u2, skipped2, hashes2 = asyncio.run(
-            _read_amazon_uploads([self._Upload("2016-orders copy.csv", self._ORDERS_CSV)], known))
-        self.assertEqual((orders2, names2, hashes2), ([], [], []))
-        self.assertEqual(skipped2, [{"filename": "2016-orders copy.csv", "reason": "already_imported",
+        drop2 = asyncio.run(_read_amazon_uploads([self._Upload("2016-orders copy.csv", self._ORDERS_CSV)], known))
+        self.assertEqual((drop2.orders, drop2.names, drop2.file_hashes), ([], [], []))
+        self.assertEqual(drop2.skipped, [{"filename": "2016-orders copy.csv", "reason": "already_imported",
                                      "matched_filename": "2016-orders.csv",
                                      "matched_batch_id": summary["batch_id"]}])
 
@@ -826,12 +825,12 @@ class AmazonOrdersTests(unittest.TestCase):
         # an export saved twice under two names (an items file holding the orders export) looks like.
         import asyncio
         from backend.routers.import_export.amazon import _read_amazon_uploads
-        _orders, _items, names, _unrec, skipped, hashes = asyncio.run(
+        drop = asyncio.run(
             _read_amazon_uploads([self._Upload("a.csv", self._ORDERS_CSV), self._Upload("a (1).csv", self._ORDERS_CSV)]))
-        self.assertEqual(names, ["a.csv"])
-        self.assertEqual(skipped, [{"filename": "a (1).csv", "reason": "duplicate_in_drop",
+        self.assertEqual(drop.names, ["a.csv"])
+        self.assertEqual(drop.skipped, [{"filename": "a (1).csv", "reason": "duplicate_in_drop",
                                     "matched_filename": "a.csv", "matched_batch_id": None}])
-        self.assertEqual(len(hashes), 1)
+        self.assertEqual(len(drop.file_hashes), 1)
 
     def test_a_card_with_no_rows_still_records_the_account_it_was_imported_into(self):
         # An items-only card creates no transactions, so the account cannot be read back from the ledger
@@ -1009,20 +1008,24 @@ class AmazonOrdersTests(unittest.TestCase):
         # The mirror of the parked case: orders imported first, then a *separate* items file that enriches
         # those existing orders. The empty items card folds into the orders card — one card, both files,
         # both hashes remembered — the same end state as a combined drop.
-        from backend.routers.import_export.amazon import _imported_amazon_file_hashes
+        from backend.routers.import_export.amazon import _imported_amazon_file_hashes, amazon_import_detail
         order = _cash_order(order_id="A-1"); order.items = []; order.has_item_detail = False
         order.source_file = "orders.csv"; order.source_file_hash = "H-O"
         items = {"A-1": [AmazonItem(description="Air Widget", asin="B0AAA", source_file="items.csv", source_file_hash="H-I")]}
         with self._use_db_path(), get_db() as conn:
             run_amazon_import(conn, [order], account_id="amazon", filename="orders.csv",
                               file_hashes=[{"filename": "orders.csv", "hash": "H-O"}])
+            note = {"filename": "items.csv", "message": "No item prices: this file has no column for them."}
             result = run_amazon_import(conn, merge([], items), account_id="amazon", filename="items.csv",
-                                       file_hashes=[{"filename": "items.csv", "hash": "H-I"}])
+                                       file_hashes=[{"filename": "items.csv", "hash": "H-I"}],
+                                       format_notes={"H-I": note})
             self.assertEqual(result["counts"]["items_enriched"], 1)
             self.assertEqual([b["filename"] for b in result["batches"]], ["orders.csv, items.csv"])
-            cards = conn.execute("SELECT filename FROM import_batch WHERE source_kind = ?", (BATCH_SOURCE_KIND,)).fetchall()
+            cards = conn.execute("SELECT id, filename FROM import_batch WHERE source_kind = ?", (BATCH_SOURCE_KIND,)).fetchall()
             self.assertEqual([c["filename"] for c in cards], ["orders.csv, items.csv"])   # one card
             self.assertEqual(set(_imported_amazon_file_hashes(conn)), {"H-O", "H-I"})   # both files remembered
+            # The items file's note describes a file the surviving card now carries.
+            self.assertEqual(amazon_import_detail(conn, cards[0]["id"])["format_notes"], [note])
 
     def test_items_enriching_two_orders_cards_stays_separate(self):
         # An items file that enriches orders spread across two separate orders cards can't be folded into a

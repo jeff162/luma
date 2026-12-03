@@ -20,6 +20,7 @@ from backend.services.amazon_import import (
     parse_money,
     parse_order_rows,
     parse_payments,
+    check_header,
     read_export,
     sniff_kind,
 )
@@ -27,6 +28,10 @@ from backend.services.amazon_import import (
 # Fabricated header rows matching the real export column order.
 ORDERS_HEADER = "﻿order id,order url,items,to,date,total,shipping,shipping_refund,gift,tax,refund,payments"
 ITEMS_HEADER = "﻿order id,order url,order date,quantity,description,item url,price,subscribe & save,ASIN,category"
+# The newer items export splits `price` into `unit price` and `total price`.
+SPLIT_PRICE_ITEMS_HEADER = (
+    "﻿order id,order url,order date,quantity,description,item url,unit price,total price,subscribe & save,ASIN,category"
+)
 
 
 class ParseMoneyTests(unittest.TestCase):
@@ -161,29 +166,98 @@ class MergeTests(unittest.TestCase):
         self.assertFalse(merged["O3"].has_item_detail)
 
 
-class SourceSniffTests(unittest.TestCase):
+# Every export layout an AZAD release has produced, each with one row and what it must parse to. A new
+# release's layout is added here, so supporting it cannot stop an older one (still in use by anyone whose
+# browser has not updated the extension) from reading.
+LAYOUTS = [
+    ("orders", ORDERS_HEADER,
+     "111-0000000-0000001,https://x,Widget A; ,Test User,2024-12-22,9.55,0,,,0.56,,"
+     "Test Card ending in 4321: 2024-12-22: $9.55; "),
+    ("items, single price column", ITEMS_HEADER,
+     "111-0000000-0000002,https://x,2024-11-19,2,Air Widget,https://u,$34.99,0,B0AAA,Electronics"),
+    ("items, unit and total price columns", SPLIT_PRICE_ITEMS_HEADER,
+     "111-0000000-0000002,https://x,2024-11-19,2,Air Widget,https://u,$34.99,,0,B0AAA,Electronics"),
+]
+
+
+class ExportLayoutTests(unittest.TestCase):
+    def test_every_known_layout_reads_in_full(self):
+        for label, header, row in LAYOUTS:
+            with self.subTest(label):
+                export = read_export(header + "\n" + row + "\n")
+                self.assertTrue(export.importable)
+                self.assertEqual((export.missing_required, export.lost, export.note()), ([], [], None))
+                if export.kind == "orders":
+                    order = parse_order_rows(export.rows)[0]
+                    self.assertEqual((order.order_id, order.order_date, order.total, order.order_url),
+                                     ("111-0000000-0000001", "2024-12-22", 9.55, "https://x"))
+                    self.assertEqual(order.payment_legs[0].last4, "4321")
+                else:
+                    item = parse_item_rows(export.rows)["111-0000000-0000002"][0]
+                    self.assertEqual((item.description, item.price, item.quantity, item.asin, item.order_date),
+                                     ("Air Widget", 34.99, 2, "B0AAA", "2024-11-19"))
+
     def test_sniff_kind(self):
         self.assertEqual(sniff_kind(ORDERS_HEADER.split(",")), "orders")
         self.assertEqual(sniff_kind(ITEMS_HEADER.split(",")), "items")
         self.assertIsNone(sniff_kind(["date", "amount", "description"]))
 
-    def test_read_export_orders(self):
-        text = ORDERS_HEADER + "\n" + \
-            '111-0000000-0000001,https://x,Widget A; ,Test User,2024-12-22,9.55,0,,,0.56,,Test Card ending in 4321: 2024-12-22: $9.55; \n'
-        kind, rows = read_export(text)
-        self.assertEqual(kind, "orders")
-        self.assertEqual(len(rows), 1)
-        # BOM on the first header is stripped so the key is usable.
-        orders = parse_order_rows(rows)
-        self.assertEqual(orders[0].order_id, "111-0000000-0000001")
+    def test_headers_match_whatever_their_case(self):
+        export = read_export(ITEMS_HEADER.upper() + "\n" + LAYOUTS[1][2] + "\n")
+        self.assertEqual(export.kind, "items")
+        self.assertEqual(parse_item_rows(export.rows)["111-0000000-0000002"][0].asin, "B0AAA")
 
-    def test_read_export_items(self):
-        text = ITEMS_HEADER + "\n" + \
-            "111-0000000-0000002,https://x,2024-11-19,1,Air Widget,https://u,$34.99,0,B0AAA,Electronics›Widgets\n"
-        kind, rows = read_export(text)
-        self.assertEqual(kind, "items")
-        by_order = parse_item_rows(rows)
-        self.assertEqual(by_order["111-0000000-0000002"][0].price, 34.99)
+    def test_split_price_columns_read_as_the_old_price(self):
+        # The newer export fills only one of the two for a larger quantity; whichever it is, it is the
+        # figure the single `price` column carried.
+        text = SPLIT_PRICE_ITEMS_HEADER + "\n" + \
+            "111-0000000-0000003,https://x,2024-11-19,1,Air Widget,https://u,$34.99,$34.99,0,B0AAA,Electronics\n" + \
+            "111-0000000-0000003,https://x,2024-11-19,2,Widget Picks,https://u,$5.32,,0,B0BBB,Health\n" + \
+            "111-0000000-0000003,https://x,2024-11-19,3,Loose Widgets,https://u,,$4.50,0,B0CCC,Grocery\n" + \
+            "111-0000000-0000003,https://x,2024-11-19,,Unpriced Widget,https://u,,,0,B0DDD,Grocery\n"
+        export = read_export(text)
+        self.assertEqual(export.kind, "items")
+        items = parse_item_rows(export.rows)["111-0000000-0000003"]
+        self.assertEqual([i.price for i in items], [34.99, 5.32, 4.50, None])
+
+
+class ExportLayoutDriftTests(unittest.TestCase):
+    """What a release that renamed or dropped a column gets: an import with a note when nothing in the
+    ledger depends on the column, and a refusal naming it when something does."""
+
+    @staticmethod
+    def _without(header: str, *columns: str) -> list[str]:
+        return [c for c in header.split(",") if c.lstrip("\ufeff") not in columns]
+
+    def test_a_missing_optional_column_imports_with_a_note(self):
+        found = check_header(self._without(ITEMS_HEADER, "price", "quantity"))
+        self.assertTrue(found.importable)
+        self.assertEqual(found.lost, ["item prices", "item quantities"])
+        self.assertEqual(found.note(), "No item prices or item quantities: this file has no column for them.")
+
+    def test_a_column_nothing_reads_is_not_worth_a_note(self):
+        found = check_header(self._without(ITEMS_HEADER, "category", "item url"))
+        self.assertTrue(found.importable)
+        self.assertIsNone(found.note())
+
+    def test_a_missing_required_column_refuses_and_names_it(self):
+        found = check_header(self._without(ORDERS_HEADER, "refund"))
+        self.assertEqual((found.kind, found.importable, found.missing_required), ("orders", False, ["refund"]))
+        self.assertIn('AZAD orders export, but it has no "refund" column', found.problem())
+        self.assertIsNone(sniff_kind(self._without(ORDERS_HEADER, "refund")))
+
+    def test_an_azad_export_of_neither_kind_says_so(self):
+        found = check_header(["order id", "order url", "something new"])
+        self.assertTrue(found.is_azad)
+        self.assertIsNone(found.kind)
+        self.assertIn("not like its orders or its items file", found.problem())
+
+    def test_a_file_without_the_azad_signature_is_not_claimed(self):
+        # Even with every items column: without both shared columns it is someone else's file, and its
+        # sentence ("not an Amazon export") is the caller's.
+        found = check_header(self._without(ITEMS_HEADER, "order url"))
+        self.assertFalse(found.is_azad)
+        self.assertIsNone(found.problem())
 
 
 class ClassifyOrderTests(unittest.TestCase):

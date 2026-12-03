@@ -149,6 +149,11 @@ export function AmazonImportDetailDialog({
           ) : null}
         </div>
         <div style={{ fontSize: 12, color: 'var(--muted)' }}>What this import did, and which file each row came from.</div>
+        {/* A file imported without some detail (its AZAD release lacked an optional column) says so here,
+            where someone wondering why its items have no prices will look. */}
+        {(data?.format_notes || []).map(n => (
+          <div key={n.filename} style={{ fontSize: 12, color: 'var(--warning, #d97706)' }}>{n.filename}: {n.message}</div>
+        ))}
       </div>
       {onMinimize ? (
         <Button

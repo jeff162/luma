@@ -416,18 +416,20 @@ guessability estimate.
      /^## \[/ || /^\[[^]]+\]: / {f=0}
      !f {next}
      /^$/ {if (n) b++; next}
-     {while (b) {print ""; b--} print; n=1}' > notes.md
+     /^  +[^ -]/ && n && !b {sub(/^ +/, ""); line = line " " $0; next}
+     {if (n) print line; while (b) {print ""; b--} line = $0; n=1}
+     END {if (n) print line}' > notes.md
    gh release create vX.Y.Z --verify-tag --draft --title "Luma X.Y.Z" --notes-file notes.md \
      dl/luma-linux-x64/* dl/luma-linux-arm64/* dl/luma-windows-x64/* dl/luma-macos-arm64/* \
      docker-compose.yml
    ```
 
    The notes are the release's section of `CHANGELOG.md`, read from the tagged tree like the compose
-   file, so these run from any directory inside the checkout. The changelog's lines are wrapped, and the
-   Releases page may show each wrap as a line break: check the draft and join a bullet's lines there if
-   it does. `--draft` leaves it unpublished for a look on the Releases page; **Publish release** there
-   finishes it. From the browser instead, the run page's **Artifacts** list downloads each as a wrapper zip:
-   attach the archive and `.sha256` from inside it, not the wrapper.
+   file, so these run from any directory inside the checkout. The `awk` joins each bullet's wrapped
+   lines, since the Releases page shows a line break wherever the file has one. `--draft` leaves it
+   unpublished for a look on the Releases page; **Publish release** there finishes it. From the browser
+   instead, the run page's **Artifacts** list downloads each as a wrapper zip: attach the archive and
+   `.sha256` from inside it, not the wrapper.
 7. Publishing the release starts the *Container image* workflow. Check that it finished, since the
    compose file just attached pulls what it pushes.
 

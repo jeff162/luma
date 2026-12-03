@@ -3300,6 +3300,13 @@ export const HELP_TOPICS = [
         </p>
         <p>*needs review*</p>
         <p>
+          <strong>AZAD</strong> sometimes renames or drops columns in a new release. A file missing a column
+          an import needs is set aside with a note naming the column; a later {APP_NAME} release reads the
+          new format. A file missing only detail, such as item prices, still imports, and its import detail
+          says what it lacks.
+        </p>
+        <p>*needs review*</p>
+        <p>
           A file whose content has been seen before is skipped, and the notice says which case it is. A
           file that an earlier import already took names the card that covers it. A file that is
           identical to <em>another file in the same drop</em> was never imported at all &mdash; the usual

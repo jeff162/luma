@@ -804,6 +804,32 @@ class AmazonWatchedFolderTests(unittest.TestCase):
         self.assertEqual(state, watch.WATCH_STATE_PARKED)
         self.assertIn("not an Amazon", reason)
 
+    def test_an_azad_export_this_version_cannot_read_is_parked_naming_the_missing_column(self):
+        # A new AZAD release that dropped a column the ledger depends on: "not an Amazon export" would send
+        # its owner looking for the wrong file, and importing it by hand cannot fix it.
+        self._map_card()
+        self._drop("2024-orders.csv", self.ORDERS_CSV.replace(",refund,", ",refunded,", 1))
+        self._scan_twice()
+        state, reason = self._file_state("2024-orders.csv")
+        self.assertEqual(state, watch.WATCH_STATE_PARKED)
+        self.assertIn('no "refund" column', reason)
+        with get_db(str(self.db_path)) as conn:
+            code = conn.execute("SELECT reason_code FROM import_watch_file").fetchone()["reason_code"]
+        self.assertEqual(code, watch.REASON_UNSUPPORTED_LAYOUT)
+
+    def test_a_file_missing_an_optional_column_imports_and_its_card_says_what_it_lacks(self):
+        from backend.routers.import_export.amazon import amazon_import_detail
+        self._map_card()
+        self._drop("2024-orders.csv", self.ORDERS_CSV.replace("order id,order url,items,", "order id,order url,", 1)
+                   .replace("111-000,,Air Widget; ,", "111-000,,", 1))
+        self._scan_twice()
+        self.assertEqual(self._file_state("2024-orders.csv")[0], watch.WATCH_STATE_IMPORTED)
+        with get_db(str(self.db_path)) as conn:
+            batch_id = conn.execute("SELECT id FROM import_batch").fetchone()["id"]
+            notes = amazon_import_detail(conn, batch_id)["format_notes"]
+        self.assertEqual(notes, [{"filename": "2024-orders.csv",
+                                  "message": "No order item lists: this file has no column for them."}])
+
     def test_a_file_already_imported_is_recognized_by_content_not_re_imported(self):
         self._map_card()
         self._drop("2024-orders.csv")

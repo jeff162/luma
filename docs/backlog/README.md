@@ -56,8 +56,9 @@ one file, not scan a monolith for the paragraph that applies.
   service to add next. One change to the SimpleFIN connector would open several of them at once.
 - [Connecting straight to the bank](ofx-direct-connect.md) — OFX Direct Connect, with no service in the
   middle. Parked: few banks still support it, and it needs the user's bank login.
-- [Amazon, PayPal and import-mapping improvements](amazon-paypal-improvements.md) — five small, independent
-  items, such as pasting Amazon orders instead of saving a file.
+- [Amazon, PayPal and import-mapping improvements](amazon-paypal-improvements.md) — eight independent
+  items, such as pasting Amazon orders instead of saving a file, and an experiment with pulling them
+  during a sync.
 - [Duplicate detection improvements](duplicate-detection-improvements.md) — a history of duplicate decisions with
   batch undo, and a rejection that rests on the right reason.
 - [Import history that stays fast as it grows](import-history-paging.md) — load the import history a

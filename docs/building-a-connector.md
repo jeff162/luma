@@ -288,7 +288,10 @@ than a second parser.
    their own flow. `kind` is a UI convention only: the account is ordinary in the database.
 2. **A vendor-specific parser and detector.** The reference is `services/amazon_import.py`. It ships
    with a header sniff mirrored client-side (`lib/amazonDetect.js`), so a file dropped on the generic
-   importer is recognized and routed to the vendor's flow instead of column mapping.
+   importer is recognized and routed to the vendor's flow instead of column mapping. Keep the mirrored
+   test to what says "this vendor's export" at all, and leave which layout it is to the server: an
+   exporter that is a third-party scraper renames columns between releases, and a file the client
+   stopped recognizing would be taken for a bank CSV rather than told what changed.
 3. **The shared ledger substrate.** The `txn_link` primitive and the order engine
    (`routers/import_export/amazon.py`), which a vendor that fits "one row per order, link the funding
    charge" reuses. The engine still carries Amazon-specific names (`apply_amazon_order`, `LINK_KIND`), to

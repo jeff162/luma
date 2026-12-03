@@ -2451,7 +2451,9 @@ the order by an `amazon_order` link, whose `external_ref` is the order id.
   unaccounted charge (`order_candidates`), and suggests an order when an equal credit on the card shows the
   charge was paid with rewards and exactly one candidate order was placed that day.
 - The batch has `source_kind = 'marketplace:amazon'`. `config_snapshot` holds the `import_summary`,
-  `amazon_file_hashes` and `amazon_account_id` — the Amazon account the card imported into, which the
+  `amazon_file_hashes`, `amazon_format_notes` (per file, what it was imported without because its AZAD
+  release lacked an optional column; carried along when an items card folds into its orders card) and
+  `amazon_account_id` — the Amazon account the card imported into, which the
   import history groups a vendor's cards by. It is recorded rather than derived from the card's rows,
   since an items-only card has none; cards predating it were backfilled from their rows (migration v80),
   and one with no rows to read stays unattributed. An upload whose hash matches a **completed** batch's
@@ -3451,7 +3453,7 @@ and owed decisions*.
   as a side effect of importing, and a watched folder depends on it. Removing an account rewrites it.
   No backlog item; this section owns it.
 - **Marketplace enrichment remainder**: AZAD ingestion ergonomics, re-deriving enrichment from stored
-  raw values, and the column-centric mapping rework.
+  raw values, the column-centric mapping rework, and hand-mapping an AZAD layout Luma cannot read.
   → [`backlog/amazon-paypal-improvements.md`](backlog/amazon-paypal-improvements.md)
 - **Recurring detection**: the pool-load cost of a scoped scan, the long-cadence bias on stale series,
   and showing a transfer pair that is not a series.

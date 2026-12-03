@@ -124,6 +124,9 @@ UNREADABLE_FILE_REASON = "This file could not be read"
 # permissions), so the grouping is what lets the task name the fix.
 REASON_UNMAPPED_ACCOUNT = "unmapped_account"      # an account value, card or PayPal account with no mapping
 REASON_UNEXPECTED_FORMAT = "unexpected_format"    # not the layout or kind of file this source reads
+# The right kind of file, in a layout this version cannot read (a marketplace export whose producer renamed
+# or dropped a column). Kept apart from `unexpected_format` because importing one by hand cannot fix it.
+REASON_UNSUPPORTED_LAYOUT = "unsupported_layout"
 REASON_SETUP_UNPROVEN = "setup_unproven"          # the source has no import by hand yet
 REASON_ACCOUNT_UNAVAILABLE = "account_unavailable"  # the destination is missing, deleted or closed
 REASON_TOO_LARGE = "too_large"
@@ -739,12 +742,16 @@ def _import_ready_amazon_file(profile: dict, candidate: dict, text: str) -> dict
                 "reason": "This exact file has been imported already."}
 
     try:
-        orders, items_by_order, names, unrecognized, _skipped, file_hashes = read_amazon_exports(
-            [(candidate["filename"], text)])
+        drop = read_amazon_exports([(candidate["filename"], text)])
     except Exception as error:   # a malformed export is the file's problem, not this scan's
         return _parked(REASON_UNEXPECTED_FORMAT, f"This file could not be read as an Amazon export: {error}",
                        content_hash)
-    if unrecognized or (not orders and not items_by_order):
+    if drop.unsupported:
+        # An AZAD export in a layout this version cannot read: its own sentence names what is missing,
+        # since the fix is AZAD's or a Luma update, not moving the file.
+        return _parked(REASON_UNSUPPORTED_LAYOUT, drop.unsupported[0]["message"], content_hash)
+    orders, items_by_order = drop.orders, drop.items_by_order
+    if drop.unrecognized or drop.is_empty:
         return _parked(REASON_UNEXPECTED_FORMAT,
                        "This file is not an Amazon orders or items export. Only the files this "
                        "source is for belong in its folder — set a filename pattern if it shares one.",
@@ -776,9 +783,9 @@ def _import_ready_amazon_file(profile: dict, candidate: dict, text: str) -> dict
         with get_db() as conn:
             summary = run_amazon_import(
                 conn, merge(orders, items_by_order), account_id=account_id,
-                filename=", ".join(names) or candidate["filename"],
+                filename=", ".join(drop.names) or candidate["filename"],
                 apply_categorization=bool(profile.get("apply_categorization")),
-                file_hashes=file_hashes, profile_id=profile["id"],
+                file_hashes=drop.file_hashes, profile_id=profile["id"], format_notes=drop.format_notes,
             )
     except HTTPException as error:
         detail = error.detail

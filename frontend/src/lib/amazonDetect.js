@@ -2,27 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 /*
- * Detect an AZAD Amazon order-history export from its CSV header, mirroring the backend
- * `services/amazon_import.sniff_kind`. This lets a file dropped on the general CSV importer be routed
- * to the Amazon import flow instead of the column-mapping flow. Header markers only — no row data is
- * inspected, and the two exports are disjoint (the items file uniquely carries ASIN/description/price,
- * the orders file payments/total).
+ * Recognize an AZAD Amazon order-history export from its CSV header, so a file dropped on the general CSV
+ * importer is routed to the Amazon import flow instead of the column-mapping flow. Mirrors the backend's
+ * `services/amazon_import.AZAD_SIGNATURE`: both AZAD exports carry these two columns. Deliberately only
+ * that — which export it is, and whether its layout is one this version reads, is the server's to say,
+ * so a release that renamed a column still reaches the Amazon form and is told what is missing.
  */
 
-const ORDERS_MARKERS = ['payments', 'total']
-const ITEMS_MARKERS = ['asin', 'description', 'price']
+const AZAD_SIGNATURE = ['order id', 'order url']
 
-// Returns 'orders' | 'items' | null for a CSV header line (the first row of the file).
-export function sniffAmazonExportKind(headerLine) {
-  if (!headerLine) return null
+export function isAmazonExportHeader(headerLine) {
+  if (!headerLine) return false
   const cols = new Set(
     headerLine.replace(/^\uFEFF/, '').split(',').map(c => c.trim().toLowerCase()),
   )
-  if (ITEMS_MARKERS.every(m => cols.has(m))) return 'items'
-  if (ORDERS_MARKERS.every(m => cols.has(m))) return 'orders'
-  return null
-}
-
-export function isAmazonExportHeader(headerLine) {
-  return sniffAmazonExportKind(headerLine) !== null
+  return AZAD_SIGNATURE.every(m => cols.has(m))
 }

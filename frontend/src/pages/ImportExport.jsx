@@ -6,7 +6,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { api } from '../lib/api.js'
 import { txnMutations } from '../lib/txnMutations.js'
 import { useBusyIndicator } from '../lib/useBusyIndicator.js'
-import { sniffAmazonExportKind } from '../lib/amazonDetect.js'
+import { isAmazonExportHeader } from '../lib/amazonDetect.js'
 import { PaypalStatementImportDialog } from '../components/importExport/PaypalStatementImportDialog.jsx'
 import { AmazonImportDialog } from '../components/importExport/AmazonImportDialog.jsx'
 import AmazonSourcesSection from '../components/importExport/AmazonSourcesSection.jsx'
@@ -1730,7 +1730,7 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
     // An AZAD Amazon export isn't a mappable CSV — detect it by header and hand it to the Amazon import
     // form (which owns the account choice + linking) instead of the column-mapping path.
     const head = await file.slice(0, 16384).text().catch(() => '')
-    if (sniffAmazonExportKind(head.split(/\r?\n/, 1)[0])) {
+    if (isAmazonExportHeader(head.split(/\r?\n/, 1)[0])) {
       setAmazonFiles([file])
       // A file handed back from a watched folder names its source, whose settings the form starts from.
       setAmazonSourceId(options.sourceIdOverride || null)
@@ -1794,7 +1794,7 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
     const csvFiles = []
     for (const file of otherFiles) {
       const head = await file.slice(0, 16384).text().catch(() => '')
-      if (sniffAmazonExportKind(head.split(/\r?\n/, 1)[0])) amazon.push(file)
+      if (isAmazonExportHeader(head.split(/\r?\n/, 1)[0])) amazon.push(file)
       else csvFiles.push(file)
     }
     if (amazon.length) { setAmazonFiles(amazon); setAmazonSourceId(null) }

@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Amazon items files from the latest AZAD release import again; that release split the price into unit
+  and total price columns. A file from an AZAD release whose format Luma can't read is refused with a note
+  naming the missing column instead of "not an Amazon export", and one missing only some detail imports
+  with a note saying what it lacks.
+
 ## [0.3.2] - 2026-12-03
 
 ### Changed

@@ -202,10 +202,9 @@ def _import_amazon_orders(conn, amazon_account_id: str, card_account_id: str, ch
     items_text = _render_csv(
         ["order id", "order url", "order date", "quantity", "description", "item url", "price",
          "subscribe & save", "ASIN", "category"], items)
-    parsed, items_by_order, names, _unrecognized, _skipped, file_hashes = read_amazon_exports(
-        [("amazon-orders.csv", orders_text), ("amazon-items.csv", items_text)])
-    run_amazon_import(conn, merge(parsed, items_by_order), account_id=amazon_account_id,
-                      filename=", ".join(names), file_hashes=file_hashes)
+    drop = read_amazon_exports([("amazon-orders.csv", orders_text), ("amazon-items.csv", items_text)])
+    run_amazon_import(conn, merge(drop.orders, drop.items_by_order), account_id=amazon_account_id,
+                      filename=", ".join(drop.names), file_hashes=drop.file_hashes)
 
 
 def load_demo_data(conn, scope_id: str | None = None) -> dict:

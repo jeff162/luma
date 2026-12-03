@@ -1000,6 +1000,9 @@ def _watched_review_clause(code: str | None, n: int) -> tuple[str, str | None]:
         verb = "doesn't" if one else "don't"
         return (f"{_files(n)} {verb} match the format this source expects",
                 f"{by_hand} to update the setup{follow}")
+    if code == watch.REASON_UNSUPPORTED_LAYOUT:
+        return (f"{_files(n)} {'is' if one else 'are'} in a format this version of Luma can't read",
+                f"Open {'it' if one else 'one'} to see what's missing.")
     if code == watch.REASON_SETUP_UNPROVEN:
         return (f"{_files(n)} {'is' if one else 'are'} waiting for this source's first import by hand",
                 f"{by_hand} to confirm the setup{follow}")

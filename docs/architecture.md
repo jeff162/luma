@@ -636,6 +636,18 @@ import-batch and undo contracts as a CSV. Matching rules, report buckets and lin
 
 - **Parsing is source-pluggable** (`services/amazon_import.py`): a thin header-sniffing `read_export`
   over a reusable `rows → orders` core.
+- **AZAD's layout is not fixed, so every column the parser reads is declared once** (`ORDERS_COLUMNS`,
+  `ITEMS_COLUMNS`), with each header a release has used for it and whether an import can go without it.
+  AZAD renames columns between releases and people run more than one release at once, so a rename is a
+  new name on its column, and each layout seen keeps a fixture in `test_amazon_import.py`. A column is
+  **required** only when the ledger would be wrong without it (the join key, an order's date, total,
+  payments and refund, an item's description). A file missing one is refused with a sentence naming the
+  column (`ExportRead.problem`), and a watched folder parks it under its own reason code,
+  `unsupported_layout`, since importing it by hand cannot help. A file missing an optional column imports,
+  with a note on the scan and on its card (`amazon_format_notes`). What makes a file an AZAD export at
+  all is only `order id` with `order url` (`AZAD_SIGNATURE`, mirrored by `lib/amazonDetect.js`), so a
+  layout the server cannot read still reaches the Amazon form and is told what is missing, instead of
+  being treated as a bank CSV.
 - **One `import_batch` per source file**, grouped by content hash (`run_amazon_import`,
   `_import_group_to_batch`), so dropping several periods at once behaves as if each file were imported
   alone, with its own coverage, undo and reconciliation. An orders file and its items file fold into one
