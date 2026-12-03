@@ -7,6 +7,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-03
+
 ### Changed
 
 - The backup history keeps a number of backups (50 by default) rather than a number of days, and scrolls
