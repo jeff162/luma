@@ -336,7 +336,7 @@ export default function AccountDetail({ account, categories = [], onClose, force
             }}>
               <div style={{ fontWeight: 600, marginBottom: 4 }}>
                 <span style={{ color: BALANCE_WARNING_COLOR, marginRight: 4 }}>⚠</span>
-                Stated balances that don&apos;t reconcile with the transactions
+                Balances that don&apos;t reconcile with the transactions
               </div>
               <div style={{ display: 'grid', gap: 6 }}>
                 <BalanceDiscrepancies

@@ -563,7 +563,7 @@ export const HELP_TOPICS = [
           back.
         </p>
         <p>
-          A ⚠ marks a balance not updated recently, stated balances that no longer reconcile with the
+          A ⚠ marks a balance not updated recently, balances that no longer reconcile with the
           transactions (see <HelpLink to="/help/page-accounts">Accounts</HelpLink>), or a history the transactions cannot explain: working
           back lands an account well on the wrong side of zero, which usually means transactions are missing,
           often where an account moved from imported files to a connection. Entering a balance from a
@@ -1977,7 +1977,7 @@ export const HELP_TOPICS = [
           row&apos;s &#8943; menu, enters one by hand, for an account with no connection or to set one right. A merged group has one balance, from
           whichever member reported most recently. A &#9888; beside a balance marks a history its transactions
           cannot explain, with the same remedies as on the Dashboard&apos;s{' '}
-          <HelpLink to="/help/dashboard-balances">Balances</HelpLink>, or stated balances that no longer
+          <HelpLink to="/help/dashboard-balances">Balances</HelpLink>, or balances that no longer
           reconcile with the transactions. The account&apos;s &#8599; report shows the balance after
           each transaction, counted in the order of the date the list is sorted by, with a day&apos;s credits
           before its debits as banks post them. Where some of an account&apos;s transactions posted on a later day
@@ -1985,7 +1985,7 @@ export const HELP_TOPICS = [
           its balances match a bank&apos;s own listing.
         </p>
         <p>
-          *needs review* A stated balance is compared with the transactions allowing their dates to be up to
+          *needs review* An account&apos;s balance is compared with the transactions allowing their dates to be up to
           two days off either way, since a bank often dates a transaction before its balance reflects it. A
           connection can also deliver a transaction days after the balance moved, so where the balances settle
           at a different figure than the transactions, it is reported only after four days: the
@@ -4014,7 +4014,7 @@ export const HELP_TOPICS = [
           <li>a change in the amount for a suspected member of an existing recurring series</li>
           <li>recurring detection that has not caught up with changed transactions</li>
           <li>a problem fetching transactions from a data connection, or a notice its provider reported</li>
-          <li>an account whose stated balances no longer reconcile with its transactions</li>
+          <li>an account whose balances no longer reconcile with its transactions</li>
           <li>a transaction matching a rule that raises an <HelpLink to="/help/page-rules#rule-alerts">alert</HelpLink></li>
           <li>a transaction dated after its account was closed</li>
           <li>a merged group whose primary has gone quiet while another of its accounts has not</li>

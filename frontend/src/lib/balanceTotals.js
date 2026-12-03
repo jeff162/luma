@@ -216,6 +216,6 @@ export function describeHistoryFlag(flag) {
 // What a discrepancy between an account's stated balances and its transactions says, wherever it shows
 // (`backend/services/balance_reconciliation.py`).
 export function describeDiscrepancy(item) {
-  return `Since ${formatDate(item.since)} the stated balance has been ${formatMoneyMagnitude(item.amount)} `
+  return `Since ${formatDate(item.since)} the account balance has been ${formatMoneyMagnitude(item.amount)} `
     + `${item.amount > 0 ? 'higher' : 'lower'} than the transactions account for. A transaction may be missing or duplicated.`
 }

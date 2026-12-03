@@ -1153,7 +1153,7 @@ def _balance_reconcile_tasks(conn) -> list[dict]:
         tasks.append({
             "id":          task_id,
             "title":       title,
-            "description": f"{listed}: the stated balance differs from what the transactions account for, "
+            "description": f"{listed}: the account balance differs from what the transactions account for, "
                            "beyond what a source's delay explains. A transaction may be missing or duplicated.",
             "count":       len(ids),
             "link":        "/accounts",

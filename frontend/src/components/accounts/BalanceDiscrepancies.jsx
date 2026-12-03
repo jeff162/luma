@@ -5,6 +5,8 @@ import { api } from '../../lib/api.js'
 import { describeDiscrepancy } from '../../lib/balanceTotals.js'
 import { LinkButton } from '../ui.jsx'
 
+const ACTION_GAP = 10
+
 /*
  * The places an account's stated balances stopped reconciling with its transactions, each with its own
  * Dismiss, wherever an account's figures are shown: the account's page, the Accounts page's balance column
@@ -16,17 +18,25 @@ export default function BalanceDiscrepancies({ accountId, discrepancies, onChang
   if (!discrepancies?.length) return null
   return discrepancies.map(item => (
     <div key={item.since}>
+      {/* Plain inline runs, so the actions share the sentence's baseline. Each gap is a space plus a
+          trailing margin: a trailing margin vanishes at a line end, where a leading one would indent the
+          wrapped line. */}
       {onOpen ? (
-        <LinkButton onClick={() => onOpen(item)} style={{ textAlign: 'left' }}>{describeDiscrepancy(item)}</LinkButton>
-      ) : describeDiscrepancy(item)}
-      <div style={{ marginTop: 2, display: 'inline-flex', flexWrap: 'wrap', gap: 12 }}>
-        <LinkButton onClick={() => api.dismissBalanceDiscrepancy(accountId, item.since).then(onChanged).catch(() => { })}>
-          Dismiss
+        <LinkButton onClick={() => onOpen(item)} style={{ textAlign: 'left', marginRight: ACTION_GAP }}>
+          {describeDiscrepancy(item)}
         </LinkButton>
-        <LinkButton onClick={() => api.updateAccount(accountId, { skip_balance_reconcile: true }).then(onChanged).catch(() => { })}>
-          Don&apos;t check this account
-        </LinkButton>
-      </div>
+      ) : <span style={{ marginRight: ACTION_GAP }}>{describeDiscrepancy(item)}</span>}
+      {' '}
+      <LinkButton
+        onClick={() => api.dismissBalanceDiscrepancy(accountId, item.since).then(onChanged).catch(() => { })}
+        style={{ marginRight: ACTION_GAP }}
+      >
+        Dismiss
+      </LinkButton>
+      {' '}
+      <LinkButton onClick={() => api.updateAccount(accountId, { skip_balance_reconcile: true }).then(onChanged).catch(() => { })}>
+        Don&apos;t check this account
+      </LinkButton>
     </div>
   ))
 }
