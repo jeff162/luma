@@ -5,7 +5,8 @@
 The keyed "seen it, it's fine" store, shared by the derive-on-read finding surfaces.
 
 The recurring signals (`recurring_signals.py`), the rule range-drift findings (`rule_range_drift.py`), the
-balance-history flags (`balance_totals.py`) and the closed-account balance flags (`closed_accounts.py`)
+balance-history flags (`balance_totals.py`), the balance discrepancies (`balance_reconciliation.py`) and the
+closed-account balance flags (`closed_accounts.py`)
 compute their findings from the ledger and store nothing of their own but the user's dismissals (the
 balance-history flags are cached, and a dismissal of one moves the epoch that cache is stamped with). That leaves one durable question — *is this key currently
 dismissed* — with one answer for all of them, so the table lives here rather than being reached into from
@@ -13,7 +14,8 @@ each module.
 
 Keys are disjoint by construction: a recurring signal's key is a series fingerprint or a transaction
 id prefixed by its kind, a range-drift key is `<kind>:<rule id>:<transaction id>`, and a history flag's is
-`balance_history:<account id>:<date>`, as a closed-account flag's is `closed_balance:<account id>:<date>`. Nothing needs to enforce that, because a key is only ever asked
+`balance_history:<account id>:<date>`, as a closed-account flag's is `closed_balance:<account id>:<date>` and
+a balance discrepancy's `balance_reconcile:<account id>:<date>`. Nothing needs to enforce that, because a key is only ever asked
 about by the module that mints it.
 
 The table is still named `recurring_signal_dismissal`: it predates the other consumers, and renaming it

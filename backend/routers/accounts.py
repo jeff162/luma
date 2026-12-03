@@ -61,7 +61,7 @@ from backend.services.account_references import (
     replace_account_reference_in_profile_column_maps,
 )
 from backend.services.account_balances import (
-    balance_checks, current_balances, delete_manual_balance, manual_balances, record_manual_balance,
+    current_balances, delete_manual_balance, manual_balances, record_manual_balance,
 )
 from backend.services.account_groups import (
     effective_account_id, group_accounts_sql, group_owner_sql, make_root, set_account_parent,
@@ -69,6 +69,9 @@ from backend.services.account_groups import (
 from backend.services.balance_totals import (
     HISTORY_FLAG_KIND, account_history_flag, any_balance_stated, balance_totals_by_day, balance_totals_by_month,
     balance_totals_on, history_flag_key, history_flags,
+)
+from backend.services.balance_reconciliation import (
+    RECONCILE_KIND, account_discrepancies, reconcile_key, shown_discrepancies,
 )
 from backend.services.closed_accounts import CLOSED_BALANCE_KIND, closed_balance_flags, closed_balance_key
 from backend.services.signal_dismissals import dismiss as dismiss_signal
@@ -99,6 +102,8 @@ class AccountUpdate(BaseModel):
     # A wallet's text to find its other side by (services/wallet_accounts.py); "" is none.
     wallet_match_text: Optional[str] = None
     exclude_from_balance_totals: Optional[bool] = None
+    # Whether the group's stated balances are left unreconciled (`services/balance_reconciliation.py`).
+    skip_balance_reconcile: Optional[bool] = None
     # The first date the balance totals count the group from (YYYY-MM-DD); "" clears it.
     balance_totals_from: Optional[str] = None
     # The last day the account was open (YYYY-MM-DD); "" reopens it.
@@ -161,6 +166,7 @@ def _get_account_row(conn, account_id: str):
             a.subtype,
             a.wallet_match_text,
             a.exclude_from_balance_totals,
+            a.skip_balance_reconcile,
             a.closed_on,
             a.mask,
             a.owner_id,
@@ -202,6 +208,7 @@ def _list_account_rows(conn, *, include_children: bool, include_trashed: bool):
             a.subtype,
             a.wallet_match_text,
             a.exclude_from_balance_totals,
+            a.skip_balance_reconcile,
             a.balance_totals_from,
             a.closed_on,
             a.mask,
@@ -380,12 +387,15 @@ def list_accounts(include_children: bool = False, include_trashed: bool = False)
         # A group has one balance, carried on its root; a member's row has none of its own to show.
         balances = current_balances(conn)
         closed_flags = closed_balance_flags(conn, balances)
-        flags = history_flags(conn, [account["id"] for account in accounts if not account["parent_account_id"]])
+        root_ids = [account["id"] for account in accounts if not account["parent_account_id"]]
+        flags = history_flags(conn, root_ids)
+        unreconciled = shown_discrepancies(conn, root_ids)
         for account in accounts:
             root = not account["parent_account_id"]
             account["balance"] = balances.get(account["id"]) if root else None
             account["closed_balance_flag"] = closed_flags.get(account["id"]) if root else None
             account["history_flag"] = flags.get(account["id"]) if root else None
+            account["discrepancies"] = unreconciled.get(account["id"], []) if root else []
     return accounts
 
 
@@ -518,6 +528,12 @@ def update_account(account_id: str, body: AccountUpdate):
             conn.execute("UPDATE account SET exclude_from_balance_totals = ? WHERE id = ?",
                          (int(body.exclude_from_balance_totals), account_id))
 
+        if body.skip_balance_reconcile is not None:
+            if acc["parent_account_id"]:
+                raise HTTPException(status_code=400, detail="Set this on the group's top account")
+            conn.execute("UPDATE account SET skip_balance_reconcile = ? WHERE id = ?",
+                         (int(body.skip_balance_reconcile), account_id))
+
         if body.balance_totals_from is not None:
             # Read from the group root, as the exclusion is. Changed only when asked: a balance entered
             # before it later does not move it.
@@ -563,8 +579,9 @@ def _balance_date(as_of_date: str) -> str:
 
 @router.get("/{account_id}/balance-checks")
 def get_balance_checks(account_id: str):
-    """The group's balance today and where its stated balances and transactions disagree, with the other
-    group-wide facts the account report reads. A member's id means its group, whose balance it is part of."""
+    """The group's balance today and where its stated balances stopped reconciling with its transactions,
+    with the other group-wide facts the account report reads. A member's id means its group, whose balance
+    it is part of."""
     with get_db() as conn:
         if not _get_account_row(conn, account_id):
             raise HTTPException(status_code=404, detail="Account not found")
@@ -574,7 +591,7 @@ def get_balance_checks(account_id: str):
             # The group's type, which says which side of zero its balance normally sits on.
             "account_type": root["type"] if root else None,
             "balance": current_balances(conn, root_id=root_id).get(root_id),
-            "checks": balance_checks(conn, root_id),
+            "discrepancies": account_discrepancies(conn, root_id),
             "history_flag": account_history_flag(conn, root_id),
             "balance_totals_from": root["balance_totals_from"] if root else None,
             # Whether the account report offers a Posted column: only where it would ever show something
@@ -609,6 +626,23 @@ def dismiss_history_flag(account_id: str):
         flag = account_history_flag(conn, root_id)
         if flag:
             dismiss_signal(conn, history_flag_key(root_id, flag["before"]), HISTORY_FLAG_KIND)
+    return {"ok": True}
+
+
+class DiscrepancyDismissRequest(BaseModel):
+    since: str
+
+
+@router.post("/{account_id}/balance-discrepancy/dismiss")
+def dismiss_balance_discrepancy(account_id: str, body: DiscrepancyDismissRequest):
+    """Stop reporting one place the group's stated balances stopped reconciling with its transactions. The
+    dismissal names the day it began, so a later one is reported afresh (`services/balance_reconciliation.py`)."""
+    with get_db() as conn:
+        if not _get_account_row(conn, account_id):
+            raise HTTPException(status_code=404, detail="Account not found")
+        root_id = effective_account_id(conn, account_id)
+        if any(item["since"] == body.since for item in account_discrepancies(conn, root_id)):
+            dismiss_signal(conn, reconcile_key(root_id, body.since), RECONCILE_KIND)
     return {"ok": True}
 
 

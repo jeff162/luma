@@ -22,7 +22,7 @@ from backend.routers import sync as sync_module
 from backend.routers.accounts import _posted_dates_differ
 from backend.services import plaid_service
 from backend.services.account_balances import (
-    balance_checks, current_balances, delete_manual_balance, record_manual_balance, running_balances,
+    current_balances, delete_manual_balance, record_manual_balance, running_balances,
 )
 from backend.services.providers.plaid import PlaidAdapter
 
@@ -214,7 +214,7 @@ class CurrentBalanceTests(unittest.TestCase):
         self.assertFalse(current_balances(self.conn, today=self.TODAY)["cash"]["stale"])
         self.assertTrue(current_balances(self.conn, today=date(2026, 9, 1))["cash"]["stale"])  # 36 days
 
-    def test_running_balances_anchor_on_today_and_a_disagreeing_span_is_flagged_once(self):
+    def test_running_balances_anchor_on_today(self):
         self._state("card", "2026-07-20", -900.0)
         self._state("card", "2026-08-01", -900.0)
         self._state("card", "2026-08-10", -100.0)
@@ -223,12 +223,6 @@ class CurrentBalanceTests(unittest.TestCase):
         self._txn("card", "2026-08-13", 4.0, pending=1)
         ids = ["card-2026-08-05--850.0", "card-2026-08-12-25.0", "card-2026-08-13-4.0"]
         self.assertEqual(running_balances(self.conn, "card", ids), {ids[0]: -100.0, ids[1]: -125.0})
-        checks = balance_checks(self.conn, "card")
-        self.assertEqual(len(checks), 1)
-        self.assertEqual(
-            {k: checks[0][k] for k in ("from_date", "to_date", "stated_change", "ledger_change", "gap", "flag_txn_id")},
-            {"from_date": "2026-08-01", "to_date": "2026-08-10", "stated_change": 800.0, "ledger_change": 850.0,
-             "gap": -50.0, "flag_txn_id": ids[0]})
 
     def test_a_running_balance_counts_in_the_order_of_the_date_it_is_listed_by(self):
         # Made and posted: 11/1 & 11/1, 11/2 & 11/4, 11/3 & 11/3, 11/4 & 11/4, from 500.
@@ -250,13 +244,6 @@ class CurrentBalanceTests(unittest.TestCase):
         self._state("cash", "2026-08-10", 70.0)
         self.assertEqual(running_balances(self.conn, "cash", ["a-debit", "z-credit"]),
                          {"z-credit": 100.0, "a-debit": 70.0})
-
-    def test_a_check_counts_a_purchase_by_when_it_posted(self):
-        # Made before the first stated balance and posted after it: inside the span, by its posting date.
-        self._state("cash", "2026-08-01", 500.0)
-        self._state("cash", "2026-08-05", 200.0)
-        self._txn("cash", "2026-07-30", 300.0, posted="2026-08-02")
-        self.assertEqual(balance_checks(self.conn, "cash"), [])
 
     def test_the_posted_column_is_offered_when_a_live_row_in_the_group_posted_on_another_day(self):
         # The account report offers Posted only where it would show something other than the date.

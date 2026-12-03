@@ -5,9 +5,10 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { api } from '../lib/api.js'
 import { makeRowReconciler, applyCategoryChange } from '../lib/txnMutations.js'
 import { BALANCE_WARNING_COLOR, formatSignedMoneyAmount } from '../lib/moneyDisplay.js'
-import { formatDate, formatDateRange } from '../lib/utils.js'
+import { formatDate } from '../lib/utils.js'
 import { describeHistoryFlag } from '../lib/balanceTotals.js'
 import { useHistoryFlagRemedies } from './accounts/useHistoryFlagRemedies.jsx'
+import BalanceDiscrepancies from './accounts/BalanceDiscrepancies.jsx'
 import BalanceTotalsStartDialog from './accounts/BalanceTotalsStartDialog.jsx'
 import { unusualBalanceColor } from '../lib/accountTypes.js'
 import { Spinner, LinkButton } from './ui.jsx'
@@ -43,16 +44,6 @@ function countLabel(count) {
   return `${count} transaction${count === 1 ? '' : 's'}`
 }
 
-function signedChange(amount) {
-  return formatSignedMoneyAmount(amount, { positiveSign: 'plus' })
-}
-
-// One span where the stated balances and the transactions disagree (`balance_checks`), as the change each
-// gives: the transactions in it are missing something, or hold something extra, worth the difference.
-function describeBalanceCheck(check) {
-  return `${formatDateRange(check.from_date, check.to_date)}: the balance changed by ${signedChange(check.stated_change)}, the transactions by ${signedChange(check.ledger_change)}.`
-}
-
 export default function AccountDetail({ account, categories = [], onClose, forceFloating = false, stackIndex = 0, initialPosition = null, isTopmost = true, dateStart = null, dateEnd = null }) {
   /*
    * This panel is mostly a thin account-specific wrapper around the shared detail-sheet chrome:
@@ -85,10 +76,7 @@ export default function AccountDetail({ account, categories = [], onClose, force
     return () => { cancelled = true }
   }, [account.id, balanceNonce])
   const balance = balanceInfo?.balance || null
-  const balanceChecks = useMemo(() => balanceInfo?.checks || [], [balanceInfo])
-  const balanceFlags = useMemo(() => new Map(
-    balanceChecks.filter(check => check.flag_txn_id).map(check => [check.flag_txn_id, describeBalanceCheck(check)]),
-  ), [balanceChecks])
+  const discrepancies = balanceInfo?.discrepancies || []
 
   useEffect(() => {
     let cancelled = false
@@ -341,25 +329,22 @@ export default function AccountDetail({ account, categories = [], onClose, force
             </div>
           )}
 
-          {balanceChecks.length > 0 && (
+          {discrepancies.length > 0 && (
             <div style={{
               marginBottom: 12, padding: '10px 12px', borderRadius: 8,
               border: '1px solid var(--border)', background: 'var(--surface2)', fontSize: 12, lineHeight: 1.5,
             }}>
               <div style={{ fontWeight: 600, marginBottom: 4 }}>
                 <span style={{ color: BALANCE_WARNING_COLOR, marginRight: 4 }}>⚠</span>
-                Stated balances that the transactions don&apos;t account for
+                Stated balances that don&apos;t reconcile with the transactions
               </div>
-              <div style={{ display: 'grid', gap: 2, maxHeight: 96, overflowY: 'auto' }}>
-                {balanceChecks.map(check => (
-                  <LinkButton
-                    key={`${check.from_date}|${check.to_date}|${check.from_account_id}|${check.to_account_id}`}
-                    onClick={() => { setRangeMode('month'); setSelectedMonth(check.to_date.slice(0, 7)) }}
-                    style={{ fontSize: 12, textAlign: 'left', justifySelf: 'start' }}
-                  >
-                    {describeBalanceCheck(check)}
-                  </LinkButton>
-                ))}
+              <div style={{ display: 'grid', gap: 6 }}>
+                <BalanceDiscrepancies
+                  accountId={balanceInfo.root_id || account.id}
+                  discrepancies={discrepancies}
+                  onChanged={reloadBalance}
+                  onOpen={item => { setRangeMode('month'); setSelectedMonth(item.since.slice(0, 7)) }}
+                />
               </div>
             </div>
           )}
@@ -408,7 +393,6 @@ export default function AccountDetail({ account, categories = [], onClose, force
                     showSourceAccount={isMerged}
                     showRunningBalance={!!balance}
                     showPostedDate
-                    balanceFlags={balanceFlags}
                     balanceAccountType={balanceInfo?.account_type}
                     markExcludedFromTotals
                     columnConfig={columnConfig}

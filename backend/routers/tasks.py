@@ -68,6 +68,7 @@ from backend.services import (
 )
 from backend.services.account_groups import group_owner_sql
 from backend.services.preferences import get_preferences, set_preference
+from backend.services.balance_reconciliation import ESCALATE_AFTER_DAYS, shown_discrepancies
 from backend.services.connection_mapping import unmapped_count
 from backend.services.recurring_detection import overdue_owed_rescan_count, series_shown_under_lens, transfer_review
 from backend.services.recurring_signals import compute_signals, narrow_signals
@@ -746,6 +747,7 @@ def _build_tasks(request: Request | None) -> list[dict]:
         tasks.extend(_group_primary_tasks(conn))
         tasks.extend(_reimbursement_tasks(conn))
         tasks.extend(_connection_tasks(conn))
+        tasks.extend(_balance_reconcile_tasks(conn))
 
     return _with_dismiss_keys(tasks)
 
@@ -1121,6 +1123,45 @@ def _after_close_task(n: int) -> dict | None:
         "level":       LEVEL_ALERT,
         "mutable":     True,
     }
+
+
+def _balance_reconcile_tasks(conn) -> list[dict]:
+    """Accounts whose stated balances stopped reconciling with their transactions
+    (`services/balance_reconciliation.py`), counted in accounts.
+
+    Reported quietly at first, since a source's delivery can outlast `REPORT_AFTER_DAYS` now and then, and as
+    an alert once the difference has lasted `ESCALATE_AFTER_DAYS`. The second is a task of its own so that it returns as a
+    reminder after the first was dismissed. A discrepancy dismissed on the account leaves both."""
+    unreconciled = shown_discrepancies(conn)
+    if not unreconciled:
+        return []
+    names = {row["id"]: row["name"] for row in conn.execute(
+        f"SELECT id, COALESCE(display_name, name) AS name FROM account "
+        f"WHERE id IN ({','.join('?' * len(unreconciled))})", list(unreconciled))}
+    lasting = {root_id for root_id, items in unreconciled.items()
+               if max(item["days"] for item in items) >= ESCALATE_AFTER_DAYS}
+    tasks = []
+    for ids, task_id, title, severity, level in (
+        (set(unreconciled) - lasting, "balances_unreconciled",
+         "Account balances don't reconcile with their transactions", SEVERITY_INFO, LEVEL_ROUTINE),
+        (lasting, "balances_unreconciled_lasting",
+         "Account balances still don't reconcile with their transactions", SEVERITY_WARNING, LEVEL_ALERT),
+    ):
+        if not ids:
+            continue
+        listed = ", ".join(sorted((names.get(root_id) or "An account" for root_id in ids), key=str.casefold))
+        tasks.append({
+            "id":          task_id,
+            "title":       title,
+            "description": f"{listed}: the stated balance differs from what the transactions account for, "
+                           "beyond what a source's delay explains. A transaction may be missing or duplicated.",
+            "count":       len(ids),
+            "link":        "/accounts",
+            "link_label":  "Open Accounts",
+            "severity":    severity,
+            "level":       level,
+        })
+    return tasks
 
 
 GROUP_PRIMARY_TASK_PREFIX = "group_primary_"

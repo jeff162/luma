@@ -19,7 +19,7 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { formatDate } from '../lib/utils.js'
 import { unusualBalanceColor } from '../lib/accountTypes.js'
-import { BALANCE_WARNING_COLOR, formatSignedMoneyAmount } from '../lib/moneyDisplay.js'
+import { formatSignedMoneyAmount } from '../lib/moneyDisplay.js'
 import { CategoryCell, MerchantCell, TransactionMarkersCell, TransactionAmountCell, getTxnMerchantLabel } from './TransactionRow.jsx'
 import { transactionRowKey } from '../lib/splitRows.js'
 import PillGridTable from './PillGridTable.jsx'
@@ -147,10 +147,8 @@ export default function TransactionListTable({
   showAccount = true,
   showSourceAccount = false,
   showCategory = true,
-  // A Balance column after Amount, from each row's `running_balance`. `balanceFlags` maps a row id to the
-  // note its balance carries, a span where the stated balances and the transactions disagree.
+  // A Balance column after Amount, from each row's `running_balance`.
   showRunningBalance = false,
-  balanceFlags = null,
   // Offer a Posted column. It starts hidden, so a host offering it also offers the column choice.
   showPostedDate = false,
   // The account's type, which colors a balance on the unusual side of zero (`unusualBalanceColor`).
@@ -363,19 +361,14 @@ export default function TransactionListTable({
         )
       case 'runningBalance': {
         if (txn.running_balance == null) return null
-        const flag = balanceFlags?.get(txn.id)
-        const figure = (
-          <span style={{
-            fontSize: 12, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap',
-            color: unusualBalanceColor(balanceAccountType, txn.running_balance) || 'var(--muted)',
-          }}>
-            {flag ? <span style={{ color: BALANCE_WARNING_COLOR, marginRight: 4 }}>⚠</span> : null}
-            {formatSignedMoneyAmount(txn.running_balance)}
-          </span>
-        )
         return (
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            {flag ? <Tooltip content={flag} align="right">{figure}</Tooltip> : figure}
+            <span style={{
+              fontSize: 12, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap',
+              color: unusualBalanceColor(balanceAccountType, txn.running_balance) || 'var(--muted)',
+            }}>
+              {formatSignedMoneyAmount(txn.running_balance)}
+            </span>
           </div>
         )
       }

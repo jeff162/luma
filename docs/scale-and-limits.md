@@ -178,6 +178,10 @@ the account report show) pay it once after a write they depend on (an import, a 
 account's grouping or settings) and are served from memory after that. Categorizing and tagging leave it
 alone. What each request still does is work its dates from the cached days, a few milliseconds.
 
+The balance reconciliation (`services/balance_reconciliation.py`) reads the same rows again one by one,
+since a day's rows are tried in combination, and caches what it finds in `db_meta` against the same epoch,
+so it too is paid once per change; about 60 ms on a ~22k-row ledger with a few hundred stated balances.
+
 The read itself, measured on a copy of a real ledger with stated balances added: about 40 ms at ~19.5k
 transactions and roughly 250–400 ms at ~195k, linear in row count. Most of it is SQLite reading the rows,
 not the Python over them, so summing by day in the query took only ~5% off at real scale. The flag

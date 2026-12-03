@@ -610,6 +610,7 @@ export const api = {
   getAnyBalance: () => request('/accounts/balance-totals/any'),
   // Stop flagging a history the account's transactions do not explain (`describeHistoryFlag`).
   dismissHistoryFlag: (id) => request(`/accounts/${id}/history-flag/dismiss`, { method: 'POST' }),
+  dismissBalanceDiscrepancy: (id, since) => request(`/accounts/${id}/balance-discrepancy/dismiss`, { method: 'POST', body: JSON.stringify({ since }) }),
   dismissClosedBalanceFlag: (id) => request(`/accounts/${id}/closed-balance-flag/dismiss`, { method: 'POST' }),
   setAccountTags: (id, tag_ids) =>
     request(`/accounts/${id}/tags`, { method: 'PUT', body: JSON.stringify({ tag_ids }) }),

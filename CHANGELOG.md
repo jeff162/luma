@@ -19,6 +19,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   on a merged account that has an owner of its own.
 - The duplicate report matches an Amazon charge by the code in its statement text, showing that match alone
   instead of every charge of the same amount.
+- Stated balances are reconciled with the transactions allowing for lag, so a connection's balance running
+  ahead of its transactions no longer reports a difference and its reversal. A difference that lasts four
+  days is reported once, on the account and with a Task that becomes an alert after eight days, and can be
+  dismissed. An account whose source sends only some of its transactions can be left unchecked, and one
+  whose balance never moves while its transactions do is left unchecked on its own.
 - A duplicate report gives each existing transaction to one row. A row left over is listed under the one that
   has its match and marked for review, since it can be a separate charge.
 

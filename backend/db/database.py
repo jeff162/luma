@@ -423,7 +423,7 @@ def refresh_planner_statistics(db_path: str | None = None, *, reason: str) -> No
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 108
+CURRENT_VERSION = 109
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports this module.
 # It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the reasoning; the same
@@ -3194,6 +3194,14 @@ def _confirm_restated_copies(conn):
     _confirm_copies_by_source_id(conn)
 
 
+@migration(109)
+def _add_account_skip_balance_reconcile(conn):
+    # See the baseline CREATE. Every account was reconciled before this existed, so all start at 0.
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(account)")}
+    if columns and "skip_balance_reconcile" not in columns:
+        conn.execute("ALTER TABLE account ADD COLUMN skip_balance_reconcile INTEGER NOT NULL DEFAULT 0")
+
+
 def get_db_version(conn) -> int:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS db_meta (
@@ -3800,7 +3808,11 @@ def init_db(db_path: str | None = None):
                 balance_totals_from TEXT,
                 -- The last day the account was open; NULL = open. Read from the group root. Nothing dated
                 -- after it should arrive, and a row that does raises a Task (`services/closed_accounts.py`).
-                closed_on           TEXT
+                closed_on           TEXT,
+                -- 1 = the user says the group's transactions cannot account for its stated balances (a feed
+                -- that sends only some of them), so they are not reconciled. Read from the group root
+                -- (`services/balance_reconciliation.py`).
+                skip_balance_reconcile INTEGER NOT NULL DEFAULT 0
             );
 
             -- Core transaction table. `txn` not `transaction` (SQLite reserved word).
@@ -4774,8 +4786,9 @@ _RULE_REACH_EPOCH_SOURCES = {
 
 # The history flag of every account group the balance totals count (`services/balance_totals.py`) works
 # each group's balance back through its whole ledger, so the flags are cached and recomputed only when this
-# epoch has moved, and so is the per-day ledger the totals themselves are worked from, which reads a subset
-# of the same data. It watches what the flags read: the rows' amounts, days, state, account and import batch
+# epoch has moved, and so are the per-day ledger the totals themselves are worked from and the balance
+# reconciliation's findings (`services/balance_reconciliation.py`), which read a subset of the same data
+# (the reconciliation's dismissals are read live, so they need not move it). It watches what the flags read: the rows' amounts, days, state, account and import batch
 # (the batch says where a group switched from files to a connection), the stated balances, the account
 # fields that make up the groups and decide which the totals count, and the flag's own dismissals, which
 # share their table with other findings and so are filtered to the flag's kind (`HISTORY_FLAG_KIND`).
@@ -4785,7 +4798,7 @@ _BALANCE_HISTORY_EPOCH_SOURCES = {
     "txn": ("amount", "date", "posted_date", "trashed_at", "is_pending", "account_id", "import_batch_id"),
     "account_balance": None,
     "account": ("parent_account_id", "type", "trashed_at", "exclude_from_balance_totals", "balance_totals_from",
-                "closed_on"),
+                "closed_on", "skip_balance_reconcile"),
     "import_batch": ("source_kind",),
     "recurring_signal_dismissal": None,
 }

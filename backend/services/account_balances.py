@@ -17,7 +17,6 @@ account type alike.
 date, since a provider re-reports the same day's balance on every sync.
 """
 
-from bisect import bisect_right
 from datetime import date
 from typing import Callable, Optional
 
@@ -266,8 +265,8 @@ def running_balances(conn, root_id: str, txn_ids, basis: str = "date") -> dict:
     order (`BALANCE_DAY_SQL`), the date the list is ordered by.
 
     Anchored on the group's balance today (`current_balances`), so every figure agrees with the Accounts
-    page; earlier stated balances are checked against it rather than restarting it (`balance_checks`). A
-    pending row, or a group with no stated balance, has none."""
+    page; earlier stated balances are checked against it rather than restarting it
+    (`services/balance_reconciliation.py`). A pending row, or a group with no stated balance, has none."""
     wanted = set(txn_ids)
     anchor = current_balances(conn, root_id=root_id).get(root_id)
     if not anchor or not wanted:
@@ -281,57 +280,6 @@ def running_balances(conn, root_id: str, txn_ids, basis: str = "date") -> dict:
         if row["id"] in wanted:
             result[row["id"]] = round(opening - moved, 2)
     return result
-
-
-def balance_checks(conn, root_id: str) -> list:
-    """Where the group's stated balances and its transactions disagree, newest first.
-
-    Each pair of consecutive stated balances (by date, then when recorded) is a check: the transactions
-    posted after the earlier one, up to and including the later one's date, should account for the change
-    between them, counted by posting date because that is what a source's balance counts. A pair that
-    differs by a cent or more is returned with both figures and `flag_txn_id`, the latest row in that span,
-    where a list can mark it. Comparing neighbours rather than each figure to the latest one puts a missing
-    or extra transaction in the one span it belongs to, instead of every figure before it."""
-    stated = conn.execute(
-        """
-        SELECT b.account_id, b.as_of_date, b.source, b.balance
-        FROM account_balance b
-        JOIN account a ON a.id = b.account_id
-        WHERE COALESCE(a.parent_account_id, a.id) = ?
-        ORDER BY b.as_of_date, b.recorded_at
-        """, (root_id,)).fetchall()
-    if len(stated) < 2:
-        return []
-    ledger = _group_ledger(conn, root_id, "posted")
-    dates = [row["day"] for row in ledger]
-    moved_through = [0.0]
-    for row in ledger:
-        moved_through.append(moved_through[-1] + row["amount"])
-
-    def through(day):
-        # How many rows are dated on or before `day`, and how much they moved.
-        index = bisect_right(dates, day)
-        return index, moved_through[index]
-
-    checks = []
-    for earlier, later in zip(stated, stated[1:]):
-        start, moved_before = through(earlier["as_of_date"])
-        end, moved_by = through(later["as_of_date"])
-        stated_change = round(later["balance"] - earlier["balance"], 2)
-        ledger_change = round(moved_before - moved_by, 2)
-        gap = round(stated_change - ledger_change, 2)
-        if abs(gap) < 0.01:
-            continue
-        checks.append({
-            "from_date": earlier["as_of_date"], "from_source": earlier["source"],
-            "from_account_id": earlier["account_id"], "from_balance": earlier["balance"],
-            "to_date": later["as_of_date"], "to_source": later["source"],
-            "to_account_id": later["account_id"], "to_balance": later["balance"],
-            "stated_change": stated_change, "ledger_change": ledger_change, "gap": gap,
-            "flag_txn_id": ledger[end - 1]["id"] if end > start else None,
-        })
-    checks.reverse()
-    return checks
 
 
 def manual_balances(conn, account_id: str) -> list:

@@ -25,6 +25,7 @@ from typing import Optional
 from backend.db.database import BALANCE_HISTORY_EPOCH_KEY, db_meta_epoch
 from backend.services.account_balances import BALANCE_DAY_SQL, NORMAL_BALANCE_SIDE, STALE_AFTER_DAYS
 from backend.services.account_groups import group_accounts_sql
+from backend.services.balance_reconciliation import shown_discrepancies
 from backend.services.cache_fill import MISS, database_file, fill_once
 from backend.services.signal_dismissals import dismissed_keys
 from backend.services.transaction_facets import OWNER_LENS_PARAM, append_facets
@@ -354,7 +355,8 @@ def account_history_flag(conn, root_id: str) -> Optional[dict]:
 def balance_total_groups(conn, owner_filters: Optional[dict] = None) -> list[dict]:
     """The account groups the totals count, narrowed by the owner filters (`owner_ids`,
     `exclude_owner_ids`, `owner_lens`, as the facet registry names them), each with its balances and its
-    history flag, read from the flags' cache (`history_flags`).
+    history flag, read from the flags' cache (`history_flags`), and the discrepancies between its stated
+    balances and its transactions (`services/balance_reconciliation.py`).
 
     A group counts unless its root is trashed, excluded from the totals, or of type `other`, whose type says
     nothing about what the account is. Owner is read from the root, as type is.
@@ -383,13 +385,15 @@ def balance_total_groups(conn, owner_filters: Optional[dict] = None) -> list[dic
     root_ids = [row["id"] for row in roots]
     balances = load_group_balances(conn, root_ids)
     flags = history_flags(conn, root_ids)
+    unreconciled = shown_discrepancies(conn, root_ids)
     groups = []
     for row in roots:
         group = balances[row["id"]]
         groups.append({
             "account_id": row["id"], "name": row["name"], "type": row["type"], "owner_id": row["owner_id"],
             "type_index": type_index[row["id"]], "balance_totals_from": group.count_from,
-            "history_flag": flags.get(row["id"]), "balances": group,
+            "history_flag": flags.get(row["id"]), "discrepancies": unreconciled.get(row["id"], []),
+            "balances": group,
         })
     return groups
 

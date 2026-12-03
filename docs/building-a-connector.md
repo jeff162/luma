@@ -470,6 +470,14 @@ declares `offers_realtime_balances` and leaves the choice to each connection.
 - **An account in another currency reports no balance**, for the reason its rows are dropped.
 - **A failed balance request does not fail the pull.** The sync records it as a warning on the connection,
   since the transactions it brought are sound.
+- **A balance is a snapshot, and runs ahead of the transactions.** SimpleFIN's protocol defines
+  `balance-date` as "the timestamp when the balance and available-balance became what they are"
+  ([simplefin.org/protocol.html](https://www.simplefin.org/protocol.html)): a moment, not a day's close.
+  Observed through the Bridge, the balance is current at that moment while the transactions behind it
+  arrive days later, through the layers between the bank and the Bridge, and are often dated before the
+  balance reflected them (a bank's "backdated" transfer). A balance and the rows dated through its day
+  therefore disagree routinely, which is why stated balances are reconciled allowing for lag
+  (`data-model.md` → *Stated balances are reconciled*), not span by span.
 
 ## The published guide is not the contract
 

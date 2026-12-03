@@ -465,13 +465,35 @@ a figure that changes where a stated balance sits would hide the discrepancy ins
 - The transaction list adds it on request (`running_balance_account_id`), outside the filter, so a
   download or a bulk selection never carries it.
 
-**Earlier stated balances are checks** (`balance_checks`). Each pair of consecutive ones should differ by
-what the rows posted after the first, through the second's date, moved. Posting dates, whatever the list is
-sorted by, because they are what a source's balance counts: a purchase made before a balance date and
-posted after it belongs to the later span. A pair that differs by a cent or
-more is reported with both changes and the last row of its span. Neighbours are compared rather than each
-figure against the latest, so one missing or extra row shows in the span it belongs to and not in every
-span before it.
+**Stated balances are reconciled with the transactions, allowing for lag**
+(`services/balance_reconciliation.py`). A stated balance is a snapshot taken at some moment, not a day's
+close, and a source can date a row days before its balance reflects it or deliver the row days after the
+balance moved. So no snapshot is compared with the rows through its own date alone.
+
+- **A snapshot reconciles at an opening level** when the ledger's balance at the close of some day within
+  `RECONCILE_LAG_DAYS` (2) either side of its date, worked from that level, equals it, or does with only
+  some of the next day's rows (up to eight a day are tried in every combination; a busier day is taken
+  whole or not at all). Rows count by posting date, as for today's balance.
+- **Consecutive snapshots sharing a level reconcile.** One no lag explains starts a new level. A level the
+  snapshots leave to return to the one before it was lag or a correction and is dropped, however long it
+  lasted, so what is reported is the level changing and staying changed: a row missing or one too many.
+- **The first level is the baseline, whatever it is**, because rows dated just before the first stated
+  balance may not be in it yet and nothing earlier can show which.
+- **A discrepancy is `{since, amount}`**: the first snapshot no lag explains, and how much higher or lower
+  the balances have stood than the transactions account for. It is reported once it has lasted
+  `REPORT_AFTER_DAYS` (4), a separate figure from the lag because what it waits for is delivery: a source
+  has sent the rows behind a balance days after the balance moved. It shows on the account's page, its
+  Accounts-page balance and its Balances row. A Task reports the accounts with one, as an alert once it has
+  lasted `ESCALATE_AFTER_DAYS` (8). Dismissing one is shared, in the `signal_dismissals` store, keyed to the account and `since`,
+  so a later discrepancy on the account is reported afresh. The findings are cached in `db_meta` against
+  `BALANCE_HISTORY_EPOCH_KEY`, which every input moves; the age and the dismissals are applied on read.
+- **A group whose transactions cannot account for its balance is not reconciled.** Automatically when every
+  stated balance is the same over at least `REPORT_AFTER_DAYS` while rows posted between them
+  (`passes_through`): a wallet paying from a bank whose feed sends the payments but not the funding, so its
+  balance stays $0. It is judged from the data, so it stops applying once the balance moves. Otherwise the
+  user says so with `account.skip_balance_reconcile`, offered beside each discrepancy and in the account's
+  menu, for a feed that sends only some of an account's rows. It is read from the group root and set only
+  there, like `exclude_from_balance_totals`.
 
 **`account.exclude_from_balance_totals`** keeps an account's balance out of the balance totals. It is read from the
 group root, as type is, so a member's own value lies dormant until it is detached, and the API refuses to
@@ -512,8 +534,8 @@ shown on the Dashboard's Balances frame.
   for a group the totals count (`COUNTED_GROUP_SQL`), since leaving the group out of them is one of its
   remedies; excluding a group hides its flag and dismisses nothing. Dismissing it is shared, in the
   `signal_dismissals` store, keyed to the account and the stated balance the history was worked back
-  from, so entering an earlier balance judges the new history afresh. Later history is not judged: each
-  stated balance checks the span before it (`balance_checks`).
+  from, so entering an earlier balance judges the new history afresh. Later history is not judged here: the
+  stated balances are reconciled with it (see *Stated balances are reconciled* above).
 - **The flag offers two remedies besides dismissal.** One is a balance from a statement on
   `balance_date`, which gives the earlier history its own starting point and keeps it: the day before the
   group's rows switch from imported files to a connection where they do (`connection_seam`: the day before

@@ -510,16 +510,18 @@ class DemoWorkedExampleTests(unittest.TestCase):
     def test_every_account_that_holds_or_owes_money_has_a_balance(self):
         """The Balances dashboard, the Accounts page's balances and the running balance need a stated
         balance to work from. The bank's come from its file's balance column, which the import refuses
-        without a word in the ledger when the rows stop reading as a running balance; the one check that
-        disagrees is the savings duplicate, which is outside the bank's figures."""
-        from backend.services.account_balances import balance_checks, current_balances
+        without a word in the ledger when the rows stop reading as a running balance; the one discrepancy
+        is the savings duplicate, which is outside the bank's figures."""
+        from backend.services.account_balances import current_balances
+        from backend.services.balance_reconciliation import _compute
 
         with self._conn() as conn:
             accounts = {r["type"]: r["id"] for r in conn.execute("SELECT id, type FROM account")}
             balances = current_balances(conn)
             sources = {(r["account_id"], r["source"]) for r in conn.execute(
                 "SELECT DISTINCT account_id, source FROM account_balance")}
-            gaps = {kind: [c["gap"] for c in balance_checks(conn, accounts[kind])]
+            found = _compute(conn)
+            gaps = {kind: [item["amount"] for item in found.get(accounts[kind], [])]
                     for kind in ("depository", "savings")}
         for kind in ("depository", "savings", "credit", "investment"):
             self.assertIn(accounts[kind], balances, f"no balance for the {kind} account")

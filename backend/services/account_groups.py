@@ -188,7 +188,8 @@ def set_account_parent(conn: sqlite3.Connection, account_ids: Iterable[str], par
 # The group's own settings. Each is read from the root, so a member's copy lies dormant until it is the root
 # (`closed_on` is the exception: a member's own close is live, but a closed member is never made the root, so
 # its copy is always empty when this applies).
-ROOT_SETTINGS = ("owner_id", "exclude_from_balance_totals", "balance_totals_from", "wallet_match_text", "closed_on")
+ROOT_SETTINGS = ("owner_id", "exclude_from_balance_totals", "balance_totals_from", "wallet_match_text", "closed_on",
+                 "skip_balance_reconcile")
 
 
 def make_root(conn: sqlite3.Connection, account_id: str) -> Optional[str]:

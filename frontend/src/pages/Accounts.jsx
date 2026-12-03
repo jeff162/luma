@@ -25,6 +25,7 @@ import { BALANCE_WARNING_COLOR, formatSignedMoneyAmount, formatMoneyMagnitude } 
 import { formatDate } from '../lib/utils.js'
 import { describeHistoryFlag } from '../lib/balanceTotals.js'
 import { useHistoryFlagRemedies } from '../components/accounts/useHistoryFlagRemedies.jsx'
+import BalanceDiscrepancies from '../components/accounts/BalanceDiscrepancies.jsx'
 import { useAppSession } from '../lib/AppSessionContext.jsx'
 import { useUserPreferences } from '../lib/UserPreferencesContext.jsx'
 import { useColumnPreference } from '../lib/useColumnPreference.js'
@@ -997,9 +998,10 @@ const BALANCE_SOURCE_PHRASES = {
 // hand, the one kind that stays right only while someone keeps it up. Anything wrong with the figure is a ⚠
 // beside it with a hint of its own: two members reporting at once, a closed account still holding
 // something (dismissible, since only the user knows whether the remainder matters), or a history the
-// transactions do not explain (with the remedies the Dashboard's Balances table offers). The ⚠ is its own
+// transactions do not explain (with the remedies the Dashboard's Balances table offers), or stated balances
+// that stopped reconciling with the transactions (each dismissible). The ⚠ is its own
 // target, apart from the figure that opens the balance editor, so a tap on one never does the other.
-function AccountBalanceCell({ balance, accountType, isChild, rootId, accountLabel, closedFlag, historyFlag, historyFlagActions, onDismissClosedFlag, onEdit, disabled }) {
+function AccountBalanceCell({ balance, accountType, isChild, rootId, accountLabel, closedFlag, historyFlag, historyFlagActions, discrepancies, onDiscrepancyChanged, onDismissClosedFlag, onEdit, disabled }) {
   if (isChild) return <div />
   const buttonStyle = {
     display: 'block', background: 'none', border: 'none', padding: 0, color: 'var(--text)',
@@ -1020,12 +1022,13 @@ function AccountBalanceCell({ balance, accountType, isChild, rootId, accountLabe
     balance.available != null ? `${formatMoneyMagnitude(balance.available)} available, as reported.` : null,
     balance.stale ? `Has not been updated in over ${balance.stale_after_days === 7 ? 'a week' : `${balance.stale_after_days} days`}.` : null,
   ].filter(Boolean)
-  const warned = others.length || closedFlag || historyFlag
+  const unreconciled = discrepancies?.length > 0
+  const warned = others.length || closedFlag || historyFlag || unreconciled
   return (
     <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'flex-start', gap: 2, minWidth: 0 }}>
       {warned ? (
         <Tooltip
-          interactive={!!(closedFlag || historyFlag)}
+          interactive={!!(closedFlag || historyFlag || unreconciled)}
           align="right"
           maxWidth={320}
           triggerStyle={{ height: ACCOUNT_CONTROL_HEIGHT, alignItems: 'center' }}
@@ -1045,6 +1048,7 @@ function AccountBalanceCell({ balance, accountType, isChild, rootId, accountLabe
                   <div style={{ marginTop: 2 }}>{historyFlagActions(historyFlag)}</div>
                 </div>
               ) : null}
+              <BalanceDiscrepancies accountId={rootId} discrepancies={discrepancies} onChanged={onDiscrepancyChanged} />
             </div>
           )}
         >
@@ -1097,6 +1101,7 @@ function AccountRow({
   onEditBalance,
   onDismissClosedFlag,
   historyFlagActions,
+  onDiscrepancyChanged,
   parentAccount = null,
   hasChildren = false,
   isLastChild = false,
@@ -1576,6 +1581,8 @@ function AccountRow({
           closedFlag={account.closed_balance_flag}
           historyFlag={account.history_flag}
           historyFlagActions={flag => historyFlagActions(account, flag)}
+          discrepancies={account.discrepancies}
+          onDiscrepancyChanged={onDiscrepancyChanged}
           onDismissClosedFlag={() => onDismissClosedFlag?.(account)}
           onEdit={() => onEditBalance?.(account)}
           disabled={interactionDisabled}
@@ -1976,6 +1983,15 @@ export default function Accounts() {
       notifyAccountsChanged()
     } catch (error) {
       showAsyncNotice('Could not reopen the account', error)
+    }
+  }
+
+  async function setBalanceReconcile(account, skip) {
+    try {
+      await api.updateAccount(account.id, { skip_balance_reconcile: skip })
+      await reloadAccounts()
+    } catch (error) {
+      showAsyncNotice('Could not change the balance check', error)
     }
   }
 
@@ -2610,6 +2626,14 @@ export default function Accounts() {
               label: 'Edit balance…',
               title: 'Enter this account’s balance by hand, or change one entered before.',
               onClick: () => setBalanceDialogAccount(rowMenu.account),
+            }, rowMenu.account.skip_balance_reconcile ? {
+              label: 'Check balance against transactions',
+              title: 'Report again where the stated balance stops matching the transactions.',
+              onClick: () => setBalanceReconcile(rowMenu.account, false),
+            } : {
+              label: 'Don’t check balance',
+              title: 'Stop reporting where the stated balance and the transactions differ, for a source that sends only some of the transactions.',
+              onClick: () => setBalanceReconcile(rowMenu.account, true),
             }] : []),
             ...(rowMenu.account.parent_account_id ? [{
               label: 'Make primary',
@@ -3041,6 +3065,7 @@ export default function Accounts() {
                                     onEditBalance={setBalanceDialogAccount}
                                     onDismissClosedFlag={dismissClosedFlag}
                                     historyFlagActions={historyFlagActions}
+                                    onDiscrepancyChanged={reloadAccounts}
                                     gridTemplateColumns={accountGridTemplate}
                                     hasChildren={children.length}
                                     isCollapsed={isCollapsed}

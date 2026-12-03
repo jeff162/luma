@@ -45,6 +45,7 @@ import { CopyGlyph } from './CopyTransactionsButton.jsx'
 import TransientTextInput from './TransientTextInput.jsx'
 import { useAccountDetailPanels } from './accounts/useAccountDetailPanels.jsx'
 import { useHistoryFlagRemedies } from './accounts/useHistoryFlagRemedies.jsx'
+import BalanceDiscrepancies from './accounts/BalanceDiscrepancies.jsx'
 import Breadcrumb from './Breadcrumb.jsx'
 import PanningChartFrame from './PanningChartFrame.jsx'
 import PanningChartTooltip from './PanningChartTooltip.jsx'
@@ -155,6 +156,7 @@ export default function BalancesView({ mode, dateStart, dateEnd, periodLabel, ca
               onTrendWindowChange={onTrendWindowChange}
               onOpenAccount={openAccountDetail}
               flagActions={flagActions}
+              onDiscrepancyChanged={refresh}
             />
           ) : (
             <BalancesPeriod
@@ -168,6 +170,7 @@ export default function BalancesView({ mode, dateStart, dateEnd, periodLabel, ca
               onDrill={setDrillType}
               onOpenAccount={openAccountDetail}
               flagActions={flagActions}
+              onDiscrepancyChanged={refresh}
             />
           )}
         </StaleWhileRefreshing>
@@ -182,7 +185,7 @@ export default function BalancesView({ mode, dateStart, dateEnd, periodLabel, ca
 
 const CARD_TITLE_STYLE = { fontSize: 14, fontWeight: 600, marginBottom: 14 }
 
-function BalancesPeriod({ result, history, curve, periodLabel, dateStart, dateEnd, openType, onDrill, onOpenAccount, flagActions }) {
+function BalancesPeriod({ result, history, curve, periodLabel, dateStart, dateEnd, openType, onDrill, onOpenAccount, flagActions, onDiscrepancyChanged }) {
   const { totals, accounts } = result
   const hasOpening = !!result.opening_date
   const groups = groupByType(accounts)
@@ -247,6 +250,7 @@ function BalancesPeriod({ result, history, curve, periodLabel, dateStart, dateEn
             onDrill={onDrill}
             onOpenAccount={onOpenAccount}
             flagActions={flagActions}
+            onDiscrepancyChanged={onDiscrepancyChanged}
           />
         </div>
       )}
@@ -584,7 +588,7 @@ const DRAG_KINDS = { account: 'balance-account', section: 'balance-section' }
  * that follows the pointer says which ("→ New Checking section"). A drop that would leave the table as it
  * is is not marked and does nothing.
  */
-function AccountTable({ arrangement, sections, drilled, columns, onArrange, onDrill, onOpenAccount, flagActions, style }) {
+function AccountTable({ arrangement, sections, drilled, columns, onArrange, onDrill, onOpenAccount, flagActions, onDiscrepancyChanged, style }) {
   const [editing, setEditing] = useState(false)
   const [copied, flashCopied] = useFlash(COPIED_MESSAGE_MS)
   const [dragging, setDragging] = useState(null)
@@ -693,7 +697,8 @@ function AccountTable({ arrangement, sections, drilled, columns, onArrange, onDr
           {sections.map(section => (
             <SectionRows key={section.id} section={section} drilled={drilled} arranging={arranging} dragging={dragging}
               columns={columns} onArrange={onArrange} onStartDrag={startDrag}
-              onDrill={onDrill} onOpenAccount={onOpenAccount} flagActions={flagActions} />
+              onDrill={onDrill} onOpenAccount={onOpenAccount} flagActions={flagActions}
+              onDiscrepancyChanged={onDiscrepancyChanged} />
           ))}
         </div>
         {mark ? (
@@ -746,7 +751,7 @@ function columnTotal(accounts, col) {
   return values.length ? values.reduce((s, v) => s + v, 0) : null
 }
 
-function SectionRows({ section, drilled, arranging, dragging, columns, onArrange, onStartDrag, onDrill, onOpenAccount, flagActions }) {
+function SectionRows({ section, drilled, arranging, dragging, columns, onArrange, onStartDrag, onDrill, onOpenAccount, flagActions, onDiscrepancyChanged }) {
   const heading = section.note ? `${section.label} · ${section.note}` : section.label
   const collapsed = !drilled && !arranging && section.collapsed
   const sectionDimmed = dragging?.kind === DRAG_KINDS.section && dragging.id === section.id
@@ -809,7 +814,7 @@ function SectionRows({ section, drilled, arranging, dragging, columns, onArrange
                 style={{ overflowWrap: 'anywhere', textAlign: 'left' }}>
                 {account.name}
               </LinkButton>
-              <AccountWarning account={account} flagActions={flagActions} />
+              <AccountWarning account={account} flagActions={flagActions} onDiscrepancyChanged={onDiscrepancyChanged} />
             </div>
             {columns.map((col, index) => (
               <div key={index} role="cell" style={{ ...FIGURE_STYLE, ...dim(dimmed) }}>
@@ -891,15 +896,17 @@ function AccountFigure({ account, value }) {
   )
 }
 
-// One ⚠ for whatever is wrong with an account's figures: a balance not restated recently, or a history its
-// transactions do not explain, which can be dismissed from here.
-function AccountWarning({ account, flagActions }) {
+// One ⚠ for whatever is wrong with an account's figures: a balance not restated recently, a history its
+// transactions do not explain, or stated balances that stopped reconciling with them, the last two
+// dismissible from here.
+function AccountWarning({ account, flagActions, onDiscrepancyChanged }) {
   const flag = account.history_flag
   const stale = account.balance?.stale
-  if (!flag && !stale) return null
+  const unreconciled = account.discrepancies?.length > 0
+  if (!flag && !stale && !unreconciled) return null
   return (
     <Tooltip
-      interactive={!!flag}
+      interactive={!!(flag || unreconciled)}
       maxWidth={320}
       // Set further off than the cell's gap, so a tap aimed at the ⚠ does not open the account.
       triggerStyle={{ marginLeft: 4 }}
@@ -908,6 +915,8 @@ function AccountWarning({ account, flagActions }) {
           {stale ? <div>No balance stated since {formatDate(account.balance.as_of_date)}.</div> : null}
           {flag ? <div>{describeHistoryFlag(flag)}</div> : null}
           {flag ? <div>{flagActions(account)}</div> : null}
+          <BalanceDiscrepancies accountId={account.account_id} discrepancies={account.discrepancies}
+            onChanged={onDiscrepancyChanged} />
         </div>
       )}
     >
@@ -919,7 +928,7 @@ function AccountWarning({ account, flagActions }) {
 
 // --- Trends -------------------------------------------------------------------------------------------
 
-function BalancesTrends({ history, openType, onDrill, trendWindow, onTrendWindowChange, onOpenAccount, flagActions }) {
+function BalancesTrends({ history, openType, onDrill, trendWindow, onTrendWindowChange, onOpenAccount, flagActions, onDiscrepancyChanged }) {
   const thisMonth = currentMonth()
   const { points, accounts } = history
   const range = trendsWindowRange(resolveTrendsWindowKey(points, trendWindow, thisMonth), thisMonth, rowsMonthSpan(points))
@@ -1027,6 +1036,7 @@ function BalancesTrends({ history, openType, onDrill, trendWindow, onTrendWindow
           onDrill={onDrill}
           onOpenAccount={onOpenAccount}
           flagActions={flagActions}
+          onDiscrepancyChanged={onDiscrepancyChanged}
           columns={[
             { label: formatDate(firstPoint.date), of: a => firstPoint.balances[a.account_id] ?? null },
             { label: formatDate(lastPoint.date), of: a => lastPoint.balances[a.account_id] ?? null },
