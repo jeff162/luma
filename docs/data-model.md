@@ -88,11 +88,13 @@ off, and it never changes what a write does. A rule created under the lens gets 
 - **Recurring signals are narrowed on the server**, by their series, and counted again over what is
   left, so the Needs attention badge counts only findings the list shows.
 - A single series' own report is not narrowed: its count is a fact about the series.
-- **A task follows the view when what it reports belongs to owners**: one counting rows is recounted
-  over the chosen owners' rows (uncategorized transactions and the recurring findings, for example), and
-  one about a single owner's account or group shows only to that owner. Tasks about import folders, the
-  rule checkup, connections or the installation stay whole. `_narrow_to_lens` (`routers/tasks.py`) holds
-  the list. Dismissal runs first, on the whole count, because a dismissal mark ratchets down to the lowest
+- **A task follows the view when what it reports belongs to owners**: one counting rows or accounts is
+  recounted over the chosen owners' (uncategorized transactions, the recurring findings, unreconciled
+  balances, Amazon orders to review by the Amazon account imported into), and one about a single owner's
+  account or group shows only to that owner. A watched folder's files follow the owner of the one account
+  its source imports into, except for an administrator, who can fix the folder whoever's account it feeds;
+  a source that reads its accounts from the file stays whole. Tasks about the rule checkup, connections or
+  the installation stay whole. `_narrow_to_lens` (`routers/tasks.py`) holds the list. Dismissal runs first, on the whole count, because a dismissal mark ratchets down to the lowest
   count it sees: a narrowed count would lower it, and the task would come back as soon as the view was
   switched off. The navigation badge counts what the Tasks page will show, so it is narrowed by the view
   as chosen on every page, not only on the scoped ones (`choiceParams`); otherwise it would change as the

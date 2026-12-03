@@ -150,6 +150,19 @@ class ShownDiscrepancyTests(unittest.TestCase):
         self.assertEqual((lasting["count"], lasting["level"], lasting["severity"]), (1, "alert", "warning"))
         self.assertIn("Harborline Savings", lasting["description"])
 
+    def test_under_the_owner_lens_the_task_names_only_the_lens_owners_accounts(self):
+        self.conn.execute("INSERT INTO owner (id, name) VALUES ('o-ana', 'Ana'), ('o-ben', 'Ben')")
+        self.conn.execute("UPDATE account SET owner_id = 'o-ana' WHERE id = 'chk'")
+        self.conn.execute("UPDATE account SET owner_id = 'o-ben' WHERE id = 'sav'")
+        today = date.today()
+        self._missing_movement("chk", today - timedelta(days=7), after=8)
+        self._missing_movement("sav", today - timedelta(days=7), after=8)
+        [task] = _balance_reconcile_tasks(self.conn, ["o-ana"])
+        self.assertEqual(task["count"], 1)
+        self.assertIn("Harborline Checking", task["description"])
+        self.assertNotIn("Harborline Savings", task["description"])
+        self.assertEqual(_balance_reconcile_tasks(self.conn, ["unassigned", "o-cal"]), [])
+
 
 if __name__ == "__main__":
     unittest.main()

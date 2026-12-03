@@ -66,7 +66,7 @@ from backend.services import (
     closed_accounts, crypto_service, group_primary, proxy_certificate, rule_alerts, rule_conflicts, update_check,
     wallet_pairs,
 )
-from backend.services.account_groups import group_owner_sql
+from backend.services.account_groups import group_owner_sql, joined_group_owner_sql
 from backend.services.preferences import get_preferences, set_preference
 from backend.services.balance_reconciliation import ESCALATE_AFTER_DAYS, shown_discrepancies
 from backend.services.connection_mapping import unmapped_count
@@ -74,7 +74,7 @@ from backend.services.recurring_detection import overdue_owed_rescan_count, seri
 from backend.services.recurring_signals import compute_signals, narrow_signals
 from backend.services.rule_range_drift import find_range_drift
 from backend.services.reimbursements import due_reminders
-from backend.services.transaction_facets import owner_lens_admits, owner_membership, split_ids
+from backend.services.transaction_facets import UNASSIGNED_OWNER_ID, owner_lens_admits, owner_membership, split_ids
 from backend.time_utils import utcnow_iso
 
 router = APIRouter()
@@ -708,25 +708,9 @@ def _build_tasks(request: Request | None) -> list[dict]:
                 "severity":    SEVERITY_WARNING,
             })
 
-        # Amazon imports whose reconciliation has actionable items — a duplicate charge to merge/discard, or a
-        # split-shipment suggestion to accept/dismiss. One count per Amazon batch, cached against the
-        # reconciliation epoch; plain "No charge found" is intentionally excluded (nothing to resolve).
-        from backend.routers.import_export.amazon import BATCH_SOURCE_KIND, reconciliation_attention_count
-        amazon_batches = conn.execute(
-            "SELECT id FROM import_batch WHERE source_kind = ? AND status = 'completed'",
-            (BATCH_SOURCE_KIND,),
-        ).fetchall()
-        amazon_attention = sum(reconciliation_attention_count(conn, row["id"]) for row in amazon_batches)
-        if amazon_attention:
-            tasks.append({
-                "id":          "amazon_reconciliation",
-                "title":       "Amazon orders need review",
-                "description": f"{amazon_attention} Amazon order{'s need' if amazon_attention != 1 else ' needs'} review.",
-                "count":       amazon_attention,
-                "link":        "/import-export?tab=history",
-                "link_label":  "Open Import History",
-                "severity":    SEVERITY_WARNING,
-            })
+        amazon_task = _amazon_reconciliation_task(conn)
+        if amazon_task:
+            tasks.append(amazon_task)
 
         tasks.extend(_watched_file_tasks(conn))
         tasks.extend(_wallet_pair_tasks(conn))
@@ -958,6 +942,45 @@ def _rule_conflict_tasks(conn) -> list[dict]:
 WATCHED_FILES_TASK_PREFIX = "watched_files_"
 
 
+AMAZON_RECONCILIATION_TASK_ID = "amazon_reconciliation"
+
+
+def _amazon_reconciliation_task(conn, lens: list[str] | None = None) -> dict | None:
+    """Amazon imports whose reconciliation has actionable items: a duplicate charge to merge or discard, or a
+    split-shipment suggestion to accept or dismiss. Plain "No charge found" is left out, since there is nothing
+    to resolve. One count per batch, cached against the reconciliation epoch.
+
+    Under the owner lens a batch counts for the owner of the Amazon account it imported into; one recorded
+    with no account reaches no one, so it counts for everyone."""
+    from backend.routers.import_export.amazon import BATCH_SOURCE_KIND, reconciliation_attention_count
+    batches = conn.execute(f"""
+        SELECT b.id, a.id AS account_id, {joined_group_owner_sql('a', 'parent')} AS owner_id
+        FROM   import_batch b
+        LEFT   JOIN account a ON a.id = CASE WHEN json_valid(b.config_snapshot)
+                                             THEN json_extract(b.config_snapshot, '$.amazon_account_id') END
+        LEFT   JOIN account parent ON parent.id = a.parent_account_id
+        WHERE  b.source_kind = ? AND b.status = 'completed'
+    """, (BATCH_SOURCE_KIND,)).fetchall()
+    n = sum(reconciliation_attention_count(conn, row["id"]) for row in batches
+            if owner_lens_admits([_owner_key(row["owner_id"])] if row["account_id"] else [], lens))
+    if not n:
+        return None
+    return {
+        "id":          AMAZON_RECONCILIATION_TASK_ID,
+        "title":       "Amazon orders need review",
+        "description": f"{n} Amazon order{'s need' if n != 1 else ' needs'} review.",
+        "count":       n,
+        "link":        "/import-export?tab=history",
+        "link_label":  "Open Import History",
+        "severity":    SEVERITY_WARNING,
+    }
+
+
+def _owner_key(owner_id: str | None) -> str:
+    """An owner reference as the id the lens compares, `unassigned` for none (`ownerKey` in the client)."""
+    return owner_id or UNASSIGNED_OWNER_ID
+
+
 def _files(n: int) -> str:
     return f"{n} file{'' if n == 1 else 's'}"
 
@@ -1022,6 +1045,7 @@ def _watched_file_tasks(conn) -> list[dict]:
                 "link":        "/import-export",
                 "link_label":  "Open Import",
                 "severity":    SEVERITY_WARNING,
+                "source_id":   profile_id,
             })
         if unreadable:
             one = unreadable == 1
@@ -1034,6 +1058,7 @@ def _watched_file_tasks(conn) -> list[dict]:
                 "link":        "/import-export",
                 "link_label":  "Open Import",
                 "severity":    SEVERITY_WARNING,
+                "source_id":   profile_id,
             })
         if not_deleted:
             one = not_deleted == 1
@@ -1047,6 +1072,7 @@ def _watched_file_tasks(conn) -> list[dict]:
                 "link":        "/import-export",
                 "link_label":  "Open Import",
                 "severity":    SEVERITY_WARNING,
+                "source_id":   profile_id,
             })
     return tasks
 
@@ -1125,9 +1151,9 @@ def _after_close_task(n: int) -> dict | None:
     }
 
 
-def _balance_reconcile_tasks(conn) -> list[dict]:
+def _balance_reconcile_tasks(conn, lens: list[str] | None = None) -> list[dict]:
     """Accounts whose stated balances stopped reconciling with their transactions
-    (`services/balance_reconciliation.py`), counted in accounts.
+    (`services/balance_reconciliation.py`), counted in accounts; under the owner lens, only the lens owners'.
 
     Reported quietly at first, since a source's delivery can outlast `REPORT_AFTER_DAYS` now and then, and as
     an alert once the difference has lasted `ESCALATE_AFTER_DAYS`. The second is a task of its own so that it returns as a
@@ -1135,9 +1161,14 @@ def _balance_reconcile_tasks(conn) -> list[dict]:
     unreconciled = shown_discrepancies(conn)
     if not unreconciled:
         return []
-    names = {row["id"]: row["name"] for row in conn.execute(
-        f"SELECT id, COALESCE(display_name, name) AS name FROM account "
+    accounts = {row["id"]: row for row in conn.execute(
+        f"SELECT id, COALESCE(display_name, name) AS name, owner_id FROM account "
         f"WHERE id IN ({','.join('?' * len(unreconciled))})", list(unreconciled))}
+    if lens:
+        # Keyed by group root, so the account's own owner is the group's.
+        unreconciled = {root_id: items for root_id, items in unreconciled.items()
+                        if root_id in accounts and owner_lens_admits([_owner_key(accounts[root_id]["owner_id"])], lens)}
+    names = {root_id: row["name"] for root_id, row in accounts.items()}
     lasting = {root_id for root_id, items in unreconciled.items()
                if max(item["days"] for item in items) >= ESCALATE_AFTER_DAYS}
     tasks = []
@@ -1313,19 +1344,25 @@ def _apply_dismissals(tasks: list[dict], scope_id: str | None) -> tuple[list[dic
 
 
 # The tasks the owner lens narrows: each reports something that belongs to owners, so it is recounted over
-# the lens owners' rows or, when it is about one owner's account or group, shown only to that owner. Every
-# other task is about import folders, the rule checkup, connections or the installation, and stays whole.
+# the lens owners' rows or, when it is about one owner's account or group, shown only to that owner. A
+# watched folder's files are about the account its source imports into, and narrow by that account's owner
+# for everyone but an administrator, who can fix the folder whoever's account it feeds. Every other task is
+# about the rule checkup, connections or the installation, and stays whole.
 _RECURRING_SIGNAL_TASK_IDS = {spec["id"] for spec in _SIGNAL_TASKS}
+_BALANCE_TASK_IDS = {"balances_unreconciled", "balances_unreconciled_lasting"}
 
 
-def _narrow_to_lens(tasks: list[dict], lens: list[str]) -> list[dict]:
+def _narrow_to_lens(tasks: list[dict], lens: list[str], request: Request | None = None) -> list[dict]:
     """Shown tasks recounted over the lens owners' rows; one with nothing left is dropped. Run after
     dismissal, which always judges the whole count: a mark ratcheted down to a narrowed count would bring
     the task back the moment the lens is switched off."""
     narrowed: list[dict] = []
+    narrows_folder_files = not is_admin_or_local(request)
     with get_db() as conn:
         signal_counts = None
         alert_tasks = None
+        balance_tasks = None
+        source_owners = None
         for task in tasks:
             if task["id"] == "uncategorized_txns":
                 task = _keep_dismissal(
@@ -1362,6 +1399,20 @@ def _narrow_to_lens(tasks: list[dict], lens: list[str]) -> list[dict]:
                 if alert_tasks is None:
                     alert_tasks = {t["id"]: t for t in _rule_alert_tasks(conn, lens)}
                 task = _keep_dismissal(task, alert_tasks.get(task["id"]))
+            elif task["id"] in _BALANCE_TASK_IDS:
+                if balance_tasks is None:
+                    balance_tasks = {t["id"]: t for t in _balance_reconcile_tasks(conn, lens)}
+                task = _keep_dismissal(task, balance_tasks.get(task["id"]))
+            elif task["id"] == AMAZON_RECONCILIATION_TASK_ID:
+                task = _keep_dismissal(task, _amazon_reconciliation_task(conn, lens))
+            elif task["id"].startswith(WATCHED_FILES_TASK_PREFIX) and narrows_folder_files:
+                # A source with no one account (a column of accounts, or the PayPal source) stays whole.
+                if source_owners is None:
+                    from backend.routers.import_export.watch import source_account_owners
+                    source_owners = source_account_owners(conn)
+                if task["source_id"] in source_owners:
+                    owner = source_owners[task["source_id"]]
+                    task = task if owner_lens_admits([_owner_key(owner)], lens) else None
             if task:
                 narrowed.append(task)
     return narrowed
@@ -1377,8 +1428,8 @@ def get_tasks(
     owner_lens: Optional[str] = Query(None, description="comma-separated owner IDs ('unassigned' for none) the Tasks page's owner lens shows"),
     since: Optional[str] = Query(None, description="the last visit to judge unread against; the stored one when absent"),
 ):
-    """The shown tasks, in inbox order, and the dismissed ones. Under the owner lens the shown tasks that link
-    to a lensed page are recounted for its owners (`_narrow_to_lens`); the dismissed list stays whole, since it
+    """The shown tasks, in inbox order, and the dismissed ones. Under the owner lens the shown tasks about
+    owners' rows or accounts are recounted for its owners (`_narrow_to_lens`); the dismissed list stays whole, since it
     is the way back to a reminder whoever's rows it counts. `visited_at` is the last visit the unread marks
     were judged against; the Tasks page passes it back as `since` for the rest of a visit, so the marks and
     the order hold while it is open."""
@@ -1388,7 +1439,7 @@ def get_tasks(
     visible, hidden = _apply_dismissals(tasks, scope_id)
     lens = split_ids(owner_lens, ",")
     if lens:
-        visible = _narrow_to_lens(visible, lens)
+        visible = _narrow_to_lens(visible, lens, request)
     # A direct call leaves `since` as its `Query` default, which is not a visit.
     visited_at = since if isinstance(since, str) and since else _visited_at(scope_id)
     visible = _order(visible, attention, visited_at) if scope_id else visible

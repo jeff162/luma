@@ -74,6 +74,7 @@ from backend.runtime_config import app_name, data_dir
 from backend.db.database import current_db_path, get_db, refresh_planner_statistics, single_runner
 from backend.db.demo_data import is_demo_data_loaded
 from backend.json_utils import safe_json_dict
+from backend.services.account_groups import joined_group_owner_sql
 from backend.services.closed_accounts import close_dates
 from backend.services.ledger_currency import get_ledger_currency
 from backend.services.paypal_statement import StatementError, read_statement
@@ -462,6 +463,20 @@ def attention_by_source(conn) -> list[dict]:
         """,
         WATCH_ATTENTION_STATES,
     )]
+
+
+def source_account_owners(conn) -> dict[str, str | None]:
+    """`{profile_id: owner_id}` for each source that imports into one account, which is the owner its Tasks
+    follow the owner view by: the group owner, None when nobody owns the account. A source that reads its
+    accounts from a column, or sets none (the PayPal source takes each statement's), is left out."""
+    rows = conn.execute(f"""
+        SELECT p.id, p.column_map, {joined_group_owner_sql('a', 'parent')} AS owner_id
+        FROM   csv_import_profile p
+        JOIN   account a ON a.id = p.account_id
+        LEFT   JOIN account parent ON parent.id = a.parent_account_id
+    """).fetchall()
+    return {row["id"]: row["owner_id"] for row in rows
+            if not str(safe_json_dict(row["column_map"]).get("account") or "").strip()}
 
 
 def restore_pending_folders(conn) -> list[dict]:

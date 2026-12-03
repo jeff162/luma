@@ -435,9 +435,11 @@ export const HELP_TOPICS = [
           A rule or recurring series belongs to every owner whose transactions it matches, so a rule two people
           share shows for both. One that has not matched anything yet shows for everyone. <em>Unassigned</em>{' '}
           stands for accounts with no owner and can be included or left out. On the Tasks page, tasks about owners'
-          transactions or accounts follow the view, including uncategorized transactions, reimbursements and
-          recurring findings, and so does the Tasks count in the navigation pane, on every page. Tasks about
-          import folders, connections or the installation as a whole do not.
+          transactions or accounts follow the view, including uncategorized transactions, reimbursements,
+          recurring findings, unreconciled balances and Amazon orders to review, and so does the Tasks count in
+          the navigation pane, on every page. Files a watched folder could not import follow the owner of the
+          account the folder feeds, except for administrators. Tasks about connections or the installation as
+          a whole do not follow the view.
         </p>
         <p>
           The owner view only changes what is shown. A rule created while it is on still applies to everyone's

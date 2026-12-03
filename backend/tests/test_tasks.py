@@ -402,7 +402,7 @@ class TaskDismissalTests(TasksFixtureTestCase):
 
 
 class TaskOwnerLensTests(TasksFixtureTestCase):
-    """The owner lens recounts the tasks that link to a lensed page, after dismissal has judged the whole
+    """The owner lens recounts the tasks about owners' rows or accounts, after dismissal has judged the whole
     count, so looking through the lens can never lower a dismissal mark."""
 
     _request = TaskDismissalTests._request
@@ -438,6 +438,42 @@ class TaskOwnerLensTests(TasksFixtureTestCase):
         self.assertNotIn("uncategorized_txns", self._visible_ids())
         self._insert_txn(category_id=None)             # whole count 3
         self.assertIn("uncategorized_txns", self._visible_ids())
+
+
+class WatchedFileLensTests(TasksFixtureTestCase):
+    """A watched folder's files follow the owner of the one account its source imports into, for everyone but
+    an administrator, who can fix the folder whoever's account it feeds."""
+
+    def setUp(self):
+        super().setUp()
+        self.alex = str(uuid.uuid4())
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("INSERT INTO owner (id, name) VALUES (?, 'Alex')", (self.alex,))
+        control_database.enable_auth_mode()
+
+    def _source(self, *, account_id, column_map="{}") -> str:
+        profile_id = str(uuid.uuid4())
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("INSERT INTO csv_import_profile (id, name, column_map, account_id) VALUES (?, ?, ?, ?)",
+                         (profile_id, f"Source {profile_id[:4]}", column_map, account_id))
+            conn.execute(
+                "INSERT INTO import_watch_file (id, profile_id, filename, size, mtime, state, reason_code) "
+                "VALUES (?, ?, 'a.csv', 1, 0, 'parked', 'unexpected_format')", (str(uuid.uuid4()), profile_id))
+        return profile_id
+
+    def _shown_sources(self, lens, role):
+        request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"),
+                                  url=SimpleNamespace(hostname="127.0.0.1", scheme="http"),
+                                  state=SimpleNamespace(user={"id": "test-user", "role": role}))
+        with self._use_db_path():
+            return {t["source_id"] for t in get_tasks(request, lens)["tasks"] if "source_id" in t}
+
+    def test_files_follow_the_target_owner_except_for_an_administrator(self):
+        alex_source = self._source(account_id=self._insert_account(self.alex))
+        shared_source = self._source(account_id=self.account)
+        by_column = self._source(account_id=self._insert_account(self.alex), column_map='{"account": "Acct"}')
+        self.assertEqual(self._shown_sources(self.alex, "member"), {alex_source, by_column})
+        self.assertEqual(self._shown_sources(self.alex, "admin"), {alex_source, shared_source, by_column})
 
 
 class ReimbursementTaskTests(TasksFixtureTestCase):
