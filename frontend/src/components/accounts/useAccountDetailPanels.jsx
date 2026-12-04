@@ -10,8 +10,9 @@ import AccountDetail from '../AccountDetail.jsx'
 //
 // `accounts` is the caller's live list: an open panel's title follows a rename made underneath it.
 // `getInitialPosition` lets a caller open the panel beside the thing it was launched from; without it
-// the panel takes its own default.
-export function useAccountDetailPanels({ accounts, categories, getInitialPosition = null }) {
+// the panel takes its own default. `onAccountChanged` is called when a panel changes an account's balance
+// or its checks, for a caller that shows them to re-read its own copy.
+export function useAccountDetailPanels({ accounts, categories, getInitialPosition = null, onAccountChanged = null }) {
   const [detailAccounts, setDetailAccounts] = useState([])
 
   const openAccountDetail = useCallback((account) => {
@@ -45,6 +46,7 @@ export function useAccountDetailPanels({ accounts, categories, getInitialPositio
       initialPosition={getInitialPosition ? getInitialPosition() : null}
       isTopmost={index === detailAccounts.length - 1}
       onClose={() => closeAccountDetail(account.id)}
+      onAccountChanged={onAccountChanged}
     />
   ))
 

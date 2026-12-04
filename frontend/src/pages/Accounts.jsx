@@ -1856,6 +1856,7 @@ export default function Accounts() {
 
   const { openAccountDetail, panelsNode: accountDetailPanelsNode } = useAccountDetailPanels({
     accounts, categories, getInitialPosition: getAccountDetailInitialPosition,
+    onAccountChanged: () => { reloadAccounts().catch(() => { }) },
   })
 
   useEffect(() => {

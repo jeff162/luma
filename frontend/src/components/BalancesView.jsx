@@ -97,7 +97,6 @@ export default function BalancesView({ mode, dateStart, dateEnd, periodLabel, ca
   const otherFiltersSet = filters.selections.some(s => s.type !== 'owner')
     || Object.keys(amountFilterParams(filters.amount)).length > 0
 
-  const { openAccountDetail, panelsNode } = useAccountDetailPanels({ accounts: null, categories })
   // The open type, shared by both modes as the Expenses frame's group drill is.
   const [drillType, setDrillType] = useState(null)
 
@@ -110,6 +109,7 @@ export default function BalancesView({ mode, dateStart, dateEnd, periodLabel, ca
     ])
   }, [mode, ownerParams, dateStart, dateEnd])
   const { data, loading, busy, error, reload: refresh } = useViewLoad(load, { view: 'Balances' })
+  const { openAccountDetail, panelsNode } = useAccountDetailPanels({ accounts: null, categories, onAccountChanged: refresh })
   const [period = null, history = null, curve = null] = data || []
 
   // A sync, an edit or a dismissed flag moves what is shown, so the figures are re-read in place.

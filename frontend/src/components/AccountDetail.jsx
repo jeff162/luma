@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jeffrey Orlin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { api } from '../lib/api.js'
 import { makeRowReconciler, applyCategoryChange } from '../lib/txnMutations.js'
 import { BALANCE_WARNING_COLOR, formatSignedMoneyAmount } from '../lib/moneyDisplay.js'
@@ -44,13 +44,13 @@ function countLabel(count) {
   return `${count} transaction${count === 1 ? '' : 's'}`
 }
 
-export default function AccountDetail({ account, categories = [], onClose, forceFloating = false, stackIndex = 0, initialPosition = null, isTopmost = true, dateStart = null, dateEnd = null }) {
+export default function AccountDetail({ account, categories = [], onClose, onAccountChanged = null, forceFloating = false, stackIndex = 0, initialPosition = null, isTopmost = true, dateStart = null, dateEnd = null }) {
   /*
    * This panel is mostly a thin account-specific wrapper around the shared detail-sheet chrome:
    * the chart picks the month, and the month list stays locally editable so inline category changes
    * feel immediate without disturbing the selected slice of history.
    */
-  const [trend, setTrend]           = useState([])
+  const [trend, setTrend] = useState([])
   const [selectedMonth, setSelectedMonth] = useState(null)
   const [trendLoading, setTrendLoading] = useState(true)
   // A merged account's report covers its whole group as one account. The list offers a Source account
@@ -252,13 +252,23 @@ export default function AccountDetail({ account, categories = [], onClose, force
   })
   const revealed = usePanelReveal(panelRef, accountsSettled && balanceSettled && !trendLoading)
 
+  // A change made here to the account's balance or its checks (a dismissal, the reconciliation check, a
+  // history-flag remedy, where totals count it from, or a row that moves the balance) is re-read here and
+  // reported through `onAccountChanged`, so the page that opened the panel re-reads its own figures. Held in
+  // a ref so a host's unstable callback does not churn the remedies built on `reloadBalance`.
+  const onAccountChangedRef = useRef(onAccountChanged)
+  useEffect(() => { onAccountChangedRef.current = onAccountChanged }, [onAccountChanged])
+  const reloadBalance = useCallback(() => {
+    setBalanceNonce(n => n + 1)
+    onAccountChangedRef.current?.()
+  }, [])
+
   // A change to the rows moves every balance after it, so the balances are re-read with the list.
   function refresh() {
     reload()
-    setBalanceNonce(n => n + 1)
+    reloadBalance()
   }
 
-  const reloadBalance = useCallback(() => setBalanceNonce(n => n + 1), [])
   const { actionsFor: historyFlagActions, dialogs: historyFlagDialogs } = useHistoryFlagRemedies(reloadBalance)
   const [startDialogOpen, setStartDialogOpen] = useState(false)
   const balanceTotalsAccount = {
@@ -305,195 +315,195 @@ export default function AccountDetail({ account, categories = [], onClose, force
 
   return (
     <>
-    <DetailPanelShell
-      pos={pos}
-      size={size}
-      revealed={revealed}
-      panelRef={panelRef}
-      onDragStart={onDragStart}
-      onResizeStart={onResizeStart}
-      onClose={onClose}
-      header={header}
-      isTopmost={isTopmost}
-    >
-          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 12 }}>
-            Monthly activity — {displayName}
+      <DetailPanelShell
+        pos={pos}
+        size={size}
+        revealed={revealed}
+        panelRef={panelRef}
+        onDragStart={onDragStart}
+        onResizeStart={onResizeStart}
+        onClose={onClose}
+        header={header}
+        isTopmost={isTopmost}
+      >
+        <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 12 }}>
+          Monthly activity — {displayName}
+        </div>
+
+        {duplicateSummary?.skipped_count > 0 && (
+          <div style={{
+            marginBottom: 12, padding: '10px 12px', borderRadius: 8,
+            border: '1px solid var(--border)',
+            background: 'color-mix(in srgb, var(--accent) 7%, var(--surface2))',
+            fontSize: 12, color: 'var(--text)', lineHeight: 1.5,
+          }}>
+            <strong>{duplicateSummary.skipped_count}</strong> imported transaction{duplicateSummary.skipped_count === 1 ? ' was' : 's were'} skipped as duplicates of transactions already present
+            {duplicateSummary.matched_accounts.length > 0 ? <> on <strong>{duplicateSummary.matched_accounts.join(', ')}</strong></> : null}
+            {duplicateSummary.matched_sources.length > 0 ? ` (from ${duplicateSummary.matched_sources.join(', ')})` : ''}
+            {'. '}
+            {duplicateSummary.primary_batch_id ? (
+              <LinkButton onClick={openDuplicatesForAccount} style={{ fontSize: 12, textDecoration: 'underline' }}>
+                View in duplicate report
+              </LinkButton>
+            ) : null}
           </div>
+        )}
 
-          {duplicateSummary?.skipped_count > 0 && (
-            <div style={{
-              marginBottom: 12, padding: '10px 12px', borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: 'color-mix(in srgb, var(--accent) 7%, var(--surface2))',
-              fontSize: 12, color: 'var(--text)', lineHeight: 1.5,
-            }}>
-              <strong>{duplicateSummary.skipped_count}</strong> imported transaction{duplicateSummary.skipped_count === 1 ? ' was' : 's were'} skipped as duplicates of transactions already present
-              {duplicateSummary.matched_accounts.length > 0 ? <> on <strong>{duplicateSummary.matched_accounts.join(', ')}</strong></> : null}
-              {duplicateSummary.matched_sources.length > 0 ? ` (from ${duplicateSummary.matched_sources.join(', ')})` : ''}
-              {'. '}
-              {duplicateSummary.primary_batch_id ? (
-                <LinkButton onClick={openDuplicatesForAccount} style={{ fontSize: 12, textDecoration: 'underline' }}>
-                  View in duplicate report
-                </LinkButton>
-              ) : null}
+        {discrepancies.length > 0 && (
+          <div style={{
+            marginBottom: 12, padding: '10px 12px', borderRadius: 8,
+            border: '1px solid var(--border)', background: 'var(--surface2)', fontSize: 12, lineHeight: 1.5,
+          }}>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>
+              <span style={{ color: BALANCE_WARNING_COLOR, marginRight: 4 }}>⚠</span>
+              Balance does not reconcile with the transactions
             </div>
-          )}
+            <div style={{ display: 'grid', gap: 6 }}>
+              <BalanceDiscrepancies
+                accountId={balanceInfo.root_id || account.id}
+                discrepancies={discrepancies}
+                onChanged={reloadBalance}
+                onOpen={item => { setRangeMode('month'); setSelectedMonth(item.since.slice(0, 7)); setStretch(item) }}
+              />
+            </div>
+          </div>
+        )}
 
-          {discrepancies.length > 0 && (
-            <div style={{
-              marginBottom: 12, padding: '10px 12px', borderRadius: 8,
-              border: '1px solid var(--border)', background: 'var(--surface2)', fontSize: 12, lineHeight: 1.5,
-            }}>
-              <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                <span style={{ color: BALANCE_WARNING_COLOR, marginRight: 4 }}>⚠</span>
-                Balances that don&apos;t reconcile with the transactions
+        {trendLoading && trend.length === 0 ? <Spinner /> : trend.length === 0 ? (
+          <div style={{ fontSize: 13, color: 'var(--muted)', padding: '16px 0' }}>
+            No history found for this account.
+          </div>
+        ) : (
+          <DetailTrendChart
+            trend={trend}
+            selectedMonth={selectedMonth}
+            onSelectMonth={month => { setStretch(null); setSelectedMonth(month) }}
+            isMonthActive={stretch
+              ? month => month >= stretch.rows_from.slice(0, 7) && month <= stretch.rows_to.slice(0, 7)
+              : detailRangeActiveMonth(rangeMode, selectedMonth)}
+          />
+        )}
+
+        {anchorReady && (
+          <div style={{ marginTop: 24, minHeight: monthSectionHeight }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>
+                {range.label} · {displayName}
               </div>
-              <div style={{ display: 'grid', gap: 6 }}>
-                <BalanceDiscrepancies
-                  accountId={balanceInfo.root_id || account.id}
-                  discrepancies={discrepancies}
-                  onChanged={reloadBalance}
-                  onOpen={item => { setRangeMode('month'); setSelectedMonth(item.since.slice(0, 7)); setStretch(item) }}
+              <DetailRangeControl mode={stretch ? null : rangeMode} onChange={mode => { setStretch(null); setRangeMode(mode) }} />
+            </div>
+            {stretch ? (
+              <div role="note" style={{ fontSize: 12, lineHeight: 1.5, marginBottom: 12 }}>
+                {describeDiscrepancyBalances(stretch).map(line => <div key={line}>{line}</div>)}
+              </div>
+            ) : null}
+
+            {txnLoading && monthTxns.length === 0 ? <Spinner /> : monthTxns.length === 0 ? (
+              <div style={{ fontSize: 13, color: 'var(--muted)' }}>No transactions found.</div>
+            ) : (
+              <div>
+                <TransactionListToolbar rows={monthTxns} copy={copy} title={`${range.label} · ${displayName}`} bulk={bulk} onRefresh={refresh} refreshing={reloading} />
+                <BulkEditChrome controller={bulk} />
+                <TransactionListTable
+                  rows={monthTxns}
+                  categories={categories}
+                  {...bulk.tableProps}
+                  onCategorySave={saveCategory}
+                  onCategoryOpenDetail={setCategoryDetail}
+                  onTransactionOpenDetail={setPayeeDetail}
+                  onTrashed={txnId => {
+                    setPayeeDetail(prev => (prev && prev.id === txnId ? null : prev))
+                    if (balance) refresh()
+                  }}
+                  onRowsChange={setMonthTxns}
+                  showAccount={false}
+                  showSourceAccount={isMerged}
+                  showRunningBalance={!!balance}
+                  showPostedDate
+                  balanceAccountType={balanceInfo?.account_type}
+                  markExcludedFromTotals
+                  columnConfig={columnConfig}
+                  onColumnConfigChange={setColumnConfig}
+                  offerColumnChoice
+                  maxHeight={DETAIL_LIST_MAX_HEIGHT}
+                  paging={paging}
+                  sortState={sortState}
+                  onSort={onSort}
                 />
-              </div>
-            </div>
-          )}
-
-          {trendLoading && trend.length === 0 ? <Spinner /> : trend.length === 0 ? (
-            <div style={{ fontSize: 13, color: 'var(--muted)', padding: '16px 0' }}>
-              No history found for this account.
-            </div>
-          ) : (
-            <DetailTrendChart
-              trend={trend}
-              selectedMonth={selectedMonth}
-              onSelectMonth={month => { setStretch(null); setSelectedMonth(month) }}
-              isMonthActive={stretch
-                ? month => month >= stretch.rows_from.slice(0, 7) && month <= stretch.rows_to.slice(0, 7)
-                : detailRangeActiveMonth(rangeMode, selectedMonth)}
-            />
-          )}
-
-          {anchorReady && (
-            <div style={{ marginTop: 24, minHeight: monthSectionHeight }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>
-                  {range.label} · {displayName}
-                </div>
-                <DetailRangeControl mode={stretch ? null : rangeMode} onChange={mode => { setStretch(null); setRangeMode(mode) }} />
-              </div>
-              {stretch ? (
-                <div role="note" style={{ fontSize: 12, lineHeight: 1.5, marginBottom: 12 }}>
-                  {describeDiscrepancyBalances(stretch).map(line => <div key={line}>{line}</div>)}
-                </div>
-              ) : null}
-
-              {txnLoading && monthTxns.length === 0 ? <Spinner /> : monthTxns.length === 0 ? (
-                <div style={{ fontSize: 13, color: 'var(--muted)' }}>No transactions found.</div>
-              ) : (
-                <div>
-                  <TransactionListToolbar rows={monthTxns} copy={copy} title={`${range.label} · ${displayName}`} bulk={bulk} onRefresh={refresh} refreshing={reloading} />
-                  <BulkEditChrome controller={bulk} />
-                  <TransactionListTable
-                    rows={monthTxns}
-                    categories={categories}
-                    {...bulk.tableProps}
-                    onCategorySave={saveCategory}
-                    onCategoryOpenDetail={setCategoryDetail}
-                    onTransactionOpenDetail={setPayeeDetail}
-                    onTrashed={txnId => {
-                      setPayeeDetail(prev => (prev && prev.id === txnId ? null : prev))
-                      if (balance) refresh()
-                    }}
-                    onRowsChange={setMonthTxns}
-                    showAccount={false}
-                    showSourceAccount={isMerged}
-                    showRunningBalance={!!balance}
-                    showPostedDate
-                    balanceAccountType={balanceInfo?.account_type}
-                    markExcludedFromTotals
-                    columnConfig={columnConfig}
-                    onColumnConfigChange={setColumnConfig}
-                    offerColumnChoice
-                    maxHeight={DETAIL_LIST_MAX_HEIGHT}
-                    paging={paging}
-                    sortState={sortState}
-                    onSort={onSort}
-                  />
-                  <div style={{
-                    padding: '8px 14px', fontSize: 13, fontWeight: 600,
-                    textAlign: 'right', borderTop: '1px solid var(--border)',
-                    background: 'var(--surface2)',
-                    borderLeft: '1px solid var(--border)',
-                    borderRight: '1px solid var(--border)',
-                    borderBottom: '1px solid var(--border)',
-                    borderBottomLeftRadius: 8,
-                    borderBottomRightRadius: 8,
-                  }}>
-                    {excludedOnly ? (
-                      <>
-                        Showing {txnTotal} excluded from total ·{' '}
-                        <LinkButton onClick={() => setExcludedOnlyWindow(null)} style={{ fontSize: 13 }}>Show all</LinkButton>
-                      </>
-                    ) : (
-                      <>
-                        {countLabel(txnTotal)}
-                        {excludedCount > 0 ? (
-                          <>
-                            {', '}
-                            <LinkButton onClick={() => setExcludedOnlyWindow(windowKey)} style={{ fontSize: 13 }}>
-                              {excludedCount} excluded from total
-                            </LinkButton>
-                          </>
-                        ) : null}
-                        {/* Cash-flow-signed net (positive = money in), from the monthly trend that draws the
+                <div style={{
+                  padding: '8px 14px', fontSize: 13, fontWeight: 600,
+                  textAlign: 'right', borderTop: '1px solid var(--border)',
+                  background: 'var(--surface2)',
+                  borderLeft: '1px solid var(--border)',
+                  borderRight: '1px solid var(--border)',
+                  borderBottom: '1px solid var(--border)',
+                  borderBottomLeftRadius: 8,
+                  borderBottomRightRadius: 8,
+                }}>
+                  {excludedOnly ? (
+                    <>
+                      Showing {txnTotal} excluded from total ·{' '}
+                      <LinkButton onClick={() => setExcludedOnlyWindow(null)} style={{ fontSize: 13 }}>Show all</LinkButton>
+                    </>
+                  ) : (
+                    <>
+                      {countLabel(txnTotal)}
+                      {excludedCount > 0 ? (
+                        <>
+                          {', '}
+                          <LinkButton onClick={() => setExcludedOnlyWindow(windowKey)} style={{ fontSize: 13 }}>
+                            {excludedCount} excluded from total
+                          </LinkButton>
+                        </>
+                      ) : null}
+                      {/* Cash-flow-signed net (positive = money in), from the monthly trend that draws the
                             chart above, so excluded rows are left out of both. A discrepancy's dates do not
                             follow the months, so they have no total. */}
-                        {range.total == null ? null : <>, total {formatSignedMoneyAmount(range.total)}</>}
-                      </>
-                    )}
-                  </div>
+                      {range.total == null ? null : <>, total {formatSignedMoneyAmount(range.total)}</>}
+                    </>
+                  )}
                 </div>
-              )}
-            </div>
-          )}
-    </DetailPanelShell>
-    {historyFlagDialogs}
-    {startDialogOpen ? (
-      <BalanceTotalsStartDialog
-        accountId={balanceTotalsAccount.id}
-        current={balanceInfo?.balance_totals_from || null}
-        onClose={() => setStartDialogOpen(false)}
-        onSaved={reloadBalance}
-      />
-    ) : null}
-    {payeeDetail && (
-      <TransactionDetail
-        txn={payeeDetail}
-        categories={categories}
-        onClose={() => setPayeeDetail(null)}
-        onReconcile={(txnId, patch) => {
-          makeRowReconciler(setMonthTxns)(txnId, patch)
-          // A row removed, or its amount, date or pending state changed, moves the balances after it.
-          if (balance && (patch === null || ['amount', 'date', 'is_pending'].some(key => key in patch))) refresh()
-        }}
-        forceFloating
-        stackIndex={stackIndex + 1}
-        dateStart={dateStart}
-        dateEnd={dateEnd}
-      />
-    )}
-    {categoryDetail && (
-      <CategoryDetail
-        category={categoryDetail}
-        categories={categories}
-        onClose={() => setCategoryDetail(null)}
-        forceFloating
-        stackIndex={stackIndex + 1}
-        dateStart={dateStart}
-        dateEnd={dateEnd}
-      />
-    )}
+              </div>
+            )}
+          </div>
+        )}
+      </DetailPanelShell>
+      {historyFlagDialogs}
+      {startDialogOpen ? (
+        <BalanceTotalsStartDialog
+          accountId={balanceTotalsAccount.id}
+          current={balanceInfo?.balance_totals_from || null}
+          onClose={() => setStartDialogOpen(false)}
+          onSaved={reloadBalance}
+        />
+      ) : null}
+      {payeeDetail && (
+        <TransactionDetail
+          txn={payeeDetail}
+          categories={categories}
+          onClose={() => setPayeeDetail(null)}
+          onReconcile={(txnId, patch) => {
+            makeRowReconciler(setMonthTxns)(txnId, patch)
+            // A row removed, or its amount, date or pending state changed, moves the balances after it.
+            if (balance && (patch === null || ['amount', 'date', 'is_pending'].some(key => key in patch))) refresh()
+          }}
+          forceFloating
+          stackIndex={stackIndex + 1}
+          dateStart={dateStart}
+          dateEnd={dateEnd}
+        />
+      )}
+      {categoryDetail && (
+        <CategoryDetail
+          category={categoryDetail}
+          categories={categories}
+          onClose={() => setCategoryDetail(null)}
+          forceFloating
+          stackIndex={stackIndex + 1}
+          dateStart={dateStart}
+          dateEnd={dateEnd}
+        />
+      )}
     </>
   )
 }
