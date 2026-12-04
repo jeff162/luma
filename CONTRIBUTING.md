@@ -339,6 +339,8 @@ The hook checks only staged files. It doesn't run the build, the test suites or 
 - staged `frontend/*` files run the frontend comment check
 - staged `backend/*.py` files run the backend comment check and the timestamp guard
 - a staged document (`docs/*.md`, `README.md`, `CONTRIBUTING.md`) runs the contents guard
+- a staged `backend/pyproject.toml` or `backend/requirements*.txt` runs the dependency manifest check,
+  which compares the staged versions of all of them
 
 `npm run lint` in `frontend/` runs all of these over the whole tree, plus eslint and ruff. CI runs it
 too. ruff is an optional dev dependency; install it into the venv with

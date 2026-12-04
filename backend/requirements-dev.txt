@@ -1,5 +1,6 @@
 # Lint-only deps. Mirrors [project.optional-dependencies].dev in pyproject.toml, just as
-# requirements-test.txt mirrors .test. Install: pip install -r requirements-dev.txt
+# requirements-test.txt mirrors .test: make every change in both files, which the pre-commit hook and
+# test_dependency_manifests.py check. Install: pip install -r requirements-dev.txt
 #
 # ruff is configured in ruff.toml at the repository root and gates `npm run lint`, which CI runs — so a
 # checkout without this file installed will fail that step. It is deliberately not in the pre-commit

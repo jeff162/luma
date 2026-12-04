@@ -11,8 +11,14 @@ FILES=$(git diff --cached --name-only --diff-filter=ACM)
 FRONTEND_FILES=""
 BACKEND_FILES=""
 DOC_FILES=""
+MANIFEST_CHANGED=""
 
 for FILE in $FILES; do
+  case "$FILE" in
+    backend/pyproject.toml|backend/requirements.txt|backend/requirements-test.txt|backend/requirements-dev.txt)
+      MANIFEST_CHANGED=1
+      ;;
+  esac
   case "$FILE" in
     frontend/*)
       FRONTEND_FILES="$FRONTEND_FILES $FILE"
@@ -63,6 +69,14 @@ if [ -n "$BACKEND_FILES" ]; then
 
   echo "Checking backend timestamps..."
   node scripts/check-backend-timestamps.js $BACKEND_FILES
+  if [ $? -ne 0 ]; then STATUS=1; fi
+fi
+
+# Dependency manifests — pyproject.toml and its requirements mirrors are edited by hand, and a change to
+# one alone fails CI. Compares the staged versions, so it judges what this commit would contain.
+if [ -n "$MANIFEST_CHANGED" ]; then
+  echo "Checking backend dependency manifests..."
+  node scripts/run_dependency_manifest_check.js
   if [ $? -ne 0 ]; then STATUS=1; fi
 fi
 

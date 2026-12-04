@@ -1,3 +1,5 @@
+# Runtime deps. Mirrors [project.dependencies] in pyproject.toml: make every addition, removal and
+# version change in both files. The pre-commit hook and test_dependency_manifests.py refuse a mismatch.
 fastapi==0.165.0
 # Pinned only because FastAPI 0.165's telemetry layer calls `get_logger()` with the pre-1.46 signature
 # and FastAPI leaves this unbounded (>=1.44), so 1.46.0 fails every request with a TypeError. Drop the
