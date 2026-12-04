@@ -2627,11 +2627,11 @@ export default function Accounts() {
               title: 'Enter this account’s balance by hand, or change one entered before.',
               onClick: () => setBalanceDialogAccount(rowMenu.account),
             }, rowMenu.account.skip_balance_reconcile ? {
-              label: 'Check balance against transactions',
+              label: 'Enable reconciliation check',
               title: 'Report again where the account balance stops matching the transactions.',
               onClick: () => setBalanceReconcile(rowMenu.account, false),
             } : {
-              label: 'Don’t check balance',
+              label: 'Disable reconciliation check',
               title: 'Stop reporting where the account balance and the transactions differ, for a source that sends only some of the transactions.',
               onClick: () => setBalanceReconcile(rowMenu.account, true),
             }] : []),

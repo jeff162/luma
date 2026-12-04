@@ -1999,8 +1999,8 @@ export const HELP_TOPICS = [
           or recorded twice in them, explains the difference. Each can be dismissed with its &times;; a later
           one on the same account is reported again. Where a source sends
           only some of an account&apos;s transactions, such as a payment service&apos;s purchases without the
-          bank funding behind them, <strong>Don&apos;t check this account</strong> stops the comparison; the
-          row&apos;s &#8943; menu turns it back on. An account whose balance never moves while its
+          bank funding behind them, <strong>Disable reconciliation check for this account</strong> stops the comparison;
+          <strong>Enable reconciliation check</strong> in the row&apos;s &#8943; menu turns it back on. An account whose balance never moves while its
           transactions do is left unchecked without asking.
         </p>
         <p>
