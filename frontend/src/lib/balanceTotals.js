@@ -214,8 +214,19 @@ export function describeHistoryFlag(flag) {
 }
 
 // What a discrepancy between an account's stated balances and its transactions says, wherever it shows
-// (`backend/services/balance_reconciliation.py`).
+// (`backend/services/balance_reconciliation.py`): between the last balance the transactions account for and
+// the first they do not, since the row behind it can be dated anywhere between the two.
 export function describeDiscrepancy(item) {
-  return `Since ${formatDate(item.since)} the account balance has been ${formatMoneyMagnitude(item.amount)} `
-    + `${item.amount > 0 ? 'higher' : 'lower'} than the transactions account for. A transaction may be missing or duplicated.`
+  return `Between ${formatDate(item.agreed_on)} and ${formatDate(item.since)} the reported balance became `
+    + `${formatMoneyMagnitude(item.amount)} ${item.amount > 0 ? 'higher' : 'lower'} than calculated from the `
+    + 'transactions. A transaction may be missing or recorded twice.'
+}
+
+// The two balances either side of a discrepancy, for the list of the transactions that can explain it.
+export function describeDiscrepancyBalances(item) {
+  return [
+    `Last reconciled on ${formatDate(item.agreed_on)} with a balance of ${formatSignedMoneyAmount(item.agreed_balance)}.`,
+    `The reported balance on ${formatDate(item.since)} of ${formatSignedMoneyAmount(item.since_balance)} is `
+      + `${formatMoneyMagnitude(item.amount)} ${item.amount > 0 ? 'higher' : 'lower'} than calculated from the transactions.`,
+  ]
 }

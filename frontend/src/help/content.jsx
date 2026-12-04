@@ -1989,14 +1989,15 @@ export const HELP_TOPICS = [
         <p>
           *needs review* An account&apos;s balance is compared with the transactions allowing their dates to be up to
           two days off either way, since a bank often dates a transaction before its balance reflects it. A
-          connection can also deliver a transaction days after the balance moved, so where the balances settle
-          at a different figure than the transactions, it is reported only after four days: the
-          account&apos;s report says since when and by how much, and
+          connection can also deliver a transaction days after the balance moved, so where the reported
+          balance settles at a different figure than calculated from the transactions, it is reported only
+          after four days: the account&apos;s report says between which dates it began and by how much, and
           a <HelpLink to="/help/page-tasks">task</HelpLink> lists the account; after eight days the task
-          becomes an alert. Clicking the report&apos;s line lists the transactions between the last balance
-          they account for and the first they don&apos;t, with both balances to compare with the Balance column:
-          a transaction missing from those dates, or recorded twice in them, explains the difference. Each can be dismissed with its &times;; a later one on
-          the same account is reported again. Where a source sends
+          becomes an alert. The first date is when the account last reconciled, and the second is the first
+          reported balance that differs. Clicking the report&apos;s line lists the transactions between the
+          two, with both balances to compare with the Balance column: a transaction missing from those dates,
+          or recorded twice in them, explains the difference. Each can be dismissed with its &times;; a later
+          one on the same account is reported again. Where a source sends
           only some of an account&apos;s transactions, such as a payment service&apos;s purchases without the
           bank funding behind them, <strong>Don&apos;t check this account</strong> stops the comparison; the
           row&apos;s &#8943; menu turns it back on. An account whose balance never moves while its

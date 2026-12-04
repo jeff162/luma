@@ -4,9 +4,9 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { api } from '../lib/api.js'
 import { makeRowReconciler, applyCategoryChange } from '../lib/txnMutations.js'
-import { BALANCE_WARNING_COLOR, formatMoneyMagnitude, formatSignedMoneyAmount } from '../lib/moneyDisplay.js'
-import { formatDate } from '../lib/utils.js'
-import { describeHistoryFlag } from '../lib/balanceTotals.js'
+import { BALANCE_WARNING_COLOR, formatSignedMoneyAmount } from '../lib/moneyDisplay.js'
+import { formatDate, formatDateRange } from '../lib/utils.js'
+import { describeDiscrepancyBalances, describeHistoryFlag } from '../lib/balanceTotals.js'
 import { useHistoryFlagRemedies } from './accounts/useHistoryFlagRemedies.jsx'
 import BalanceDiscrepancies from './accounts/BalanceDiscrepancies.jsx'
 import BalanceTotalsStartDialog from './accounts/BalanceTotalsStartDialog.jsx'
@@ -101,7 +101,7 @@ export default function AccountDetail({ account, categories = [], onClose, force
     () => (stretch
       ? {
         params: { date_start: stretch.rows_from, date_end: stretch.rows_to },
-        label: `${formatDate(stretch.rows_from)} – ${formatDate(stretch.rows_to)}`,
+        label: formatDateRange(stretch.rows_from, stretch.rows_to),
         total: null,
       }
       : computeDetailRange(rangeMode, selectedMonth, trend)),
@@ -383,12 +383,8 @@ export default function AccountDetail({ account, categories = [], onClose, force
                 <DetailRangeControl mode={stretch ? null : rangeMode} onChange={mode => { setStretch(null); setRangeMode(mode) }} />
               </div>
               {stretch ? (
-                <div role="note" style={{ fontSize: 12, lineHeight: 1.5, marginBottom: 12, maxWidth: 640 }}>
-                  Stated balance {formatSignedMoneyAmount(stretch.agreed_balance)} on {formatDate(stretch.agreed_on)},
-                  which the transactions account for, then {formatSignedMoneyAmount(stretch.since_balance)} on
-                  {' '}{formatDate(stretch.since)}, {formatMoneyMagnitude(stretch.amount)}{' '}
-                  {stretch.amount > 0 ? 'higher' : 'lower'} than they account for. A transaction missing from
-                  these dates, or one recorded twice in them, would explain it.
+                <div role="note" style={{ fontSize: 12, lineHeight: 1.5, marginBottom: 12 }}>
+                  {describeDiscrepancyBalances(stretch).map(line => <div key={line}>{line}</div>)}
                 </div>
               ) : null}
 
