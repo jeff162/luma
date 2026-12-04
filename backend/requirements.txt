@@ -1,4 +1,8 @@
 fastapi==0.165.0
+# Pinned only because FastAPI 0.165's telemetry layer calls `get_logger()` with the pre-1.46 signature
+# and FastAPI leaves this unbounded (>=1.44), so 1.46.0 fails every request with a TypeError. Drop the
+# pin once a FastAPI release supports opentelemetry-api 1.46.
+opentelemetry-api==1.45.3
 uvicorn[standard]==0.54.0
 plaid-python==47.0.0
 pydantic==2.14.4
