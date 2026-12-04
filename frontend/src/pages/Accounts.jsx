@@ -2629,11 +2629,11 @@ export default function Accounts() {
               onClick: () => setBalanceDialogAccount(rowMenu.account),
             }, rowMenu.account.skip_balance_reconcile ? {
               label: 'Enable reconciliation check',
-              title: 'Report again where the account balance stops matching the transactions.',
+              title: 'Report again where the reported balance differs from the balance calculated from the transactions.',
               onClick: () => setBalanceReconcile(rowMenu.account, false),
             } : {
               label: 'Disable reconciliation check',
-              title: 'Stop reporting where the account balance and the transactions differ, for a source that sends only some of the transactions.',
+              title: 'Stop reporting where the reported balance differs from the balance calculated from the transactions, for a source that sends only some of the transactions.',
               onClick: () => setBalanceReconcile(rowMenu.account, true),
             }] : []),
             ...(rowMenu.account.parent_account_id ? [{
