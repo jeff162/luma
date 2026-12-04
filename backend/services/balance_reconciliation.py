@@ -110,29 +110,50 @@ def discrepancies(stated: list, ledger: _Ledger) -> list[dict]:
     """Where a group's stated balances (one per date, oldest first) stopped reconciling with its
     transactions, oldest first.
 
-    Each is `{since, amount}`: the first stated balance no lag explains, and how much higher (positive) or
-    lower the balances have stood than the transactions account for since. The first run's level is the
-    baseline whatever it is, because rows dated just before the first stated balance may not be in it yet."""
+    Each is `{since, amount, since_balance, agreed_on, agreed_balance}`: the first stated balance no lag
+    explains, how much higher (positive) or lower the balances have stood than the transactions account for
+    since, and that balance; then the last stated balance before it that the transactions do account for,
+    and that one. The row missing or extra lies between the two, give or take the lag. The first run's level
+    is the baseline whatever it is, because rows dated just before the first stated balance may not be in it
+    yet."""
     runs = []
     for row in stated:
         levels, closing = ledger.levels(row["as_of_date"], row["balance"])
         shared = runs[-1]["levels"] & levels if runs else set()
         if shared:
-            runs[-1].update(levels=shared, closing=closing)
+            runs[-1].update(levels=shared, closing=closing, last=row)
         else:
-            runs.append({"since": row["as_of_date"], "levels": levels, "closing": closing})
+            runs.append({"first": row, "last": row, "levels": levels, "closing": closing})
         # A run the snapshots have left to return to the level before it changed nothing.
         while len(runs) >= 3 and runs[-3]["levels"] & runs[-1]["levels"]:
             after = runs.pop()
             runs.pop()
-            runs[-1].update(levels=runs[-1]["levels"] & after["levels"], closing=after["closing"])
+            runs[-1].update(levels=runs[-1]["levels"] & after["levels"], closing=after["closing"], last=after["last"])
 
     def level(run):
         # Of the levels a run allows, the one nearest its last snapshot taken as its day's close.
         return min(run["levels"], key=lambda value: (abs(value - run["closing"]), value))
 
-    return [{"since": later["since"], "amount": (level(later) - level(earlier)) / 100}
-            for earlier, later in zip(runs, runs[1:])]
+    return [{
+        "since": later["first"]["as_of_date"],
+        "amount": (level(later) - level(earlier)) / 100,
+        "since_balance": later["first"]["balance"],
+        "agreed_on": earlier["last"]["as_of_date"],
+        "agreed_balance": earlier["last"]["balance"],
+    } for earlier, later in zip(runs, runs[1:])]
+
+
+def with_rows_window(item: dict, rows: list) -> dict:
+    """`item` with `rows_from` and `rows_to`, the transaction dates a list shows to hold the row behind it.
+
+    A stated balance may reflect rows posted up to `RECONCILE_LAG_DAYS` either side of its date, so the row
+    posted between that many days before `agreed_on` and after `since`. A list filters on a row's date, which
+    can be days before its posting date, so the window starts at the earliest date among the rows posted in
+    it."""
+    start = (date.fromisoformat(item["agreed_on"]) - timedelta(days=RECONCILE_LAG_DAYS)).isoformat()
+    end = (date.fromisoformat(item["since"]) + timedelta(days=RECONCILE_LAG_DAYS)).isoformat()
+    dated = [row["date"] for row in rows if start <= row["day"] <= end and row["date"]]
+    return {**item, "rows_from": min([start, *dated]), "rows_to": end}
 
 
 def passes_through(stated: list, rows: list) -> bool:
@@ -182,6 +203,8 @@ def _every_discrepancy(conn) -> dict:
     return fill_once(conn, _CACHE_KEY, read, fill)
 
 
+# A change to the shape of what is cached needs a migration that deletes this key, since an upgrade does not
+# move the epoch (migration 110).
 _CACHE_KEY = "balance_reconcile_discrepancies"
 
 
@@ -206,16 +229,23 @@ def _compute(conn) -> dict:
     placeholders = ",".join("?" * len(stated))
     for row in conn.execute(
         f"""
-        SELECT COALESCE(a.parent_account_id, a.id) AS root_id, {BALANCE_DAY_SQL["posted"]} AS day, t.amount
+        SELECT COALESCE(a.parent_account_id, a.id) AS root_id, {BALANCE_DAY_SQL["posted"]} AS day, t.date,
+               t.amount
         FROM txn t
         JOIN account a ON a.id = t.account_id
         WHERE t.account_id IN {group_accounts_sql(f"IN ({placeholders})")}
           AND t.trashed_at IS NULL AND t.is_pending = 0
         """, list(stated)):
         rows.setdefault(row["root_id"], []).append(row)
-    found = {root_id: discrepancies(snapshots, _Ledger(rows.get(root_id, [])))
-             for root_id, snapshots in stated.items() if not passes_through(snapshots, rows.get(root_id, []))}
-    return {root_id: items for root_id, items in found.items() if items}
+    found = {}
+    for root_id, snapshots in stated.items():
+        group_rows = rows.get(root_id, [])
+        if passes_through(snapshots, group_rows):
+            continue
+        items = [with_rows_window(item, group_rows) for item in discrepancies(snapshots, _Ledger(group_rows))]
+        if items:
+            found[root_id] = items
+    return found
 
 
 def shown_discrepancies(conn, root_ids: Optional[list] = None, today: Optional[date] = None) -> dict:

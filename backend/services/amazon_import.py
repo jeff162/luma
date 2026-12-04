@@ -112,15 +112,22 @@ class AmazonOrder:
 # Value parsing
 # --------------------------------------------------------------------------------------------------
 
+# AZAD writes a digital order's item price twice over (`$2.99$2.99`); the amount is one copy of it.
+_REPEATED_AMOUNT_RE = re.compile(r"(\$[^$]+)\1+")
+
+
 def parse_money(value) -> Optional[float]:
     """Parse ``"$8.99"`` / ``"9.55"`` / ``"1,234.00"`` → float. Blank, ``None``, or an unparseable
     value (e.g. a spreadsheet ``=SUBTOTAL(...)`` formula) → ``None``. The export is read point-decimal,
     like the ``$`` its payment strings are matched by, so a comma-decimal value is unparseable rather than
-    misread."""
+    misread. One amount written several times over reads as that amount; different amounts run together
+    stay unparseable, since there is no telling which is meant."""
     if value is None:
         return None
+    text = str(value).strip()
+    repeated = _REPEATED_AMOUNT_RE.fullmatch(text)
     try:
-        return parse_amount_text(value, DECIMAL_POINT)
+        return parse_amount_text(repeated.group(1) if repeated else text, DECIMAL_POINT)
     except ValueError:
         return None
 
@@ -206,10 +213,15 @@ ORDER_SHIPPING = ExportColumn(("shipping",))
 ORDER_ITEMS = ExportColumn(("items",), lost="order item lists")
 
 ITEM_DESCRIPTION = ExportColumn(("description",), required=True)
-# Older releases carry one `price`; newer ones split it into `unit price` and `total price`, filled from
-# the same figure — both for a quantity of one, and for a larger quantity whichever one `price` held.
-# Taking `unit price` first reproduces the single column exactly.
-ITEM_PRICE = ExportColumn(("unit price", "total price", "price"), lost="item prices")
+# An item's price is its unit price. Older releases carry one `price` column; newer ones split it into
+# `unit price` and `total price`, but an order page shows only one figure per item, so for a quantity
+# above one AZAD fills just the column that figure is (the unit price, except on some grocery pages, which
+# show the line total) and leaves the other blank. The old `price` held whichever figure the page showed,
+# with nothing saying which, so it is read as a unit price, as it always was. `ITEM_PRICE` is the column as
+# a header has it, for recognizing the export and noting its absence; a row is read through the two below.
+ITEM_UNIT_PRICE = ExportColumn(("unit price", "price"))
+ITEM_TOTAL_PRICE = ExportColumn(("total price",))
+ITEM_PRICE = ExportColumn(ITEM_UNIT_PRICE.names + ITEM_TOTAL_PRICE.names, lost="item prices")
 ITEM_QUANTITY = ExportColumn(("quantity",), lost="item quantities")
 ITEM_ASIN = ExportColumn(("asin",), lost="item ASINs")
 ITEM_ORDER_DATE = ExportColumn(("order date",), lost="dates for items whose orders are not imported yet")
@@ -265,6 +277,16 @@ def parse_order_rows(rows: list[dict]) -> list[AmazonOrder]:
     return orders
 
 
+def _item_price(row: dict, quantity: int) -> Optional[float]:
+    """The row's unit price: as given, or worked out from a line total. Dividing usually leaves fractions
+    of a cent, which are kept, so the price times the quantity is still the total."""
+    unit = parse_money(_cell(row, ITEM_UNIT_PRICE))
+    if unit is not None:
+        return unit
+    total = parse_money(_cell(row, ITEM_TOTAL_PRICE))
+    return None if total is None else total / quantity
+
+
 def parse_item_rows(rows: list[dict]) -> dict[str, list[AmazonItem]]:
     """Parse the *items* export (one row per item) into a mapping of ``order id → [AmazonItem]``."""
     by_order: dict[str, list[AmazonItem]] = {}
@@ -272,13 +294,14 @@ def parse_item_rows(rows: list[dict]) -> dict[str, list[AmazonItem]]:
         row = _normalize_row(raw)
         if is_footer_row(row):
             continue
+        quantity = parse_quantity(_cell(row, ITEM_QUANTITY))
         by_order.setdefault(_cell(row, ORDER_ID), []).append(
             AmazonItem(
                 description=_cell(row, ITEM_DESCRIPTION),
-                price=parse_money(_cell(row, ITEM_PRICE)),
+                price=_item_price(row, quantity),
                 category=_cell(row, ITEM_CATEGORY) or None,
                 asin=_cell(row, ITEM_ASIN) or None,
-                quantity=parse_quantity(_cell(row, ITEM_QUANTITY)),
+                quantity=quantity,
                 item_url=_cell(row, ITEM_URL) or None,
                 order_date=_cell(row, ITEM_ORDER_DATE) or None,
             )

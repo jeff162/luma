@@ -5,8 +5,8 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { api } from '../lib/api.js'
 import { makeRowReconciler, applyCategoryChange } from '../lib/txnMutations.js'
 import { BALANCE_WARNING_COLOR, formatSignedMoneyAmount } from '../lib/moneyDisplay.js'
-import { formatDate } from '../lib/utils.js'
-import { describeHistoryFlag } from '../lib/balanceTotals.js'
+import { formatDate, formatDateRange } from '../lib/utils.js'
+import { describeDiscrepancyBalances, describeHistoryFlag } from '../lib/balanceTotals.js'
 import { useHistoryFlagRemedies } from './accounts/useHistoryFlagRemedies.jsx'
 import BalanceDiscrepancies from './accounts/BalanceDiscrepancies.jsx'
 import BalanceTotalsStartDialog from './accounts/BalanceTotalsStartDialog.jsx'
@@ -92,14 +92,24 @@ export default function AccountDetail({ account, categories = [], onClose, force
   // (DetailRangeControl); `range` derives the fetch window + count/total and `rangeKey` keeps the fetch
   // stable so re-clicking a bar inside the same window doesn't reload identical rows.
   const [rangeMode, setRangeMode] = useState('month')
-  const rangeKey = detailRangeStableKey(rangeMode, selectedMonth)
+  // A balance discrepancy's line narrows the list to the dates that can hold the transaction behind it
+  // (`rows_from`..`rows_to`, from the server, which knows the lag allowed). Picking a bar or a range shows
+  // that window instead.
+  const [stretch, setStretch] = useState(null)
+  const rangeKey = stretch ? `stretch:${stretch.rows_from}:${stretch.rows_to}` : detailRangeStableKey(rangeMode, selectedMonth)
   const range = useMemo(
-    () => computeDetailRange(rangeMode, selectedMonth, trend),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- rangeKey subsumes selectedMonth; recomputing on every anchor click would refetch identical rows in year/all-time mode
+    () => (stretch
+      ? {
+        params: { date_start: stretch.rows_from, date_end: stretch.rows_to },
+        label: formatDateRange(stretch.rows_from, stretch.rows_to),
+        total: null,
+      }
+      : computeDetailRange(rangeMode, selectedMonth, trend)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- rangeKey subsumes selectedMonth and stretch; recomputing on every anchor click would refetch identical rows in year/all-time mode
     [rangeMode, rangeKey, trend],
   )
-  const anchorReady = rangeMode === 'all' ? trend.length > 0 : !!selectedMonth
-  const windowKey = `${account.id}|${rangeMode}|${rangeKey}`
+  const anchorReady = stretch || (rangeMode === 'all' ? trend.length > 0 : !!selectedMonth)
+  const windowKey = `${account.id}|${stretch ? 'stretch' : rangeMode}|${rangeKey}`
   // The footer's "excluded from total" link narrows the list to those rows. The narrowing remembers the
   // window it was chosen in, so picking another month or range shows that window whole again rather than
   // a filter the user may no longer have in mind.
@@ -343,7 +353,7 @@ export default function AccountDetail({ account, categories = [], onClose, force
                   accountId={balanceInfo.root_id || account.id}
                   discrepancies={discrepancies}
                   onChanged={reloadBalance}
-                  onOpen={item => { setRangeMode('month'); setSelectedMonth(item.since.slice(0, 7)) }}
+                  onOpen={item => { setRangeMode('month'); setSelectedMonth(item.since.slice(0, 7)); setStretch(item) }}
                 />
               </div>
             </div>
@@ -357,8 +367,10 @@ export default function AccountDetail({ account, categories = [], onClose, force
             <DetailTrendChart
               trend={trend}
               selectedMonth={selectedMonth}
-              onSelectMonth={setSelectedMonth}
-              isMonthActive={detailRangeActiveMonth(rangeMode, selectedMonth)}
+              onSelectMonth={month => { setStretch(null); setSelectedMonth(month) }}
+              isMonthActive={stretch
+                ? month => month >= stretch.rows_from.slice(0, 7) && month <= stretch.rows_to.slice(0, 7)
+                : detailRangeActiveMonth(rangeMode, selectedMonth)}
             />
           )}
 
@@ -368,8 +380,13 @@ export default function AccountDetail({ account, categories = [], onClose, force
                 <div style={{ fontSize: 13, fontWeight: 600 }}>
                   {range.label} · {displayName}
                 </div>
-                <DetailRangeControl mode={rangeMode} onChange={setRangeMode} />
+                <DetailRangeControl mode={stretch ? null : rangeMode} onChange={mode => { setStretch(null); setRangeMode(mode) }} />
               </div>
+              {stretch ? (
+                <div role="note" style={{ fontSize: 12, lineHeight: 1.5, marginBottom: 12 }}>
+                  {describeDiscrepancyBalances(stretch).map(line => <div key={line}>{line}</div>)}
+                </div>
+              ) : null}
 
               {txnLoading && monthTxns.length === 0 ? <Spinner /> : monthTxns.length === 0 ? (
                 <div style={{ fontSize: 13, color: 'var(--muted)' }}>No transactions found.</div>
@@ -430,8 +447,9 @@ export default function AccountDetail({ account, categories = [], onClose, force
                           </>
                         ) : null}
                         {/* Cash-flow-signed net (positive = money in), from the monthly trend that draws the
-                            chart above, so excluded rows are left out of both. */}
-                        , total {formatSignedMoneyAmount(range.total)}
+                            chart above, so excluded rows are left out of both. A discrepancy's dates do not
+                            follow the months, so they have no total. */}
+                        {range.total == null ? null : <>, total {formatSignedMoneyAmount(range.total)}</>}
                       </>
                     )}
                   </div>

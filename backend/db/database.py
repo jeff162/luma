@@ -423,7 +423,7 @@ def refresh_planner_statistics(db_path: str | None = None, *, reason: str) -> No
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 109
+CURRENT_VERSION = 110
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports this module.
 # It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the reasoning; the same
@@ -3200,6 +3200,14 @@ def _add_account_skip_balance_reconcile(conn):
     columns = {r["name"] for r in conn.execute("PRAGMA table_info(account)")}
     if columns and "skip_balance_reconcile" not in columns:
         conn.execute("ALTER TABLE account ADD COLUMN skip_balance_reconcile INTEGER NOT NULL DEFAULT 0")
+
+
+@migration(110)
+def _drop_cached_reconcile_findings(conn):
+    # Each balance discrepancy gained the stated balances either side of it and the dates of the rows that
+    # can explain it (`services/balance_reconciliation.py`). The findings cached before carry neither and the
+    # epoch they are stamped with does not move on an upgrade, so they are dropped to be worked out afresh.
+    conn.execute("DELETE FROM db_meta WHERE key = 'balance_reconcile_discrepancies'")
 
 
 def get_db_version(conn) -> int:
