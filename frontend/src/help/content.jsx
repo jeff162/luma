@@ -1993,8 +1993,10 @@ export const HELP_TOPICS = [
           at a different figure than the transactions, it is reported only after four days: the
           account&apos;s report says since when and by how much, and
           a <HelpLink to="/help/page-tasks">task</HelpLink> lists the account; after eight days the task
-          becomes an alert. A transaction is usually missing or duplicated around that date.
-          Each can be dismissed; a later one on the same account is reported again. Where a source sends
+          becomes an alert. Clicking the report&apos;s line lists the transactions between the last balance
+          they account for and the first they don&apos;t, with both balances to compare with the Balance column:
+          a transaction missing from those dates, or recorded twice in them, explains the difference. Each can be dismissed with its &times;; a later one on
+          the same account is reported again. Where a source sends
           only some of an account&apos;s transactions, such as a payment service&apos;s purchases without the
           bank funding behind them, <strong>Don&apos;t check this account</strong> stops the comparison; the
           row&apos;s &#8943; menu turns it back on. An account whose balance never moves while its

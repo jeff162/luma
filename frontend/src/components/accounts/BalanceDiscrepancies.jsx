@@ -3,40 +3,47 @@
 
 import { api } from '../../lib/api.js'
 import { describeDiscrepancy } from '../../lib/balanceTotals.js'
-import { LinkButton } from '../ui.jsx'
-
-const ACTION_GAP = 10
+import { Button, IconButton, LinkButton } from '../ui.jsx'
 
 /*
- * The places an account's stated balances stopped reconciling with its transactions, each with its own
- * Dismiss, wherever an account's figures are shown: the account's page, the Accounts page's balance column
- * and the Balances table. "Don't check" is for a source that sends only some of an account's transactions,
- * so the difference will never close; the account's ⋯ menu turns it back on. `onChanged` re-reads whatever
- * shows them. `onOpen`, where given, makes each line open the month it began in.
+ * The places an account's stated balances stopped reconciling with its transactions, wherever an account's
+ * figures are shown: the account's page, the Accounts page's balance column and the Balances table. Each
+ * line has its own × to dismiss it. "Don't check" applies to the whole account, so it is offered once,
+ * below them: it is for a source that sends only some of an account's transactions, so the difference will
+ * never close, and the account's ⋯ menu turns it back on. `onChanged` re-reads whatever shows them.
+ * `onOpen`, where given, makes each line show the transactions that can explain it.
  */
 export default function BalanceDiscrepancies({ accountId, discrepancies, onChanged, onOpen = null }) {
   if (!discrepancies?.length) return null
-  return discrepancies.map(item => (
-    <div key={item.since}>
-      {/* Plain inline runs, so the actions share the sentence's baseline. Each gap is a space plus a
-          trailing margin: a trailing margin vanishes at a line end, where a leading one would indent the
-          wrapped line. */}
-      {onOpen ? (
-        <LinkButton onClick={() => onOpen(item)} style={{ textAlign: 'left', marginRight: ACTION_GAP }}>
-          {describeDiscrepancy(item)}
-        </LinkButton>
-      ) : <span style={{ marginRight: ACTION_GAP }}>{describeDiscrepancy(item)}</span>}
-      {' '}
-      <LinkButton
-        onClick={() => api.dismissBalanceDiscrepancy(accountId, item.since).then(onChanged).catch(() => { })}
-        style={{ marginRight: ACTION_GAP }}
-      >
-        Dismiss
-      </LinkButton>
-      {' '}
-      <LinkButton onClick={() => api.updateAccount(accountId, { skip_balance_reconcile: true }).then(onChanged).catch(() => { })}>
-        Don&apos;t check this account
-      </LinkButton>
-    </div>
-  ))
+  return (
+    <>
+      {discrepancies.map(item => (
+        <div key={item.since} style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            {onOpen ? (
+              <LinkButton onClick={() => onOpen(item)} style={{ textAlign: 'left' }}>
+                {describeDiscrepancy(item)}
+              </LinkButton>
+            ) : describeDiscrepancy(item)}
+          </div>
+          <IconButton
+            size="compact"
+            aria-label="Dismiss"
+            onClick={() => api.dismissBalanceDiscrepancy(accountId, item.since).then(onChanged).catch(() => { })}
+          >
+            ×
+          </IconButton>
+        </div>
+      ))}
+      <div>
+        <Button
+          variant="secondary"
+          size="compact"
+          onClick={() => api.updateAccount(accountId, { skip_balance_reconcile: true }).then(onChanged).catch(() => { })}
+        >
+          Don&apos;t check this account
+        </Button>
+      </div>
+    </>
+  )
 }

@@ -17,7 +17,7 @@ from pathlib import Path
 from backend.db.database import init_db
 from backend.routers.tasks import _balance_reconcile_tasks
 from backend.services.balance_reconciliation import (
-    RECONCILE_KIND, _Ledger, discrepancies, passes_through, reconcile_key, shown_discrepancies,
+    RECONCILE_KIND, _Ledger, discrepancies, passes_through, reconcile_key, shown_discrepancies, with_rows_window,
 )
 from backend.services.signal_dismissals import dismiss
 
@@ -28,11 +28,16 @@ def day(n: int, start: date = START) -> str:
     return (start + timedelta(days=n)).isoformat()
 
 
-def check(balances: dict, rows: list) -> list:
+def found(balances: dict, rows: list) -> list:
     """`balances` maps a day offset to a stated balance, `rows` lists `(day offset, amount)`, an amount being
     positive for money out."""
     stated = [{"as_of_date": day(n), "balance": balance} for n, balance in sorted(balances.items())]
     return discrepancies(stated, _Ledger([{"day": day(n), "amount": amount} for n, amount in rows]))
+
+
+def check(balances: dict, rows: list) -> list:
+    """Each discrepancy as `{since, amount}`."""
+    return [{"since": item["since"], "amount": item["amount"]} for item in found(balances, rows)]
 
 
 class DiscrepancyTests(unittest.TestCase):
@@ -70,6 +75,21 @@ class DiscrepancyTests(unittest.TestCase):
         # A fee charged and refunded without either appearing as a row.
         balances = {n: 1000.0 for n in range(5)} | {n: 975.0 for n in range(5, 13)} | {n: 1000.0 for n in range(13, 18)}
         self.assertEqual(check(balances, []), [])
+
+    def test_a_discrepancy_names_the_last_balance_the_rows_account_for(self):
+        # A fee charged and refunded with no row leaves the level before it standing, so the stretch to search
+        # starts at the last balance of that level, after the excursion.
+        balances = ({n: 1000.0 for n in range(5)} | {n: 975.0 for n in range(5, 9)}
+                    | {n: 1000.0 for n in range(9, 13)} | {n: 950.0 for n in range(13, 20)})
+        [item] = found(balances, [])
+        self.assertEqual((item["agreed_on"], item["agreed_balance"]), (day(12), 1000.0))
+        self.assertEqual((item["since"], item["since_balance"]), (day(13), 950.0))
+
+    def test_the_rows_window_reaches_back_to_a_row_dated_before_it_and_posted_inside_it(self):
+        item = {"agreed_on": day(10), "since": day(14)}
+        rows = [{"day": day(9), "date": day(4)}, {"day": day(20), "date": day(15)}, {"day": day(3), "date": day(1)}]
+        self.assertEqual(with_rows_window(item, rows)["rows_from"], day(4))
+        self.assertEqual(with_rows_window(item, rows)["rows_to"], day(16))
 
     def test_a_balance_counts_rows_by_when_they_posted(self):
         # Made before the first balance and posted after it, so the second balance is where it shows.

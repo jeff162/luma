@@ -482,7 +482,11 @@ balance moved. So no snapshot is compared with the rows through its own date alo
 - **The first level is the baseline, whatever it is**, because rows dated just before the first stated
   balance may not be in it yet and nothing earlier can show which.
 - **A discrepancy is `{since, amount}`**: the first snapshot no lag explains, and how much higher or lower
-  the balances have stood than the transactions account for. It is reported once it has lasted
+  the balances have stood than the transactions account for. It also carries that snapshot's balance and
+  the last one before it that the transactions do account for (`agreed_on`, after any excursion that was
+  dropped), and `rows_from`..`rows_to`, the transaction dates that can hold the row behind it: posted from
+  the lag before `agreed_on` to the lag after `since`, reaching back to the date of any row posted in that
+  span. The account's report lists those dates when the discrepancy is clicked. It is reported once it has lasted
   `REPORT_AFTER_DAYS` (4), a separate figure from the lag because what it waits for is delivery: a source
   has sent the rows behind a balance days after the balance moved. It shows on the account's page, its
   Accounts-page balance and its Balances row. A Task reports the accounts with one, as an alert once it has
@@ -493,7 +497,7 @@ balance moved. So no snapshot is compared with the rows through its own date alo
   stated balance is the same over at least `REPORT_AFTER_DAYS` while rows posted between them
   (`passes_through`): a wallet paying from a bank whose feed sends the payments but not the funding, so its
   balance stays $0. It is judged from the data, so it stops applying once the balance moves. Otherwise the
-  user says so with `account.skip_balance_reconcile`, offered beside each discrepancy and in the account's
+  user says so with `account.skip_balance_reconcile`, offered below an account's discrepancies and in the account's
   menu, for a feed that sends only some of an account's rows. It is read from the group root and set only
   there, like `exclude_from_balance_totals`.
 
