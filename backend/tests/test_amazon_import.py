@@ -46,6 +46,11 @@ class ParseMoneyTests(unittest.TestCase):
         self.assertIsNone(parse_money(None))
         self.assertIsNone(parse_money("=SUBTOTAL(109,F2:F37)"))
 
+    def test_one_amount_written_twice_reads_as_that_amount(self):
+        # AZAD's items export repeats a digital order's price; amounts that differ are not guessed between.
+        self.assertEqual(parse_money("$4.25$4.25"), 4.25)
+        self.assertIsNone(parse_money("$4.25$5.25"))
+
     def test_a_comma_decimal_value_is_none_rather_than_misread(self):
         self.assertIsNone(parse_money("1.234,56"))
         self.assertIsNone(parse_money("9,55"))
@@ -207,9 +212,9 @@ class ExportLayoutTests(unittest.TestCase):
         self.assertEqual(export.kind, "items")
         self.assertEqual(parse_item_rows(export.rows)["111-0000000-0000002"][0].asin, "B0AAA")
 
-    def test_split_price_columns_read_as_the_old_price(self):
-        # The newer export fills only one of the two for a larger quantity; whichever it is, it is the
-        # figure the single `price` column carried.
+    def test_split_price_columns_read_as_a_unit_price(self):
+        # For a larger quantity the newer export fills only one of the two: a unit price is taken as it is,
+        # and a line total is divided by the quantity.
         text = SPLIT_PRICE_ITEMS_HEADER + "\n" + \
             "111-0000000-0000003,https://x,2024-11-19,1,Air Widget,https://u,$34.99,$34.99,0,B0AAA,Electronics\n" + \
             "111-0000000-0000003,https://x,2024-11-19,2,Widget Picks,https://u,$5.32,,0,B0BBB,Health\n" + \
@@ -218,7 +223,7 @@ class ExportLayoutTests(unittest.TestCase):
         export = read_export(text)
         self.assertEqual(export.kind, "items")
         items = parse_item_rows(export.rows)["111-0000000-0000003"]
-        self.assertEqual([i.price for i in items], [34.99, 5.32, 4.50, None])
+        self.assertEqual([i.price for i in items], [34.99, 5.32, 1.50, None])
 
 
 class ExportLayoutDriftTests(unittest.TestCase):
