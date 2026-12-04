@@ -5,6 +5,9 @@ description = "Self-hosted personal finance tracker"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi==0.165.0",
+    # Held back: FastAPI 0.165's telemetry calls the pre-1.46 `get_logger()` signature and leaves this
+    # unbounded. Drop the pin once a FastAPI release supports 1.46.
+    "opentelemetry-api==1.45.3",
     "uvicorn[standard]==0.54.0",
     "plaid-python==47.0.0",
     "pydantic==2.14.4",

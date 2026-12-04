@@ -130,6 +130,10 @@ instruction and fix the drift.
 - Thread a new field on a shared callback or prop through every call site, so the contract has one
   shape.
 
+- Before adding or changing a dependency pin, `git grep` the package name and the manifest's file name,
+  because the repo keeps parallel manifests that a test holds identical (`requirements.txt` and
+  `pyproject.toml`) and an edit to one alone fails CI.
+
 - When removing a condition that looks wrong, ask what else it was doing, because it may be holding up
   something its stated purpose does not mention (a request rate, an ordering).
 
