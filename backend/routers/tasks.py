@@ -1177,9 +1177,9 @@ def _balance_reconcile_tasks(conn, lens: list[str] | None = None) -> list[dict]:
     tasks = []
     for ids, task_id, title, severity, level in (
         (set(unreconciled) - lasting, "balances_unreconciled",
-         "Account balances don't reconcile with their transactions", SEVERITY_INFO, LEVEL_ROUTINE),
+         "Account balance does not reconcile with the transactions", SEVERITY_INFO, LEVEL_ROUTINE),
         (lasting, "balances_unreconciled_lasting",
-         "Account balances still don't reconcile with their transactions", SEVERITY_WARNING, LEVEL_ALERT),
+         "Account balance still do not reconcile with the transactions", SEVERITY_WARNING, LEVEL_ALERT),
     ):
         if not ids:
             continue
