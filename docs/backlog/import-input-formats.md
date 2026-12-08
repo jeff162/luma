@@ -110,6 +110,34 @@ all three. Mapping-free, like QIF.
 - Dates are OFX timestamps (`YYYYMMDDHHMMSS[.XXX][TZ]`). Categories are usually absent, so the
   imported-category workspace mostly does not apply.
 
+### What one bank's download showed
+
+**Waiting on better data.** Build this when someone has a bank whose OFX download is the better export.
+The one examined so far is a CSV bank. Its downloads were one account per file from the bank's website:
+a single statement, so they say nothing about the multi-account file a Quicken user would bring.
+
+- **A `FITID` that changes between downloads would import duplicates silently.** The id rung withholds a
+  held row that this source gave a *different* id from every later rung (`refutes` in
+  `services/source_transaction_ids.py`). That holds for an id that never changes. A bank that reissues
+  `FITID`s from one download to the next would then have every overlapping row come in again with no
+  flag. Let a `FITID` confirm a match, never refute one, so a reissued id falls through to the ladder and
+  is flagged as a likely duplicate. This is the treatment a row of another origin already gets for every
+  source but PayPal (`REFUTES_RESTATED_SOURCE_KINDS`). Whether this bank's `FITID`s stay put across
+  downloads is unchecked; a second download of an overlapping range answers it.
+- **`NAME` was cut at 32 characters**, on about a third of rows, with nothing in `MEMO` to supply the rest.
+  The bank's CSV carried the full text.
+- **The payee was sometimes in `MEMO` with `NAME` empty**, in the `.ofx` download only; `.qfx` and `.qbo`
+  put the same text in `NAME`. Take `MEMO` when `NAME` is empty.
+- **No `CHECKNUM`**, though the CSV numbered the checks.
+- **One row carried the wrong sign.** A deposit came through as a debit in all three variants. The CSV's
+  running balance showed it was a credit, and the file disagreed with its own `LEDGERBAL` by exactly
+  twice the amount. An exact sign flip imports the bank's error faithfully, so the format is not
+  authoritative for amounts. Record `LEDGERBAL` as an imported balance. The reconciliation takes the first
+  stated balance as its baseline, so it will not catch an error already in the history, only one that
+  arrives after it.
+- **A bank's CSV can be the richer export.** This one had full descriptions, check numbers, the bank's
+  own classification and a running balance. OFX added only stable-looking ids and the statement balance.
+
 **OFX Direct Connect** (pulling from a bank over the protocol) is a provider adapter, not a file format,
 and is in [`ofx-direct-connect.md`](ofx-direct-connect.md). File support neither depends on it nor
 advances it.
