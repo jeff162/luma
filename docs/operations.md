@@ -559,6 +559,10 @@ the section names the folder and the user the server runs as.
 
 ## Open
 
+- **The `.local` name is answered with one address, chosen at startup** (*LAN server*). On a machine with
+  more than one adapter it can be one the other devices cannot reach, and a change of address needs a
+  restart.
+  → [`backlog/mdns-per-device-address.md`](backlog/mdns-per-device-address.md)
 - **No check of the app's own invariants.** The structural check cannot see the cases under *Obstacles*.
   An invariant checker over them needs its own design: which invariants to assert, warning or error, and
   whether anything can be repaired or only reported.

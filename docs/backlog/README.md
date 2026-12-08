@@ -96,6 +96,12 @@ one file, not scan a monolith for the paragraph that applies.
 - [Help that points at the screen](in-page-help-explain-mode.md) — an "explain this" mode that outlines
   the controls with help topics, and a guided tour on the same mechanism.
 
+## Running a server
+
+- [Answering each device with an address it can reach](mdns-per-device-address.md) — the `.local` name
+  is answered with one address chosen at startup, which a VPN or virtual-machine adapter can make
+  unreachable. One design decision owed.
+
 ## Code health
 
 - [Periodic code-health audits](code-health-audits.md) — duplicated code (next: the backend), docs
