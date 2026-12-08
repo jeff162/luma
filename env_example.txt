@@ -99,6 +99,14 @@
 # Default: luma
 # MDNS_NAME=luma
 
+# PROXY_ADMIN_ADDRESS [download]
+# Where a reverse proxy installed separately (Caddy from the distribution's packages) answers its admin
+# API, which the server reads the proxy's certificate from: host:port, or a socket written as unix/ and
+# its path. --caddyfile prints it into the proxy's configuration. Caddy's default, localhost:2019, can be
+# reached by every program on the machine; Help -> Running Luma as a server has the steps for a socket.
+# Not used when the proxy runs beside the program. Default: empty (localhost:2019)
+# PROXY_ADMIN_ADDRESS=unix//run/caddy/admin.sock
+
 # SESSION_COOKIE_SECURE [all]
 # Marks the session cookie for HTTPS only on every request. A cookie set over HTTPS is marked anyway, so
 # this is needed only behind a proxy that does not report the HTTPS it terminated. A downloaded build

@@ -740,10 +740,11 @@ def _run_server(args: argparse.Namespace, arguments: list[str], on_exit: context
 
     proxy = None
     if server_mode and behind_proxy and managed_proxy.executable() is not None:
-        if managed_proxy.another_is_running():
+        managed_proxy.stop_left_over()
+        if managed_proxy.https_port_answers():
             print(
-                "A reverse proxy is already running on this machine, so the one beside "
-                f"{runtime_config.app_name()} was not started."
+                f"Port {managed_proxy.HTTPS_PORT} is already in use on this machine, so the reverse proxy "
+                f"beside {runtime_config.app_name()} was not started."
             )
         else:
             try:

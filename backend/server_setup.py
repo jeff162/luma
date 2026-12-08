@@ -24,6 +24,7 @@ import os
 import sys
 
 from backend import app_config, mdns, runtime_config
+from backend.services import proxy_admin
 
 # The entry point of a source checkout, which has no executable of its own to name.
 LAUNCHER_MODULE = "backend.desktop"
@@ -40,23 +41,35 @@ def _port() -> int:
         raise ServerSetupError("FRONTEND_PORT is not a port number, and a server installation needs a fixed one.")
 
 
-def caddyfile(*, managed: bool = False) -> str:
+def caddyfile(*, managed_admin: str | None = None) -> str:
     """Caddy's site file: TLS for the advertised name, every request passed to this process.
 
     Nothing asks for a certificate authority. Caddy issues from its own for a name no public authority
     could certify, which a `.local` one is. The upstream is the address, not `localhost`, so the proxy
     cannot try an IPv6 loopback the server does not listen on.
 
-    `managed` is the proxy this process starts itself (`backend/managed_proxy.py`). There Caddy is told
-    not to put its root certificate into the machine's trust store. It otherwise attempts that at every
-    start, by asking whoever is at the machine — for a password, or to confirm a dialog — and here there
-    may be nobody. The server's own browser gets the certificate the way every other device does."""
+    `managed_admin` is given for the proxy this process starts itself (`backend/managed_proxy.py`): the
+    `admin` option it chose. There Caddy is also told not to put its root certificate into the machine's
+    trust store. It otherwise attempts that at every start, by asking whoever is at the machine — for a
+    password, or to confirm a dialog — and here there may be nobody. The server's own browser gets the
+    certificate the way every other device does.
+
+    The printed file carries an `admin` option only where `PROXY_ADMIN_ADDRESS` is set, so a proxy
+    installed separately answers where the server will look (`services/proxy_admin.py`)."""
     try:
         name = mdns.normalize_name(app_config.value_of("mdns_name"))
     except mdns.MdnsError as exc:
         raise ServerSetupError(str(exc)) from exc
+    if managed_admin is not None:
+        global_options = ["skip_install_trust", managed_admin]
+    elif app_config.value_of("proxy_admin_address").strip():
+        global_options = [proxy_admin.caddyfile_directive(
+            proxy_admin.configured_address(), socket_mode=proxy_admin.INSTALLED_SOCKET_MODE,
+        )]
+    else:
+        global_options = []
     return (
-        ("{\n\tskip_install_trust\n}\n\n" if managed else "")
+        ("{\n" + "".join(f"\t{option}\n" for option in global_options) + "}\n\n" if global_options else "")
         + f"{name}.{mdns.MDNS_DOMAIN} {{\n"
         f"\treverse_proxy 127.0.0.1:{_port()}\n"
         "}\n"

@@ -13,19 +13,22 @@ services:
     network_mode: host
     volumes:
       - ./data:/data
+      - proxy-admin:/run/caddy:ro
     # Optional: an override file is honored when present, but the app runs on defaults without one.
     env_file:
       - path: .env
         required: false
     environment:
       DATA_DIR: /data
+      PROXY_ADMIN_ADDRESS: &proxy-admin unix//run/caddy/admin.sock
     depends_on:
       proxy-config:
         condition: service_completed_successfully
     restart: unless-stopped
 
   # Writes the proxy's site file from the application's own configuration, then exits. The proxy issues
-  # its certificate for the name in that file, which has to be the name the application advertises.
+  # its certificate for the name in that file, which has to be the name the application advertises, and
+  # answers its admin API on the socket the application reads the certificate through.
   proxy-config:
     image: ghcr.io/jeff162/luma:latest
     build: .
@@ -38,6 +41,7 @@ services:
         required: false
     environment:
       DATA_DIR: /data
+      PROXY_ADMIN_ADDRESS: *proxy-admin
 
   proxy:
     image: caddy:2
@@ -47,6 +51,9 @@ services:
       # The proxy's certificate authority lives here. Losing it mints a new one, and every device then
       # needs the new root certificate.
       - proxy-data:/data
+      # The admin API, as a socket rather than Caddy's default port, which every program on the host
+      # could reach (backend/services/proxy_admin.py).
+      - proxy-admin:/run/caddy
     depends_on:
       proxy-config:
         condition: service_completed_successfully
@@ -56,3 +63,4 @@ services:
 volumes:
   proxy-site:
   proxy-data:
+  proxy-admin:

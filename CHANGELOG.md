@@ -7,6 +7,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Security
+
+- Caddy's admin interface is no longer open to every program on the server. A Caddy that Luma runs from
+  beside the program answers on a socket only the server's account can open (Linux, macOS) or has none
+  (Windows), and the Docker setup uses a socket shared only with the application. A Caddy installed
+  separately is read wherever the new `PROXY_ADMIN_ADDRESS` says, which `--caddyfile` prints into its
+  configuration; Settings → Security checklist reports whether it is on a socket.
+- A Caddy left running by a server that was killed is replaced at the next start instead of reused with
+  its old settings. On Windows it now ends with the server, including when the console window is closed.
+
 ### Fixed
 
 - Amazon items files from AZAD 1.16.28 import again; that release split the price into unit and total

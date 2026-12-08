@@ -4259,6 +4259,40 @@ export const HELP_TOPICS = [
           224.0.0.251).
         </p>
 
+        <HelpHeading anchor="proxy-admin">Restricting the proxy's admin interface</HelpHeading>
+        <p>*needs review*</p>
+        <p>
+          Caddy takes new settings from any program that connects to its admin interface, including
+          settings that have it issue certificates every computer trusting the server will accept. As
+          installed from the distribution's packages it listens on <code>localhost:2019</code>, which every
+          program and account on the server can reach. A socket that only Caddy and {APP_NAME} can open
+          closes it to everything else. {APP_NAME} works either way; <strong>Settings &rarr; Security
+          checklist</strong> shows which is in use. A Caddy that {APP_NAME} runs itself, from beside the
+          program, and the one in the Docker setup are already restricted. Run these steps as the account
+          {APP_NAME} runs as.
+        </p>
+        <ol>
+          <li>
+            Give Caddy a folder for the socket:
+            <pre><code>{'sudo systemctl edit caddy'}</code></pre>
+            and add
+            <pre><code>{'[Service]\nRuntimeDirectory=caddy'}</code></pre>
+          </li>
+          <li>
+            Add the socket to {APP_NAME}'s <code>.env</code>:
+            <pre><code>{'PROXY_ADMIN_ADDRESS=unix//run/caddy/admin.sock'}</code></pre>
+          </li>
+          <li>
+            Write the Caddy configuration again, which now names the socket. A configuration edited by
+            hand takes the <code>admin</code> line from the top of what this prints instead:
+            <pre><code>{'./luma --caddyfile | sudo tee /etc/caddy/Caddyfile'}</code></pre>
+          </li>
+          <li>
+            Let the account {APP_NAME} runs as open the socket, and restart both:
+            <pre><code>{'sudo usermod -aG caddy $USER\nsudo systemctl restart caddy luma'}</code></pre>
+          </li>
+        </ol>
+
         <HelpHeading anchor="on-windows">On a Windows server</HelpHeading>
         <p>
           On Windows {APP_NAME} configures and runs Caddy itself, and is set to start when its user
@@ -4418,7 +4452,8 @@ export const HELP_TOPICS = [
           reachable without going through the HTTPS proxy then some traffic will be encrypted
           but some will not. This may be intentional to allow for passkeys and data connections
           while still allowing for non-HTTPS traffic.   <strong>Unknown</strong> means the practice cannot be judged yet. <strong>Info</strong> reports a choice
-          without judging it: whether other devices have to sign in depends on who is on the network.
+          without judging it: whether other devices have to sign in depends on who is on the network, and
+          whether the proxy's admin interface needs restricting depends on what else runs on the server.
 
         </p>
       </>

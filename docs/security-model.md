@@ -593,6 +593,21 @@ server. That is the cost of a certificate nobody outside the network had to issu
 hand-out says so and offers removal steps and a fingerprint (`services/proxy_certificate.py`). A publicly
 issued certificate for an owned domain avoids the trade.
 
+**Whoever reaches the proxy's admin API can use that authority.** The API takes a new configuration from
+any client that can connect, and a configuration can have the proxy issue a certificate for any name, a
+bank's included, which every device that trusts the authority accepts. It never hands out the authority's
+private key, and the root certificate it serves is public anyway; the exposure is the signing.
+Caddy's default address, `localhost:2019`, is a loopback port, which keeps the network out and lets in
+every program and account on the machine. So where the address is the installation's to choose, it is
+not that one (`services/proxy_admin.py`):
+
+- **The proxy the server runs itself** answers on a socket only the server's account can open (Linux,
+  macOS), or has no admin API at all (Windows).
+- **The container kit's** answers on a socket in a volume shared with the application's container alone.
+- **A proxy installed separately** belongs to whoever installed it. The server reads from it wherever
+  `PROXY_ADMIN_ADDRESS` says, and works the same either way; *Best practices* below is where the choice is
+  reported.
+
 ## Secrets in backup and export
 
 **The vault's design splits a backup in two.** The credential ciphertext lives in the data DB and the key
@@ -741,7 +756,7 @@ statement of record.
 
 **The practices an installation is compared against**, in Settings → *Security checklist*
 (`services/security_checklist.py`). The checklist reports each one that applies as met or not (or, for
-sign-in, as information), and refuses nothing: every practice here is one an operator may decide
+sign-in and the proxy's admin API, as information), and refuses nothing: every practice here is one an operator may decide
 against for their own network. Adding a practice means adding it here and to the checklist together,
 and a practice is added only where the server can tell whether it is met.
 
@@ -761,6 +776,14 @@ and a practice is added only where the server can tell whether it is met.
     switched to plain HTTP since.
   - **A wide bind with no proxy** is the supported plain-HTTP setup, so it is an ordinary *not met*.
   - **A source checkout on the network** is told to use server mode behind HTTPS instead.
+- **Only the server's account can reach the proxy's admin API.** Anyone who reaches it can have the proxy
+  issue certificates devices trust (*Transport security*). Caddy's own advice is a permissioned socket in
+  place of its default port where the server runs code that is not trusted, and whether it does only the
+  operator knows, so a port is reported as *info*. A socket named in `PROXY_ADMIN_ADDRESS` that answers is
+  *met*. The practice is left out only where the server writes the proxy's admin setting itself, the proxy
+  it runs from beside the program, since there it could never read otherwise; the container kit's socket
+  is set in a compose file the operator can change, so it is reported like any other. Nothing is reported
+  where no proxy answers.
 - **The server is opened by name.** A browser allows passkeys only on a domain, never on an IP address
   (*Obstacles*), and without passkeys the password is the only factor most people will use.
 - **The vault passphrase meets the strength rule, backups carry the vault as it is now, devices trust

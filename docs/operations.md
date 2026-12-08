@@ -165,7 +165,8 @@ simply not answer on the network.
 ### The proxy's certificate
 
 **Each device has to trust the proxy's certificate once, and the server hands it out.** The server
-fetches the root of the proxy's own authority from Caddy's admin API on the same machine and offers it
+fetches the root of the proxy's own authority from Caddy's admin API (or, for the proxy it runs itself on
+Windows, from Caddy's data folder) and offers it
 at `/api/app/proxy-certificate/download`, before sign-in, since a device needs it before a password can
 safely be typed. `backend/services/proxy_certificate.py` has why a fingerprint matters on the first
 visit only.
@@ -215,12 +216,34 @@ What the two files rely on, for a proxy or supervisor other than these:
   unit changes it, and the data directory has to follow.
 - **SQLite is adequate at household concurrency.** No database change is needed for this shape.
 
+**The proxy's admin API controls the proxy**, including which certificates it issues from the authority
+every device trusts, so who can reach it matters (`backend/services/proxy_admin.py`):
+
+- **A proxy installed separately** answers where its own configuration says, Caddy's default being
+  `localhost:2019`, which every program and account on the machine can reach. `PROXY_ADMIN_ADDRESS` tells
+  the server where to look, and `--caddyfile` prints it into the site file's global options, so a socket
+  set there is set in both. A socket in Caddy's runtime folder, opened to the server's account through
+  Caddy's group, keeps everyone else out; Help → *Running Luma as a server* → *Restricting the proxy's
+  admin interface* has the steps for the packaged service. Settings → *Security checklist* reports which
+  of the two is in force, as information.
+- **A proxy the server runs itself** is closed to everyone else without asking: see below.
+
 **A proxy kept beside the executable is run by the server** (`backend/managed_proxy.py`). Placing a
 `caddy` executable in the folder the build was unpacked into is the whole opt-in; a proxy installed for
 the machine is never looked for, so the Linux arrangement above is unaffected. What the proxy reports
 goes to `proxy.log` beside the data, and a proxy that does not come up refuses the start with that file
 named. On Linux this needs the proxy able to open ports 80 and 443 as the server's user, which an
 unprivileged user cannot by default — so there the packaged proxy under systemd is the arrangement.
+
+- **Its admin API is open to the server's account alone**: a socket, `proxy-admin.sock` beside the data,
+  on Linux and macOS, and none at all on Windows, whose Python cannot open a socket. There the root
+  certificate is read from Caddy's data folder, which stays where Caddy puts it by default, and the proxy
+  is stopped by ending its process.
+- **A proxy a killed run left behind is replaced**, so it never goes on serving a name or port that has
+  since changed. On Linux and macOS it is the one answering on that socket. On Windows the proxy ends
+  with the server's process however it ends, closing the console window included.
+- **Something else already holding port 443 is left alone**: the proxy is not started, and the console
+  says so.
 
 ### On Windows
 
@@ -261,7 +284,8 @@ starting at boot are left to the operator.
 server mode, and Caddy in front of it. **Both use the host's network, and everything else follows from
 that.** The application listens on the host's loopback, where the proxy reaches it; a browser on the host
 is a loopback client; the name is advertised at the host's own address; and the proxy's root certificate
-is fetched from its admin API on `localhost`. The application behaves exactly as it does outside a
+is fetched from its admin API, a socket in a volume the two share, so that no other program on the host
+can reach it. The application behaves exactly as it does outside a
 container, so the *LAN server* section describes this shape too; the image's `RUNNING_IN_CONTAINER`
 is read only to say so in Settings → About → **Copy details**.
 
@@ -325,6 +349,7 @@ a second installation wants a second directory rather than a path per file.
 | `luma-desktop.log` | startup output where there is no terminal | no |
 | `luma-desktop.lock` | the port of an instance the launcher (`backend/desktop.py`) started | no |
 | `proxy.log` | output of a proxy the server runs itself | no |
+| `proxy-admin.sock` | the admin API of a proxy the server runs itself, on Linux and macOS, while it runs | no |
 
 **The last column is the split `DB_PATH` makes.** Attached documents and `luma.log` are placed beside the
 *data database*, so a per-file override takes them with it; the launcher's files stay in `DATA_DIR`. On

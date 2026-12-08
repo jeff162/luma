@@ -16,10 +16,10 @@ agree. A dismissed task still shows here.
 
 from fastapi import Request
 
-from backend import transport
+from backend import managed_proxy, transport
 from backend.db.control_database import auth_required, credentials_exports_detail
 from backend.runtime_config import app_name
-from backend.services import crypto_service, proxy_certificate, update_check
+from backend.services import crypto_service, proxy_admin, proxy_certificate, update_check
 
 MET = "met"
 NOT_MET = "not_met"
@@ -106,6 +106,28 @@ def _https_item() -> dict | None:
     return _item("https", title, MET, "Connections are through the HTTPS proxy.")
 
 
+def _proxy_admin_item() -> dict | None:
+    """Left out only for the proxy the server runs itself, whose admin setting the server writes, so it
+    could never read otherwise. Every other proxy's is a setting an operator can change, the container
+    kit's included. Whether an open one matters depends on what else runs on the server, which only the
+    operator knows, so it is information."""
+    if not transport.reachable_from_network() or managed_proxy.executable() is not None:
+        return None
+    address = proxy_admin.configured_address()
+    if not proxy_admin.answers(address, timeout=proxy_certificate.FETCH_TIMEOUT_SECONDS):
+        return None
+    title = "Proxy admin restricted"
+    if proxy_admin.is_socket(address):
+        return _item("proxy_admin", title, MET,
+                     "The proxy's admin interface is a socket, open only to the accounts its permissions allow.")
+    return _item(
+        "proxy_admin", title, INFO,
+        f"The proxy's admin interface is at {address}, where any program or account on this machine can "
+        "reconfigure the proxy, including having it issue certificates that devices trust.",
+        "/help/running-a-server#proxy-admin", "Restrict the admin interface",
+    )
+
+
 def _named_host_item(request: Request) -> dict | None:
     by_address = transport.host_is_address(request)
     # A browser on this computer uses `localhost`, which is a name, so only another device or an address
@@ -180,6 +202,7 @@ def build(request: Request, security_tasks: list[dict]) -> list[dict]:
     items = [
         _sign_in_item(),
         _https_item(),
+        _proxy_admin_item(),
         _named_host_item(request),
         _vault_passphrase_item(request, tasks),
         _backup_item(tasks),

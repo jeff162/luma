@@ -255,6 +255,14 @@ SETTINGS: tuple[Setting, ...] = (
         advanced=True,
     ),
     Setting(
+        key="proxy_admin_address",
+        env_var="PROXY_ADMIN_ADDRESS",
+        label="Proxy admin address",
+        help="Where a reverse proxy installed separately answers its admin API, which the server reads the proxy's certificate from: host:port, or a socket written as unix/ and its path, such as unix//run/caddy/admin.sock. Empty means Caddy's default, localhost:2019, which every program on the machine can reach. --caddyfile prints this into the proxy's configuration. Not used when the proxy runs beside the program.",
+        default="",
+        advanced=True,
+    ),
+    Setting(
         key="use_log_files",
         env_var="LUMA_USE_LOG_FILES",
         label="Launcher log files",

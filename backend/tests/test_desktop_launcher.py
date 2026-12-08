@@ -677,9 +677,10 @@ def test_the_unit_is_not_written_for_root(capsys):
     assert printed.out == "" and "without sudo" in printed.err
 
 
-def _launch_with_proxy(argv, *, already_running=False, start=None, bind_host=None):
+def _launch_with_proxy(argv, *, port_taken=False, start=None, bind_host=None):
     start = start or mock.Mock()
-    with mock.patch.object(desktop.managed_proxy, "another_is_running", return_value=already_running), \
+    with mock.patch.object(desktop.managed_proxy, "stop_left_over"), \
+         mock.patch.object(desktop.managed_proxy, "https_port_answers", return_value=port_taken), \
          mock.patch.object(desktop.managed_proxy, "start", start), \
          mock.patch.object(desktop, "_server_bind_host", return_value=bind_host or desktop.BIND_HOST):
         status = _launch(argv, env_server_mode=None, proxy_beside=Path("caddy"))[0]
@@ -696,10 +697,10 @@ def test_a_proxy_beside_the_executable_runs_for_as_long_as_the_server_does():
     assert not _launch_with_proxy(["--server"], bind_host="0.0.0.0")[1].called
 
 
-def test_a_proxy_already_answering_is_used_rather_than_joined_by_a_second():
-    """A second one would fail on the ports the first holds, and the one running may be a supervisor's:
-    it is neither started over nor stopped on the way out."""
-    status, start = _launch_with_proxy(["--server"], already_running=True)
+def test_a_port_already_held_by_something_else_is_left_alone():
+    """Once this installation's own leftover is out of the way, whatever still holds the HTTPS port is
+    someone else's: a second proxy would only fail on it, and it is not ours to stop."""
+    status, start = _launch_with_proxy(["--server"], port_taken=True)
     assert status == 0 and not start.called
 
 
@@ -708,7 +709,8 @@ def test_a_proxy_that_will_not_start_refuses_the_start():
     looks like success."""
     advertise = mock.Mock(return_value=mock.Mock(hostname="ledger.local"))
     failing = mock.Mock(side_effect=desktop.managed_proxy.ManagedProxyError("port 443 is in use"))
-    with mock.patch.object(desktop.managed_proxy, "another_is_running", return_value=False), \
+    with mock.patch.object(desktop.managed_proxy, "stop_left_over"), \
+         mock.patch.object(desktop.managed_proxy, "https_port_answers", return_value=False), \
          mock.patch.object(desktop.managed_proxy, "start", failing):
         status = _launch(["--server"], env_server_mode=None, advertise=advertise, proxy_beside=Path("caddy"))[0]
     assert status == 1 and _launch.server_ran is False
@@ -718,10 +720,20 @@ def test_a_proxy_that_will_not_start_refuses_the_start():
 def test_only_the_proxy_this_process_starts_is_kept_from_the_trust_store():
     """Caddy asks whoever is at the machine before installing its root certificate, and a proxy started
     by the server may have nobody there. The printed file is for a proxy someone installs themselves."""
-    values = {"mdns_name": "ledger", "frontend_port": "8123"}
+    values = {"mdns_name": "ledger", "frontend_port": "8123", "proxy_admin_address": ""}
     with mock.patch.object(desktop.app_config, "value_of", side_effect=values.__getitem__):
-        assert "skip_install_trust" in desktop.server_setup.caddyfile(managed=True)
+        assert "skip_install_trust" in desktop.server_setup.caddyfile(managed_admin="admin off")
         assert "skip_install_trust" not in desktop.server_setup.caddyfile()
+
+
+def test_the_printed_proxy_file_answers_its_admin_api_where_the_server_looks(capsys):
+    """A proxy installed separately answers wherever its file says, and the server reads its certificate
+    from `PROXY_ADMIN_ADDRESS`: printing the one from the other is what keeps them the same. A socket is
+    opened to the proxy's group, which is how the server's account gets in."""
+    env = {"MDNS_NAME": "ledger", "FRONTEND_PORT": "8123", "PROXY_ADMIN_ADDRESS": "unix//run/caddy/admin.sock"}
+    with mock.patch.dict(os.environ, env):
+        assert desktop.main(["--caddyfile"]) == 0
+    assert capsys.readouterr().out.startswith('{\n\tadmin "unix//run/caddy/admin.sock|0660"\n}\n\nledger.local {\n')
 
 
 def test_tray_gives_up_the_console_by_starting_again_without_one():

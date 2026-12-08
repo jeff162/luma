@@ -7,8 +7,10 @@ have to trust it.
 
 The proxy (Caddy) issues the server's certificate from a certificate authority of its own, which no
 device trusts until its root is installed there. The root is public, and the proxy serves it on its
-admin API — reachable from this machine only — so it is fetched from there on request rather than read
-from the proxy's files, which belong to another user and are not readable by this process.
+admin API (`services/proxy_admin.py`), so it is fetched from there on request rather than read from the
+proxy's files, which belong to another user where the proxy is installed separately. A proxy the server
+runs itself on Windows has no admin API, and its files are this user's, so there the file is read
+(`backend/managed_proxy.py`).
 
 **The fingerprint exists for one moment: a device's first visit.** That is the only time the certificate
 is fetched over a connection nothing vouches for yet, so it is the only time one could be swapped on the
@@ -22,21 +24,20 @@ authority if its data is lost, and from the outside that looks like every device
 once with nothing to explain it. Keeping the fingerprint is what turns that into a stated fact. It lives
 in the control database, which is this machine's own state and travels with no backup.
 
-Nothing here runs unless asked: an installation with no proxy never contacts the admin port.
+Nothing here runs unless asked: an installation with no proxy never contacts an admin API.
 """
 
 import json
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 
+from backend import managed_proxy
 from backend.db.control_database import get_app_setting, set_app_setting
+from backend.services import proxy_admin
 
-# Caddy's defaults: the admin API on loopback, and the authority it issues local certificates from.
-ADMIN_URL = "http://localhost:2019"
+# The authority Caddy issues local certificates from.
 AUTHORITY_PATH = "/pki/ca/local"
 FETCH_TIMEOUT_SECONDS = 2
 
@@ -65,15 +66,22 @@ def _fingerprint(certificate: x509.Certificate, algorithm: hashes.HashAlgorithm)
     return ":".join(f"{byte:02X}" for byte in certificate.fingerprint(algorithm))
 
 
+def _root_pem() -> str:
+    if managed_proxy.executable() is None:
+        address = proxy_admin.configured_address()
+    else:
+        address = managed_proxy.admin_address()
+        if address is None:
+            return managed_proxy.authority_root_file().read_text(encoding="ascii")
+    body = proxy_admin.request(address, AUTHORITY_PATH, timeout=FETCH_TIMEOUT_SECONDS)
+    return json.loads(body)["root_certificate"]
+
+
 def fetch() -> RootCertificate:
-    # No proxy from the environment: this is a call to this machine, and an `http_proxy` set for the
-    # provider calls would otherwise carry it off the machine.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(f"{ADMIN_URL}{AUTHORITY_PATH}", timeout=FETCH_TIMEOUT_SECONDS) as response:
-            pem = json.load(response)["root_certificate"]
+        pem = _root_pem()
         certificate = x509.load_pem_x509_certificate(pem.encode("ascii"))
-    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as exc:
+    except (proxy_admin.ProxyAdminUnavailable, OSError, ValueError, KeyError, TypeError) as exc:
         raise ProxyCertificateUnavailable(str(exc)) from exc
 
     names = certificate.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)
@@ -95,11 +103,9 @@ def accept(certificate: RootCertificate) -> None:
 
 def is_running() -> bool:
     """Whether a proxy on this machine answers now. A stopped or absent one refuses the connection at once."""
-    try:
-        fetch()
-    except ProxyCertificateUnavailable:
-        return False
-    return True
+    if managed_proxy.executable() is not None:
+        return managed_proxy.is_running()
+    return proxy_admin.answers(proxy_admin.configured_address(), timeout=FETCH_TIMEOUT_SECONDS)
 
 
 def has_record() -> bool:

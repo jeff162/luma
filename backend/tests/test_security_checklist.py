@@ -11,11 +11,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from backend import transport
+from backend import managed_proxy, transport
 from backend.db import control_database as cdb
 from backend.db import database
 from backend.routers.tasks import security_tasks
-from backend.services import proxy_certificate, security_checklist, update_check
+from backend.services import proxy_admin, proxy_certificate, security_checklist, update_check
 
 
 def _req(client: str = "127.0.0.1", host: str = "localhost", scheme: str = "http", user: dict | None = None):
@@ -45,6 +45,8 @@ class SecurityChecklistTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         # A developer's own Caddy may be answering on this machine; each test says whether one is.
         self.proxy_running = mock.patch.object(proxy_certificate, "is_running", return_value=False).start()
+        self.admin_answers = mock.patch.object(proxy_admin, "answers", return_value=False).start()
+        self.proxy_beside = mock.patch.object(managed_proxy, "executable", return_value=None).start()
         self.addCleanup(mock.patch.stopall)
         database.init_db(data_path)
         cdb.init_control_db()
@@ -95,13 +97,34 @@ class SecurityChecklistTests(unittest.TestCase):
         self.assertEqual((item["status"], item["severity"]), (security_checklist.NOT_MET, None))
 
     def test_a_source_checkout_on_the_network_points_at_its_setting(self):
-        values = {"backend_host": "0.0.0.0", "frontend_host": "localhost"}
+        values = {"backend_host": "0.0.0.0", "frontend_host": "localhost", "proxy_admin_address": ""}
         with mock.patch.object(transport.app_config, "value_of", side_effect=values.__getitem__):
             item = self._items(_req())["https"]
         self.assertEqual(item["status"], security_checklist.NOT_MET)
         self.assertIsNone(item["severity"])
         self.assertEqual(item["link"], security_checklist.CONFIGURATION_LINK[0])
         self.assertIn("BACKEND_HOST", item["detail"])
+
+    def test_a_proxy_installed_separately_reports_where_its_admin_api_answers(self):
+        """A port lets every program on the machine reconfigure the proxy; whether that matters depends
+        on what else runs there, so it is information, and a socket is met."""
+        transport.declare_listener(reachable=True, direct=False)
+        self.admin_answers.return_value = True
+        with mock.patch.object(proxy_admin, "configured_address", return_value="localhost:2019"):
+            item = self._items(_req())["proxy_admin"]
+        self.assertEqual(item["status"], security_checklist.INFO)
+        self.assertEqual(item["link"], "/help/running-a-server#proxy-admin")
+        with mock.patch.object(proxy_admin, "configured_address", return_value="unix//run/caddy/admin.sock"):
+            self.assertEqual(self._items(_req())["proxy_admin"]["status"], security_checklist.MET)
+
+    def test_the_admin_api_is_not_reported_for_the_proxy_the_server_runs_or_for_none(self):
+        """The server's own proxy is closed to everyone else by construction, so the item could only ever
+        read met; and with no proxy answering there is nothing to report on."""
+        transport.declare_listener(reachable=True, direct=False)
+        self.assertNotIn("proxy_admin", self._items(_req()))
+        self.admin_answers.return_value = True
+        self.proxy_beside.return_value = Path("caddy")
+        self.assertNotIn("proxy_admin", self._items(_req()))
 
     def test_a_browser_on_an_address_cannot_use_passkeys(self):
         transport.declare_listener(reachable=True, direct=True)
