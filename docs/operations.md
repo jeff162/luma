@@ -138,8 +138,10 @@ Server mode takes away what assumed a person at the machine:
 - **It answers for a name on the local network** — `MDNS_NAME`, without the `.local` ending
   (`backend/mdns.py`). The proxy's site address has to be that same name, since its certificate is
   issued for it. A name another machine already answers for refuses the start, so a second
-  installation on the network needs its own `MDNS_NAME`. **The address advertised is read once, at
-  startup**: a server whose address changes while it runs has to be restarted to advertise the new one.
+  installation on the network needs its own `MDNS_NAME`. **Each device is told the server's address on
+  its own subnet**, read from the adapters when it asks, so a VPN or virtual-machine adapter cannot leave
+  devices with an address they cannot reach, and a server whose address changes is found at the new one
+  without a restart. A device on a subnet the server has no address on gets no answer.
 - **Sign-in protection stays optional.** Server mode does not require it. Settings → *Security
   checklist* shows whether other devices can reach the installation and whether sign-in is on.
 
@@ -559,10 +561,6 @@ the section names the folder and the user the server runs as.
 
 ## Open
 
-- **The `.local` name is answered with one address, chosen at startup** (*LAN server*). On a machine with
-  more than one adapter it can be one the other devices cannot reach, and a change of address needs a
-  restart.
-  → [`backlog/mdns-per-device-address.md`](backlog/mdns-per-device-address.md)
 - **No check of the app's own invariants.** The structural check cannot see the cases under *Obstacles*.
   An invariant checker over them needs its own design: which invariants to assert, warning or error, and
   whether anything can be repaired or only reported.

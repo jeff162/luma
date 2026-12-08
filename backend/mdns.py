@@ -19,29 +19,53 @@ Three decisions:
   whose host name happens to be the configured one. A second installation on this same machine is the
   case that exemption cannot see, and the library does catch that one: the two would register the same
   service.
-- **One address is advertised: the one this machine reaches the local network from.** Every address the
-  machine has would include container bridges and tunnels, which a device on the LAN cannot route to and
-  would try anyway. It is read once, at startup.
+- **Each device is told the address it can reach: this machine's address on the asker's own subnet**,
+  worked out from the adapters as they are when the question arrives. A device on no subnet this machine
+  is on gets no answer. One address for everyone was wrong on a machine with more than one adapter (a
+  VPN, a virtual machine's host-only network, container bridges), and every address for everyone hands
+  devices ones they cannot route to and try anyway. Loopback and self-assigned (`169.254/16`) addresses
+  are never given, since no other device reaches the server through them. IPv4 only.
 - **What is registered is a web service**, because the library answers for a host name only as part of
   one. Behind a proxy it is HTTPS on the standard port — the proxy's, which this process does not
   configure and so takes on trust. Bound to the network directly it is plain HTTP on the process's own
-  port. Either way the address record is what devices actually use.
+  port. It is registered with no address, which leaves the library silent about the host name, so the
+  address query is answered only by `_AddressResponder`, a second listener on the mDNS port: the library
+  gives every asker the same records. The two share the port because both set the address- and
+  port-reuse options; a query sent by unicast straight to port 5353 then reaches only one of them, and
+  goes unanswered if it is the library's, which a querier survives by retrying.
 
 The import is deferred so a desktop start neither pays for the responder nor depends on it.
 """
 
+import errno
+import ipaddress
+import logging
 import re
+import select
 import socket
+import struct
+import threading
+import time
 
 MDNS_DOMAIN = "local"
-MDNS_GROUP = ("224.0.0.251", 5353)
+MDNS_PORT = 5353
+MDNS_GROUP = ("224.0.0.251", MDNS_PORT)
 HTTPS_SERVICE = "_https._tcp.local."
 HTTP_SERVICE = "_http._tcp.local."
 HTTPS_PORT = 443
 # Long enough for a responder on the same network to answer; the wait is paid once per start.
 PROBE_TIMEOUT_MS = 1500
+# RFC 6762 §10: a host's address record lives two minutes in a cache.
+ADDRESS_TTL = 120
+# RFC 6762 §6.7: a querier that is not a full mDNS participant gets at most ten seconds.
+LEGACY_UNICAST_TTL = 10
+# How often the adapters are read for a new or lost address, which is also the longest a stop waits.
+REFRESH_SECONDS = 1.0
+# The most a query can occupy (RFC 6762 §17).
+MAX_PACKET = 9000
 
 _LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+_log = logging.getLogger(__name__)
 
 
 class MdnsError(Exception):
@@ -66,36 +90,207 @@ def answered_by_another_machine(answered: set[str], own: set[str]) -> bool:
     return bool(answered - own)
 
 
-def _lan_address() -> str:
-    """The address the routing table picks for the mDNS group, which is the interface a device on the
-    local network would reach this machine through. Connecting a datagram socket sends nothing."""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-        probe.connect(MDNS_GROUP)
-        return probe.getsockname()[0]
+def _adapters() -> list:
+    import ifaddr
+
+    return ifaddr.get_adapters()
 
 
 def _own_addresses() -> set[str]:
-    import ifaddr
+    return {ip.ip for adapter in _adapters() for ip in adapter.ips if isinstance(ip.ip, str)}
 
-    return {
-        ip.ip
-        for adapter in ifaddr.get_adapters()
-        for ip in adapter.ips
-        if isinstance(ip.ip, str)
-    }
+
+def usable_networks(adapters) -> list[ipaddress.IPv4Interface]:
+    """This machine's IPv4 addresses another device could reach it at, each with its subnet."""
+    usable = []
+    for adapter in adapters:
+        for ip in adapter.ips:
+            if not isinstance(ip.ip, str):  # ifaddr gives an IPv6 address as a tuple
+                continue
+            interface = ipaddress.IPv4Interface(f"{ip.ip}/{ip.network_prefix}")
+            if not (interface.ip.is_loopback or interface.ip.is_link_local):
+                usable.append(interface)
+    return usable
+
+
+def address_for(asker: str, adapters) -> str | None:
+    """The address to tell `asker`: this machine's on the asker's subnet, the narrowest if several
+    contain it, or None when the asker shares no subnet with this machine."""
+    try:
+        asking = ipaddress.IPv4Address(asker)
+    except ValueError:
+        return None
+    containing = [net for net in usable_networks(adapters) if asking in net.network]
+    if not containing:
+        return None
+    return str(max(containing, key=lambda net: net.network.prefixlen).ip)
+
+
+def _address_record(hostname: str, address: str, ttl: int):
+    from zeroconf import DNSAddress
+    from zeroconf.const import _CLASS_IN_UNIQUE, _TYPE_A
+
+    return DNSAddress(hostname, _TYPE_A, _CLASS_IN_UNIQUE, ttl, socket.inet_aton(address))
+
+
+def _response(record, legacy_query=None) -> bytes:
+    """A response carrying `record`. To a legacy query it repeats the query's ID and questions, and the
+    record loses its cache-flush bit, which only a full mDNS participant understands."""
+    from zeroconf import DNSOutgoing
+    from zeroconf.const import _FLAGS_AA, _FLAGS_QR_RESPONSE
+
+    if legacy_query is None:
+        out = DNSOutgoing(_FLAGS_QR_RESPONSE | _FLAGS_AA)
+    else:
+        query, questions = legacy_query
+        out = DNSOutgoing(_FLAGS_QR_RESPONSE | _FLAGS_AA, multicast=False, id_=query.id)
+        for question in questions:
+            out.add_question(question)
+    out.add_answer_at_time(record, 0)
+    return out.packets()[0]
+
+
+def reply_to(packet: bytes, source: tuple[str, int], hostname: str, adapters):
+    """The reply to one received packet, as `(payload, destination, interface address)`, or None when it
+    asks nothing this responder answers. RFC 6762 §6.7: a query from a port other than 5353 (Android's
+    resolver, which Chrome uses) comes from a querier listening only there, so it is answered by unicast
+    to that port, repeating its ID and question. Any other is answered to the group, out of the adapter
+    whose address is given, unless the asker's cache already holds the record (§7.1)."""
+    from zeroconf import DNSIncoming
+    from zeroconf.const import _CLASS_IN, _CLASS_MASK, _TYPE_A, _TYPE_ANY
+
+    query = DNSIncoming(packet, source)
+    if not query.valid or not query.is_query():
+        return None
+    asked = [
+        question for question in query.questions
+        if question.name.lower() == hostname
+        and question.type in (_TYPE_A, _TYPE_ANY)
+        and question.class_ & _CLASS_MASK == _CLASS_IN
+    ]
+    if not asked:
+        return None
+    address = address_for(source[0], adapters)
+    if address is None:
+        return None
+    if source[1] != MDNS_PORT:
+        record = _address_record(hostname, address, LEGACY_UNICAST_TTL)
+        return _response(record, (query, asked)), source, address
+    record = _address_record(hostname, address, ADDRESS_TTL)
+    if record.suppressed_by(query):
+        return None
+    return _response(record), MDNS_GROUP, address
+
+
+class _AddressResponder:
+    """Answers the address query for `hostname` on every adapter, until `close()`.
+
+    - Multicast arrives only on an adapter whose group membership was taken, so the adapters are read
+      again every `REFRESH_SECONDS` and a new address joins the group then. That, with the per-query
+      choice of address, is what lets a server that moves from Wi-Fi to a cable be found without a
+      restart.
+    - A new address is announced (RFC 6762 §8.3: twice, a second apart), which also replaces a cached
+      old address in devices on that subnet. Closing sends each address with a zero TTL (§10.1), so
+      devices drop it at once instead of holding a dead address until it expires.
+    """
+
+    def __init__(self, hostname: str):
+        self.hostname = hostname
+        self._sock = self._listening_socket()
+        self._joined: set[str] = set()
+        self._announce_again: set[str] = set()
+        self._stop = threading.Event()
+        self._refresh()
+        self._thread = threading.Thread(target=self._run, name="mdns-address", daemon=True)
+        self._thread.start()
+
+    @staticmethod
+    def _listening_socket() -> socket.socket:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            # Packed as one byte, which every platform accepts for these two (OpenBSD accepts nothing else).
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, struct.pack("B", 255))
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, struct.pack("B", 1))
+            sock.bind(("", MDNS_PORT))
+        except OSError:
+            sock.close()
+            raise
+        return sock
+
+    def _membership(self, option: int, address: str) -> None:
+        self._sock.setsockopt(
+            socket.IPPROTO_IP, option, socket.inet_aton(MDNS_GROUP[0]) + socket.inet_aton(address),
+        )
+
+    def _send(self, payload: bytes, destination: tuple[str, int], address: str) -> None:
+        try:
+            self._sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(address))
+            self._sock.sendto(payload, destination)
+        except OSError:
+            pass  # the adapter went away since it was read; the next refresh drops it
+
+    def _announce(self, addresses, ttl: int) -> None:
+        for address in addresses:
+            self._send(_response(_address_record(self.hostname, address, ttl)), MDNS_GROUP, address)
+
+    def _refresh(self) -> None:
+        current = {str(net.ip) for net in usable_networks(_adapters())}
+        self._announce(self._announce_again & current, ADDRESS_TTL)
+        self._announce_again = set()
+        for address in current - self._joined:
+            try:
+                self._membership(socket.IP_ADD_MEMBERSHIP, address)
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:  # anything else is retried at the next refresh
+                    continue
+            self._joined.add(address)
+            self._announce_again.add(address)
+            self._announce([address], ADDRESS_TTL)
+        for address in self._joined - current:
+            try:
+                self._membership(socket.IP_DROP_MEMBERSHIP, address)
+            except OSError:
+                pass  # the system dropped it with the address
+            self._joined.discard(address)
+
+    def _run(self) -> None:
+        next_refresh = time.monotonic() + REFRESH_SECONDS
+        while not self._stop.is_set():
+            try:
+                readable, _, _ = select.select([self._sock], [], [], REFRESH_SECONDS)
+                if readable:
+                    packet, source = self._sock.recvfrom(MAX_PACKET)
+                    reply = reply_to(packet, source, self.hostname, _adapters())
+                    if reply is not None:
+                        self._send(*reply)
+                if time.monotonic() >= next_refresh:
+                    self._refresh()
+                    next_refresh = time.monotonic() + REFRESH_SECONDS
+            except Exception:
+                # One bad packet or adapter read must not end the answering for the life of the server.
+                _log.exception("Answering for %s", self.hostname)
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join()
+        self._announce(self._joined, 0)
+        self._sock.close()
 
 
 class Advertisement:
     """A name being answered for, until `close()` withdraws it."""
 
-    def __init__(self, hostname: str, responder):
+    def __init__(self, hostname: str, responder, address_responder: _AddressResponder):
         self.hostname = hostname
         self._responder = responder
+        self._address_responder = address_responder
 
     def close(self) -> None:
-        # Closing withdraws what was registered, so other devices stop resolving the name at once
-        # instead of holding a dead address until its record expires.
         self._responder.close()
+        self._address_responder.close()
 
 
 def advertise(configured_name: str, *, plain_http_port: int | None = None) -> Advertisement:
@@ -113,13 +308,24 @@ def advertise(configured_name: str, *, plain_http_port: int | None = None) -> Ad
             "Set MDNS_NAME to a different name for this installation."
         )
 
+    def no_network(detail: str) -> MdnsError:
+        return MdnsError(
+            f"Could not advertise {hostname}: this machine has no local network to advertise it on ({detail})."
+        )
+
+    if not usable_networks(_adapters()):
+        raise no_network("it has no address another device could reach")
     try:
-        address = _lan_address()
         responder = Zeroconf(ip_version=IPVersion.V4Only)
     except OSError as exc:
-        raise MdnsError(
-            f"Could not advertise {hostname}: this machine has no local network to advertise it on ({exc})."
-        ) from exc
+        raise no_network(str(exc)) from exc
+
+    address_responder = None
+
+    def close_all() -> None:
+        responder.close()
+        if address_responder is not None:
+            address_responder.close()
 
     try:
         resolver = AddressResolver(f"{hostname}.")
@@ -131,17 +337,20 @@ def advertise(configured_name: str, *, plain_http_port: int | None = None) -> Ad
         responder.register_service(ServiceInfo(
             service,
             f"{name}.{service}",
-            addresses=[socket.inet_aton(address)],
+            addresses=[],
             port=HTTPS_PORT if plain_http_port is None else plain_http_port,
             server=f"{hostname}.",
         ))
+        # Started only once the name is known to be this installation's: closing it sends goodbyes for
+        # the name, which would withdraw another installation's answer.
+        address_responder = _AddressResponder(f"{hostname}.")
     except MdnsError:
-        responder.close()
+        close_all()
         raise
     except NonUniqueNameException as exc:
-        responder.close()
+        close_all()
         raise in_use("another installation on this machine") from exc
     except Exception as exc:
-        responder.close()
+        close_all()
         raise MdnsError(f"Could not advertise {hostname}: {exc}") from exc
-    return Advertisement(hostname, responder)
+    return Advertisement(hostname, responder, address_responder)
