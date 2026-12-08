@@ -44,6 +44,7 @@ import re
 import select
 import socket
 import struct
+import sys
 import threading
 import time
 
@@ -59,8 +60,11 @@ PROBE_TIMEOUT_MS = 1500
 ADDRESS_TTL = 120
 # RFC 6762 §6.7: a querier that is not a full mDNS participant gets at most ten seconds.
 LEGACY_UNICAST_TTL = 10
-# How often the adapters are read for a new or lost address, which is also the longest a stop waits.
-REFRESH_SECONDS = 1.0
+# RFC 6762 §8.3: a new address is announced twice, a second apart.
+ANNOUNCE_INTERVAL_SECONDS = 1.0
+# Linux's netlink groups for link and IPv4 address changes (`linux/rtnetlink.h`).
+_RTMGRP_LINK = 0x1
+_RTMGRP_IPV4_IFADDR = 0x10
 # The most a query can occupy (RFC 6762 §17).
 MAX_PACKET = 9000
 
@@ -182,24 +186,97 @@ def reply_to(packet: bytes, source: tuple[str, int], hostname: str, adapters):
     return _response(record), MDNS_GROUP, address
 
 
+class _AddressChanges:
+    """Notice from the operating system that this machine's addresses changed, so they are read again
+    only then. `source` is a socket that becomes readable on a change: netlink on Linux, the routing
+    socket on macOS. Windows has no such socket, so its notification, which arrives on a thread of the
+    system's, writes to `waker` instead and `source` is None. Raises `OSError` where none can be set up."""
+
+    def __init__(self, waker: socket.socket):
+        self.source = None
+        self._windows = None
+        if sys.platform == "win32":
+            self._windows = self._notify_windows(waker)
+            return
+        if hasattr(socket, "AF_NETLINK"):
+            sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+            try:
+                sock.bind((0, _RTMGRP_LINK | _RTMGRP_IPV4_IFADDR))
+            except OSError:
+                sock.close()
+                raise
+        else:
+            sock = socket.socket(socket.AF_ROUTE, socket.SOCK_RAW, socket.AF_UNSPEC)
+        self.source = sock
+
+    @staticmethod
+    def _notify_windows(waker: socket.socket):
+        import ctypes
+        from ctypes import wintypes
+
+        iphlpapi = ctypes.WinDLL("iphlpapi")
+
+        def changed(_context, _row, _kind) -> None:
+            try:
+                waker.send(b"\0")
+            except OSError:
+                pass  # a wake already waiting covers this one too
+
+        # Held for as long as the notification lasts: the system calls it after this function returns.
+        callback = ctypes.WINFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)(changed)
+        handle = wintypes.HANDLE()
+        status = iphlpapi.NotifyUnicastIpAddressChange(socket.AF_INET, callback, None, False, ctypes.byref(handle))
+        if status:
+            raise OSError(status, "NotifyUnicastIpAddressChange failed")
+        return iphlpapi, callback, handle
+
+    def drain(self) -> None:
+        try:
+            self.source.recv(65536)
+        except OSError:
+            pass  # an overflowed queue still means something changed
+
+    def close(self) -> None:
+        if self.source is not None:
+            self.source.close()
+        if self._windows is not None:
+            iphlpapi, _callback, handle = self._windows
+            # Returns only once a notification being delivered has finished, so `waker` can close after.
+            iphlpapi.CancelMibChangeNotify2(handle)
+
+
 class _AddressResponder:
     """Answers the address query for `hostname` on every adapter, until `close()`.
 
     - Multicast arrives only on an adapter whose group membership was taken, so the adapters are read
-      again every `REFRESH_SECONDS` and a new address joins the group then. That, with the per-query
-      choice of address, is what lets a server that moves from Wi-Fi to a cable be found without a
-      restart.
-    - A new address is announced (RFC 6762 §8.3: twice, a second apart), which also replaces a cached
-      old address in devices on that subnet. Closing sends each address with a zero TTL (§10.1), so
-      devices drop it at once instead of holding a dead address until it expires.
+      again whenever the operating system reports an address change (`_AddressChanges`) and a new
+      address joins the group then. That, with the per-query choice of address, is what lets a server
+      that moves from Wi-Fi to a cable be found without a restart. Where no report can be had, the
+      memberships taken at startup stand and a change of network needs a restart.
+    - A new address is announced (RFC 6762 §8.3), which also replaces a cached old address in devices on
+      that subnet. Closing sends each address with a zero TTL (§10.1), so devices drop it at once instead
+      of holding a dead address until it expires.
+    - The thread sleeps until a query, a change or `close()` arrives; nothing runs on a timer except the
+      second announcement.
     """
 
     def __init__(self, hostname: str):
         self.hostname = hostname
         self._sock = self._listening_socket()
+        self._wake, self._waker = socket.socketpair()
+        self._waker.setblocking(False)
         self._joined: set[str] = set()
         self._announce_again: set[str] = set()
+        self._announce_due = 0.0
         self._stop = threading.Event()
+        try:
+            self._changes = _AddressChanges(self._waker)
+        except (OSError, AttributeError) as exc:
+            self._changes = None
+            _log.warning(
+                "Address changes on this machine are not reported (%s); after a change of network, "
+                "restart the server for %s to be found at its new address.", exc, hostname,
+            )
         self._refresh()
         self._thread = threading.Thread(target=self._run, name="mdns-address", daemon=True)
         self._thread.start()
@@ -230,7 +307,7 @@ class _AddressResponder:
             self._sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(address))
             self._sock.sendto(payload, destination)
         except OSError:
-            pass  # the adapter went away since it was read; the next refresh drops it
+            pass  # the adapter went away since it was read; its removal is reported and handled next
 
     def _announce(self, addresses, ttl: int) -> None:
         for address in addresses:
@@ -238,46 +315,67 @@ class _AddressResponder:
 
     def _refresh(self) -> None:
         current = {str(net.ip) for net in usable_networks(_adapters())}
-        self._announce(self._announce_again & current, ADDRESS_TTL)
-        self._announce_again = set()
         for address in current - self._joined:
             try:
                 self._membership(socket.IP_ADD_MEMBERSHIP, address)
             except OSError as exc:
-                if exc.errno != errno.EADDRINUSE:  # anything else is retried at the next refresh
+                if exc.errno != errno.EADDRINUSE:  # anything else is tried again at the next change
                     continue
             self._joined.add(address)
-            self._announce_again.add(address)
             self._announce([address], ADDRESS_TTL)
+            self._announce_again.add(address)
+            self._announce_due = time.monotonic() + ANNOUNCE_INTERVAL_SECONDS
         for address in self._joined - current:
             try:
                 self._membership(socket.IP_DROP_MEMBERSHIP, address)
             except OSError:
                 pass  # the system dropped it with the address
             self._joined.discard(address)
+            self._announce_again.discard(address)
 
     def _run(self) -> None:
-        next_refresh = time.monotonic() + REFRESH_SECONDS
-        while not self._stop.is_set():
+        watched = [self._sock, self._wake]
+        if self._changes is not None and self._changes.source is not None:
+            watched.append(self._changes.source)
+        while True:
+            timeout = max(0.0, self._announce_due - time.monotonic()) if self._announce_again else None
+            readable, _, _ = select.select(watched, [], [], timeout)
+            if self._stop.is_set():
+                return
             try:
-                readable, _, _ = select.select([self._sock], [], [], REFRESH_SECONDS)
-                if readable:
+                if self._sock in readable:
                     packet, source = self._sock.recvfrom(MAX_PACKET)
                     reply = reply_to(packet, source, self.hostname, _adapters())
                     if reply is not None:
                         self._send(*reply)
-                if time.monotonic() >= next_refresh:
+                changed = False
+                if self._wake in readable:  # Windows reports a change here; a stop has returned above
+                    self._wake.recv(4096)
+                    changed = True
+                if self._changes is not None and self._changes.source in readable:
+                    self._changes.drain()
+                    changed = True
+                if changed:
                     self._refresh()
-                    next_refresh = time.monotonic() + REFRESH_SECONDS
+                if self._announce_again and time.monotonic() >= self._announce_due:
+                    self._announce(self._announce_again, ADDRESS_TTL)
+                    self._announce_again = set()
             except Exception:
                 # One bad packet or adapter read must not end the answering for the life of the server.
                 _log.exception("Answering for %s", self.hostname)
 
     def close(self) -> None:
         self._stop.set()
+        try:
+            self._waker.send(b"\0")
+        except OSError:
+            pass  # a wake already waiting ends the thread too
         self._thread.join()
+        if self._changes is not None:
+            self._changes.close()
         self._announce(self._joined, 0)
-        self._sock.close()
+        for sock in (self._sock, self._wake, self._waker):
+            sock.close()
 
 
 class Advertisement:
