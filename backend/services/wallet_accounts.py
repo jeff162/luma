@@ -14,10 +14,14 @@ The type does not name the service, so each wallet carries its **match text**
 NULL means never set, and is filled from what the account already says the moment it becomes a wallet
 (`fill_wallet_match_text`). An empty string is the user saying this wallet has nothing to find, and is
 kept. It is read from the account a row's account is merged into when that one has a value, the way type
-is read."""
+is read.
+
+A card statement does not always name a service the same way, so the text PayPal's accounts start with
+also stands for the other forms PayPal's descriptors take (`descriptor_forms`)."""
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Iterable, Optional
 
@@ -27,6 +31,30 @@ WALLET_ACCOUNT_TYPES = (PAYPAL_ACCOUNT_TYPE, "p2p")
 
 # Shorter text would match inside unrelated descriptors and pair rows by coincidence of amount.
 MIN_MATCH_TEXT_LENGTH = 3
+
+
+# The other forms a card descriptor naming a service takes, keyed by that service's match text, lowercased.
+# PayPal's charges read "PAYPAL *MERCHANT" on some lines and "PP*MERCHANT" on others, on one card from one
+# provider, with no pattern the rows reveal. A form is looked for only where a word starts, since "pp*"
+# could otherwise sit inside another merchant's descriptor.
+_DESCRIPTOR_FORMS = {PAYPAL_MATCH_TEXT.lower(): ("pp*",)}
+
+
+def descriptor_forms(match_text: str) -> tuple[str, ...]:
+    """Every text a lowercased match text is looked for as: itself, then the other forms of the service it
+    names. Only the user's own text stands for itself alone, so a wallet whose text was changed finds just
+    that text."""
+    return (match_text, *_DESCRIPTOR_FORMS.get(match_text, ()))
+
+
+def names_wallet(haystack: str, match_text: str) -> bool:
+    """Whether lowercased bank or card text names the wallet with this lowercased match text."""
+    if not match_text:
+        return False
+    if match_text in haystack:
+        return True
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(form), haystack)
+               for form in _DESCRIPTOR_FORMS.get(match_text, ()))
 
 
 class MatchTextError(ValueError):

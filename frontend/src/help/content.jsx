@@ -3608,7 +3608,7 @@ export const HELP_TOPICS = [
         <p>
           A transaction on the other side is recognized by the app&apos;s <strong>match text</strong>, the
           words a bank or card transaction contains when it comes from that app. A PayPal account&apos;s is
-          &ldquo;PayPal&rdquo;; any other starts with its account name. Change it from the account&apos;s
+          &ldquo;PayPal&rdquo;, which also finds the short form &ldquo;PP*&rdquo; some cards use; any other starts with its account name. Change it from the account&apos;s
           &#8943; menu on the Accounts page with <strong>Match text&hellip;</strong>; empty matches nothing.
         </p>
         <p>

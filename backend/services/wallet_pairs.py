@@ -101,7 +101,7 @@ from backend.services.reconciliation_attention import ledger_cached
 from backend.services.reimbursements import REIMBURSEMENT_LINK_KIND, claimed_txn_ids
 from backend.services.review_flagging import REVIEW_PRIOR_KEY, restore_review_flag
 from backend.services.txn_summaries import txn_summaries
-from backend.services.wallet_accounts import match_text_sql, wallet_account_clause
+from backend.services.wallet_accounts import descriptor_forms, match_text_sql, names_wallet, wallet_account_clause
 
 LINK_KIND = "wallet_pair"
 DECLINED_KIND = "wallet_pair_declined"
@@ -181,8 +181,10 @@ class _Ledger:
         """).fetchall()]
         texts = sorted({r["match_text"] for r in self.wallet_rows if r["match_text"]})
         self.other_rows = []
+        # Narrowed in SQL by every form a wallet's text is looked for as; `names_wallet` then decides.
+        forms = sorted({f for t in texts for f in descriptor_forms(t)})
         if texts:
-            reads_as = " OR ".join(f"{_HAYSTACK_SQL} LIKE :t{i} ESCAPE '\\'" for i in range(len(texts)))
+            reads_as = " OR ".join(f"{_HAYSTACK_SQL} LIKE :t{i} ESCAPE '\\'" for i in range(len(forms)))
             self.other_rows = [dict(r) for r in conn.execute(f"""
                 SELECT t.id, t.account_id, t.date, t.amount, t.is_pending, t.is_split,
                        t.category_id, t.category_source, t.category_overridden, t.needs_review,
@@ -198,11 +200,13 @@ class _Ledger:
                 WHERE  t.trashed_at IS NULL
                   AND  NOT {wallet_account_clause('a', 'pa')}
                   AND  ({reads_as})
-            """, {**{f"t{i}": _like_pattern(t) for i, t in enumerate(texts)}}).fetchall()]
+            """, {**{f"t{i}": _like_pattern(f) for i, f in enumerate(forms)}}).fetchall()]
         for row in self.other_rows:
-            # Which wallets' text the row contains; a candidate must read as its own wallet.
+            # Which wallets the row names; a candidate must read as its own wallet.
             haystack = row.pop("haystack")
-            row["reads_as"] = {t for t in texts if t in haystack}
+            row["reads_as"] = {t for t in texts if names_wallet(haystack, t)}
+        # A form the SQL found inside another word names no wallet.
+        self.other_rows = [r for r in self.other_rows if r["reads_as"]]
         self.wallet_by_id = {r["id"]: r for r in self.wallet_rows}
         self.other_by_id = {r["id"]: r for r in self.other_rows}
         # Asked only about rows some reimbursement holds as a member, which are few, rather than the ledger.

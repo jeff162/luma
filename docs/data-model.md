@@ -219,6 +219,10 @@ purchase has no same-time mirror on another account, and its later payment is an
   provider's institution label carries suffixes no bank descriptor repeats.
 - **Becoming `paypal` sets `PayPal`** whatever the text was, since the type names the service. Any other
   retype keeps the text.
+- **A row names the wallet** when its text contains the match text, or one of the other forms of the
+  service that text names (`descriptor_forms`). PayPal's text also finds `PP*` at the start of a word: one
+  card writes `PAYPAL *MERCHANT` on some charges and `PP*MERCHANT` on others, with no pattern the rows
+  reveal. Only the service's own text carries its forms, so text the user changed finds just itself.
 - **`''` is the user saying this wallet has nothing to find**, and is kept. Text is otherwise at least
   three characters, since shorter text matches inside unrelated descriptors.
 - It is read from the group root when that has a value, else from the row's own account, the way type is.
@@ -2607,8 +2611,8 @@ of the movement and links them (`wallet_pair`).
   afterwards ([Soft duplicates](#soft-duplicates)). The post-ingest duplicate sweep runs before this pass,
   so it can flag the wallet row against its own funding leg first.
 
-**A candidate** is a row on an account that is not a wallet whose name, raw text or evidence contains the
-wallet's match text, with the same amount to the cent, within that module's `PAIR_WINDOW_DAYS`, on an
+**A candidate** is a row on an account that is not a wallet whose name, raw text or evidence names the
+wallet, with the same amount to the cent, within that module's `PAIR_WINDOW_DAYS`, on an
 account whose owner is compatible (same owner, the shared owner, or none). Pending rows wait until they
 post. Split rows and rows an Amazon order, wallet leg or reimbursement already claims are not offered.
 Two copies of one wallet row (a duplicate inside a merged wallet group) both want the same bank row, so

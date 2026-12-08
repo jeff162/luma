@@ -165,6 +165,17 @@ class WalletPairTests(unittest.IsolatedAsyncioTestCase):
 
     # --- payment pairs ---------------------------------------------------------------------------------
 
+    def test_a_card_charge_in_paypals_short_form_pairs_but_not_inside_another_word(self):
+        # One card names PayPal "PAYPAL *MERCHANT" on some charges and "PP*MERCHANT" on others.
+        payment = self._txn(self.paypal, "2026-08-25", 50.0, "Harbor Relief Fund", category=self.charity)
+        charge = self._txn(self.card, "2026-08-24", 50.0, "PP*HARBOR RELIEF", category=self.charity)
+        self._txn(self.paypal, "2026-09-25", 30.0, "Lantern Books", category=self.fun)
+        lookalike = self._txn(self.card, "2026-09-25", 30.0, "SNAPP*LANTERN", category=self.fun)
+        self.assertEqual(self._pass()["paired"], 1)
+        self.assertEqual(self._category_of(charge), (self._money_movement(), "enrichment"))
+        self.assertEqual(self._category_of(lookalike), (self.fun, "manual"))
+        self.assertEqual(self._category_of(payment), (self.charity, "manual"))
+
     def test_a_payment_the_card_paid_counts_once_on_the_paypal_side(self):
         payment = self._txn(self.paypal, "2026-08-25", 50.0, "Harbor Relief Fund", category=self.charity)
         charge = self._txn(self.card, "2026-08-23", 50.0, "PAYPAL *HARBOR RELIEF", category=self.charity)
