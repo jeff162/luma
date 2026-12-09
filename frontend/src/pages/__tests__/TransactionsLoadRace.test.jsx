@@ -20,6 +20,7 @@ import Transactions from '../Transactions.jsx'
 import { TransactionShareProvider } from '../../contexts/TransactionShareContext.jsx'
 import { api } from '../../lib/api.js'
 
+vi.mock('../../lib/AppSessionContext.jsx', () => ({ useAppSession: () => ({ demoLoaded: false }) }))
 vi.mock('../../lib/api.js', () => ({
   api: {
     getTransactions: vi.fn(),

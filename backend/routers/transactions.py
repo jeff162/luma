@@ -19,6 +19,7 @@ from decimal import Decimal
 import re
 import uuid
 from backend.db.database import compact_if_worthwhile, get_db
+from backend.db.demo_data import is_demo_data_loaded
 from backend.services.connection_names import card_title_sql
 from backend.services.amount_text import DECIMAL_POINT, amount_text_parts
 from backend.services.input_format import (
@@ -1515,6 +1516,13 @@ def create_transaction(body: TransactionCreate):
         raise HTTPException(status_code=400, detail="A transaction needs an amount")
 
     with get_db() as conn:
+        # Clearing demo data wipes the whole ledger, which is safe only while nothing of the user's own can
+        # be added (`docs/architecture.md` → *First run and demo data*).
+        if is_demo_data_loaded(conn):
+            raise HTTPException(status_code=409, detail={
+                "code": "demo_data_loaded",
+                "message": "Clear the demo data before adding your own transactions.",
+            })
         account = conn.execute(
             "SELECT id, trashed_at FROM account WHERE id = ?", (body.account_id,)
         ).fetchone()

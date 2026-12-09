@@ -137,9 +137,11 @@ requirements, because popovers, inline editors and dismissal rules rebuilt per p
 
 - **Demo mode blocks every path that brings data in.** Loading writes a marker (`demo_data` in the data
   DB's `import_workflow_state`). While it is present the backend answers 409 to CSV import, the Amazon
-  import, data-source connect, both restores (data and credentials) and sync. Because nothing non-demo
-  can be added, "clear demo data" may wipe the whole tenant data DB. The credentials restore is in the
-  set because it inserts `connection` rows, and sync because it writes through one. **A new path that
+  import, the PayPal statement import, data-source connect, both restores (data and credentials), sync and
+  a transaction entered by hand, and a watched-folder scan skips. Because nothing non-demo can be added,
+  "clear demo data" may wipe the whole tenant data DB. The credentials restore is in the set because it
+  inserts `connection` rows, and sync because it writes through one. Attaching a document is not gated: a
+  document belongs to a transaction, every transaction is the demo's, and the clear sweeps the files. **A new path that
   brings data in must take this gate.** The shell fetches the status once per tenant and shares it as
   `demoLoaded` in the app session; each gated control disables itself from that.
 
@@ -213,12 +215,13 @@ edit.
   expose separate synthetic expense and income buckets for it, so uncategorized credits are not counted
   as expense activity.
 
-- **A write that changes a row's category answers with the row's resolved tags.** `PATCH
-  /transactions/{id}/category`, `.../uncategorize` and `.../imported-category` return `{ok, tags,
-  blocked_tags}` (`_resolved_tags_response`), as `PATCH /transactions/{id}/tags` does. Clients patch the
-  edited row in place rather than refetching it, and tags are inherited from the category, its group and
-  the effective account, so only the server can say what the new set is. Any endpoint that moves a
-  transaction between categories returns the same shape.
+- **A category edit answers with the row's resolved tags.** `PATCH /transactions/{id}/category`,
+  `.../uncategorize` and `.../imported-category` return `{ok, tags, blocked_tags}`
+  (`_resolved_tags_response`), and `PATCH /transactions/{id}/tags` returns `{tags, blocked_tags}`. Clients
+  patch the edited row in place rather than refetching it, and tags are inherited from the category, its
+  group and the effective account, so only the server can say what the new set is. A write that moves a
+  row's category as a side effect (saving or removing a split, an amount edit that re-runs the rules)
+  answers in its own shape, and the client re-queries the list instead (`txnMutations`).
 
 - **Signed monthly totals:** `/summary/monthly-trend` returns signed sums, so a refund in an expense
   scope is a negative contribution. A `view` parameter (`spending` | `income` | `cash_flow`) chooses the
@@ -485,9 +488,11 @@ front end `parse_csv_text` is shared with the preview.
 
 Leaves carry separable concerns and import from `core`: `profiles.py` (data-source CRUD), `backup.py`
 (backup/restore and CSV export), `preview.py`, `paypal_statement.py` (statement PDFs read by
-`services/paypal_statement.py`, imported through `run_import_parsed`), `amazon.py`, `watch.py`, and
-`rule_suggestion_actions.py`. The one reverse dependency is `core`'s undo paths needing
-`amazon.reverse_batch_amazon_links`, imported lazily inside the function so the module-load graph stays
+`services/paypal_statement.py`, imported through `run_import_parsed`), `amazon.py`, `watch.py`,
+`wallet_pairs.py` (the wallet reconciliation's endpoints) and `rule_suggestion_actions.py`. The one
+reverse dependency is `core` reaching into `amazon` for the Amazon work that follows an import, a
+restore or an undo (`match_orders_after_ingest`, the reconciliation counts the history shows,
+`reverse_batch_amazon_links`), each imported lazily inside its function so the module-load graph stays
 acyclic.
 
 **A review scope is the only thing that differs between the three populations the Generate Rules review
@@ -850,8 +855,9 @@ copied or moved. *The two databases, and what separates them* covers how the pai
 - **Login is an authentication perimeter, not an authorization system.** It keeps non-users out. Every
   user sees and edits the same data, and no data route checks role.
 - **Admin gates the install and the perimeter, not the ledger.** The guards in
-  `backend/authorization.py` cover user management, environment and provider settings, backup and
-  restore, and the backup keys.
+  `backend/authorization.py` cover such things as user management, environment and provider settings,
+  backup and restore, the backup keys, diagnostics and database maintenance, the update check, and
+  watched-folder settings.
 - **Being shown the admin surfaces is asked once per side.** `useShowsAdminFeatures`
   (`lib/adminFeatures.js`) decides what the client lists, and `shows_admin_features`
   (`backend/authorization.py`) decides the reminders and counts the server sends. While sign-in is on
@@ -884,9 +890,9 @@ copied or moved. *The two databases, and what separates them* covers how the pai
 - **Typed secrets are limited against guessing** (`services/attempt_limiter.py`), per account: a minimum
   spacing between attempts and a lockout after consecutive failures (`MIN_SPACING_SECONDS`,
   `MAX_CONSECUTIVE_FAILURES`, `LOCKOUT_SECONDS`), answered with `429 too_many_attempts` and
-  `Retry-After`. It covers `/auth/login`, `/auth/2fa/verify`, `/auth/2fa/disable`,
-  `/auth/2fa/recovery-codes`, `/auth/vault/unlock`, `/auth/vault/change-passphrase` and
-  `/auth/vault/recover`. A lockout at `/auth/2fa/verify` also drops the pending challenge
+  `Retry-After`. It covers `/auth/login`, `/auth/password` (counted with sign-in), `/auth/2fa/verify`,
+  `/auth/2fa/disable`, `/auth/2fa/recovery-codes`, `/auth/vault/unlock`, `/auth/vault/change-passphrase`
+  and `/auth/vault/recover`. A lockout at `/auth/2fa/verify` also drops the pending challenge
   (`restart_sign_in`). What is left out, and why: `security-model.md` → *Identity and the network
   perimeter*.
 - **Enable and disable are flag flips.** Enable claims one existing identity as admin (sets its

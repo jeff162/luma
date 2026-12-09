@@ -4,8 +4,9 @@ The wipe must NEVER run on real data — its only gate is the demo marker, so th
 refuse-without-it contract is the safety property worth pinning. Also covers the gates that keep demo
 and real data from mixing — and those matter more than they look: the wipe is allowed to erase the whole
 tenant *because* nothing non-demo can have been added, so every path that brings data in has to be shut
-while the marker is set. The four here (data restore, CSV import, credentials restore, sync) are that
-set; a fifth path added without a gate is a way to lose real data to the demo clear."""
+while the marker is set. The ones here (data restore, CSV import, credentials restore, sync, a
+transaction entered by hand) are that set; a path added without a gate is a way to lose real
+data to the demo clear."""
 
 import asyncio
 import hashlib
@@ -31,6 +32,7 @@ from backend.routers.import_export.backup import (
     restore_credentials,
 )
 from backend.routers.sync import run_sync
+from backend.routers.transactions import TransactionCreate, create_transaction
 from backend.services.documents import (
     INGEST_GRACE_SECONDS,
     document_file_path,
@@ -242,6 +244,20 @@ class DemoDataClearTests(unittest.TestCase):
                 asyncio.run(run_import(file=upload, config=json.dumps(cfg)))
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(ctx.exception.detail.get("code"), "demo_data_loaded")
+
+    def test_entering_a_transaction_blocked_while_demo_loaded(self):
+        with self._use_db_path(), get_db(str(self.db_path)) as conn:
+            load_demo_data(conn, scope_id="demo-profile")
+            account_id = conn.execute("SELECT id FROM account LIMIT 1").fetchone()["id"]
+            before = conn.execute("SELECT COUNT(*) AS n FROM txn").fetchone()["n"]
+        with self._use_db_path():
+            with self.assertRaises(HTTPException) as ctx:
+                create_transaction(TransactionCreate(
+                    account_id=account_id, date="2026-01-01", amount=12.0, payee="Corner Bakery"))
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(ctx.exception.detail.get("code"), "demo_data_loaded")
+        with get_db(str(self.db_path)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM txn").fetchone()["n"], before)
 
 
 if __name__ == "__main__":

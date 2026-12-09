@@ -4765,7 +4765,7 @@ def _bump_recon_epoch(conn: sqlite3.Connection) -> None:
 # Kept apart from 'recon_epoch' because the two invalidate different things. That epoch forces the
 # reconciliation reports to be recomputed, which is costly, so it watches only what they read; this one
 # costs a client one re-query, so it watches everything those pages display — tags, splits, category and
-# tag names, recurring series. Each bump is a row update inside the write that caused it, never a commit
+# tag names, recurring series, stated balances, attached documents. Each bump is a row update inside the write that caused it, never a commit
 # of its own.
 _LEDGER_EPOCH_SOURCE_TABLES = {
     table: ("INSERT", "UPDATE", "DELETE")
@@ -4773,7 +4773,7 @@ _LEDGER_EPOCH_SOURCE_TABLES = {
         "txn", "txn_tag", "txn_split", "txn_link", "txn_link_member",
         "account", "account_tag", "category", "category_tag", "tag", "owner",
         "recurring_series", "recurring_membership_override", "recurring_signal_dismissal",
-        "transfer_pair_decision", "rule_alert_hit",
+        "transfer_pair_decision", "rule_alert_hit", "account_balance", "document",
     )
 }
 

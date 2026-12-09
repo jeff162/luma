@@ -1240,7 +1240,8 @@ nothing written onto the row would get anyone's attention. A charge on a closed 
 
 - **An alert records an arrival, not a match.** `rule_alert_hit` gets a `(rule_id, txn_id)` row only for
   a row new to the ledger: a file import, an Amazon orders import, a sync's added rows, a held duplicate
-  brought in. Each path calls `record_arrivals` inside its own transaction. Categorize, a rule's apply,
+  brought in. Each path calls `record_arrivals` inside its own transaction. A transaction entered by hand
+  is not an arrival: the person who typed it already knows it is there. Categorize, a rule's apply,
   the re-check after a rule edit and the re-apply after an account change never record one, so saving
   an alert rule does not report the account's history. A pending row that settles keeps its id, and the
   primary key makes a second hand-over a no-op.

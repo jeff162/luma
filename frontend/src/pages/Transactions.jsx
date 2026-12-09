@@ -12,6 +12,7 @@ import ImportBatchDetail from '../components/ImportBatchDetail.jsx'
 import AttributeFilterControl from '../components/AttributeFilterControl.jsx'
 import PillGridTable from '../components/PillGridTable.jsx'
 import { formatTransactionAmount } from '../lib/moneyDisplay.js'
+import { useAppSession } from '../lib/AppSessionContext.jsx'
 import { Button, Card, PageHeader, Spinner, EmptyState, FilterConflictNote, SearchInput, SelectAllCheckbox, Tooltip, RefreshButton, IconButton } from '../components/ui.jsx'
 import { planHidingProbes, hidingNoteText, hidingActionLabel } from '../lib/searchHidingProbe.js'
 import TransactionDetail from '../components/TransactionDetail.jsx'
@@ -106,6 +107,7 @@ export default function Transactions() {
   // The ledger reads the *explicit* date via getRawDate() — never getDate() — so a page default (the
   // Dashboard's) can never leak in: an unset filter here always means all-time. See getRawDate's contract.
   const { filters, clearDate, removeSelections, getRawDate } = useFilters()
+  const { demoLoaded } = useAppSession()
   const location = useLocation()
   const [categories, setCategories] = useState([])
   const [initialLoading, setInitialLoading] = useState(true)
@@ -751,7 +753,12 @@ export default function Transactions() {
           <Button variant="secondary" onClick={() => setTagsOpen(true)}>Tags</Button>
           {/* The ledger is where someone notices a transaction is missing, so this is where adding one
               belongs — beside the list it will appear in, not parked in Settings. */}
-          <Button variant="secondary" onClick={() => setAddingTransaction(true)}>+New</Button>
+          <Button
+            variant="secondary"
+            disabled={demoLoaded}
+            title={demoLoaded ? 'Clear the demo data before adding your own transactions' : undefined}
+            onClick={() => setAddingTransaction(true)}
+          >+New</Button>
         </PageHeader>
       </div>
 
