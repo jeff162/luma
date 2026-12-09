@@ -24,6 +24,7 @@ CSV's are. Each adapter therefore declares
 as a rejected row, never dropped silently.
 """
 
+import functools
 import hashlib
 import json
 import uuid
@@ -939,6 +940,56 @@ def _connections_in_scope(connection_id: str | None, provider: str | None) -> li
         return [r["id"] for r in conn.execute(f"SELECT id FROM connection {where}", params).fetchall()]
 
 
+def _account_for(conn, external_account_id):
+    """The local account a provider account maps to, with its group's owner, which owns the rows written
+    to it."""
+    return conn.execute(
+        f"SELECT a.id, {group_owner_sql('a.id')} AS owner_id FROM account a WHERE a.external_account_id = ?",
+        (external_account_id,),
+    ).fetchone()
+
+
+def _checkpoint_budget(conn, connection_id: str, request_budget: dict) -> None:
+    """Make a debit durable before the request it paid for is issued.
+
+    Called by a metered adapter the moment it spends, never afterwards, because the two orderings fail
+    differently and only one of them is survivable. Recording after the request loses it on a crash in
+    between, so the count reads *low* and the next sync over-spends a limit whose penalty may be the
+    provider cutting the connection off. Recording first can only forfeit an allowance nothing used — and
+    this provider's refills, so that heals itself.
+    """
+    _write_request_budget(conn, connection_id, request_budget)
+    conn.commit()
+
+
+class _SyncCards:
+    """One connection's import cards for one sync, each created lazily on the first actually-inserted row
+    (a no-op sync leaves no empty card): the initial historical pull → one "initial import" card; a
+    routine sync (backfill already complete) → a monthly period card."""
+
+    def __init__(self, conn, connection, initial: bool):
+        self._conn = conn
+        self._connection = connection
+        self._initial = initial
+        self._initial_card: str | None = None
+        self._period_cards: dict[str, str] = {}
+
+    def card_for(self, txn_date=None) -> str:
+        """The card a row belongs on. The initial backfill keeps ONE card for the whole historical pull
+        (it is a single user-visible event, not 24 monthly ones); a routine delta files each row under its
+        own transaction month, so a card's label matches what it holds even when a row arrives after its
+        month has rolled over."""
+        if self._initial:
+            if self._initial_card is None:
+                self._initial_card = resolve_initial_sync_batch(self._conn, self._connection)
+            return self._initial_card
+        on_date = _parse_txn_date(txn_date) or date.today()
+        key = on_date.strftime("%Y-%m")
+        if key not in self._period_cards:
+            self._period_cards[key] = resolve_sync_period_batch(self._conn, self._connection, on_date)
+        return self._period_cards[key]
+
+
 def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
               full_history: bool = False, request: Request = None):
     # `days` is the provider fetch depth (`days_requested`): <= 0 means "as far back as this provider
@@ -1027,12 +1078,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
         needs_source_text = any(rule["match_source_text"] for rule in rules)
         unflagged_owner_ids = owners_not_flagging(conn)
 
-        # With its group's owner, which owns the rows written to it.
-        def _account_for(external_account_id):
-            return conn.execute(
-                f"SELECT a.id, {group_owner_sql('a.id')} AS owner_id FROM account a WHERE a.external_account_id = ?",
-                (external_account_id,),
-            ).fetchone()
+        account_for = functools.partial(_account_for, conn)
 
         def _discover_new_provider_accounts(connection, adapter, app_config, credential, seen_unknown,
                                             connection_advisories) -> int:
@@ -1112,7 +1158,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             `tally` is this connection's per-account bookkeeping (see `_bump`). It is what lets the card
             distinguish the one skip that means data was lost from the two that are routine."""
             nonlocal added, updated, skipped, deduped
-            acc = _account_for(t["external_account_id"])
+            acc = account_for(t["external_account_id"])
             if not acc:
                 skipped += 1
                 known = provider_accounts.get(t["external_account_id"]) or {}
@@ -1434,18 +1480,6 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 request_budget = {}
             if not isinstance(request_budget, dict):
                 request_budget = {}
-
-            def _checkpoint_budget(connection=connection, request_budget=request_budget):
-                """Make a debit durable before the request it paid for is issued.
-
-                Called by a metered adapter the moment it spends, never afterwards, because the two
-                orderings fail differently and only one of them is survivable. Recording after the request
-                loses it on a crash in between, so the count reads *low* and the next sync over-spends a
-                limit whose penalty may be the provider cutting the connection off. Recording first can
-                only forfeit an allowance nothing used — and this provider's refills, so that heals itself.
-                """
-                _write_request_budget(conn, connection["id"], request_budget)
-                conn.commit()
             final_status = None
             backfill_complete = True
             resume_later = False
@@ -1545,25 +1579,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 # reads. Both are built from `entry`, so one call can only ever be described one way.
                 _record_connection_last_sync(conn, entry)
 
-            # The card is created lazily on the first actually-inserted row (a no-op sync leaves no empty
-            # card): the initial historical pull → one "initial import" card; a routine sync (backfill
-            # already complete) → the current monthly period card. Defaults bind the per-connection values.
-            card_state = {"id": None}
-
-            def _get_card(txn_date=None, connection=connection, initial=initial, card_state=card_state):
-                """The card a row belongs on. The initial backfill keeps ONE card for the whole
-                historical pull (it is a single user-visible event, not 24 monthly ones); a routine
-                delta files each row under its own transaction month, so a card's label matches what it
-                holds even when a row arrives after its month has rolled over."""
-                if initial:
-                    if card_state["id"] is None:
-                        card_state["id"] = resolve_initial_sync_batch(conn, connection)
-                    return card_state["id"]
-                on_date = _parse_txn_date(txn_date) or date.today()
-                key = on_date.strftime("%Y-%m")
-                if key not in card_state:
-                    card_state[key] = resolve_sync_period_batch(conn, connection, on_date)
-                return card_state[key]
+            cards = _SyncCards(conn, connection, initial)
             try:
                 adapter = get_adapter(connection["provider"])
                 # Resolved per connection rather than hoisted out of the loop: a sync is a long operation
@@ -1651,7 +1667,8 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                         # False on the first call, True on every page after it — see the contract. Some
                         # work belongs to a pull rather than a page and must not repeat per page.
                         continuing=pages > 0,
-                        budget_checkpoint=_checkpoint_budget,
+                        budget_checkpoint=functools.partial(
+                            _checkpoint_budget, conn, connection["id"], request_budget),
                         pending_since=pending_since,
                     )
                     page_removed.extend(page["removed"])
@@ -1660,10 +1677,10 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     # the page is applied, or removed with the rest after the drain.
                     page_removed.extend(settle_vanished_pending(
                         conn, connection["id"], page["added"], page.get("complete_listings"),
-                        account_for=_account_for,
+                        account_for=account_for,
                     ))
                     record_listed_accounts(conn, connection["id"], page.get("complete_listings"))
-                    record_provider_balances(conn, page.get("balances"), _account_for)
+                    record_provider_balances(conn, page.get("balances"), account_for)
                     cursor = page["next_cursor"]
                     final_status = page["update_status"]
                     # Defaulted rather than required so an adapter written before this field still reads as
@@ -1709,7 +1726,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     status_sequence.append(page["update_status"])
 
                     for t in page["added"]:
-                        _insert_added(t, _get_card, dedupe, seen_unknown, account_tally)
+                        _insert_added(t, cards.card_for, dedupe, seen_unknown, account_tally)
                     for t in page["modified"]:
                         _apply_modified(t, account_tally)
                     # This page's rows and the claims that describe them land together, so what the ledger
@@ -1760,7 +1777,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                         app_config, credential, ledger_currency=ledger_currency,
                         realtime=adapter.offers_realtime_balances and bool(connection["realtime_balances"]),
                     )
-                    record_provider_balances(conn, balances, _account_for)
+                    record_provider_balances(conn, balances, account_for)
                 except Exception as e:
                     log_warning(f"[sync] balances not fetched for connection {connection['id']}: {e}")
                     message = f"Balances were not updated: {e}"
