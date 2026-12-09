@@ -59,6 +59,7 @@ from backend.services.rule_suggestion_review import release_rule_suggestion_rows
 from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
 from backend.services.restore_state import require_no_pending_restore
 from backend.services.demo_gate import require_no_demo_data
+from backend.routers.import_export import marketplaces
 from backend.services.txn_summaries import txn_summaries
 from backend.services.txn_trash import trash_txns
 from backend.services.amazon_import import (
@@ -3340,3 +3341,45 @@ async def delete_amazon_profile_endpoint(profile_id: str):
             raise HTTPException(status_code=404, detail="Source not found")
         # `import_watch_file.profile_id` cascades, so the folder's watermark goes with the source.
     return {"deleted": profile_id}
+
+
+def _annotate_history_card(conn: sqlite3.Connection, card: dict, snapshot: dict) -> None:
+    """The fields an Amazon batch card carries in the import history: an actionable-reconciliation count (a
+    duplicate to merge, or a split suggestion to accept/dismiss) so the card can warn without opening the
+    report, and what the history groups and orders the vendor's cards by."""
+    card["recon_attention_count"] = reconciliation_attention_count(conn, card["id"])
+    # Live "still waiting for its orders file" count for an items-before-orders card, so its
+    # "no matching order" pill resolves to zero once a later orders import attaches the parked items.
+    card["unmatched_item_count"] = unmatched_parked_order_count(conn, card.get("import_summary"))
+    # Newest transaction date the card covers, so the history can order marketplace cards by
+    # data recency (most recent first) rather than import time — a multi-year historical drop
+    # then reads the way it would have if each year had been imported as it happened. Falls back
+    # to the newest date among an orphan items-only card's still-waiting rows (it has no txns).
+    newest = conn.execute(
+        "SELECT MAX(date) AS d FROM txn WHERE import_batch_id = ? AND trashed_at IS NULL", (card["id"],)
+    ).fetchone()["d"]
+    if not newest:
+        dates = [x.get("date") for x in (card.get("import_summary") or {}).get("discarded_items") or []
+                 if isinstance(x, dict) and x.get("date")]
+        newest = max(dates) if dates else None
+    card["newest_txn_date"] = newest
+    # The Amazon account the card imported into, which the history groups its cards by. Read
+    # from the snapshot rather than from the card's rows because an items-only card has none
+    # and still belongs under its account; cards imported before this was recorded were
+    # backfilled from their rows, and the handful that had none stay unattributed.
+    amazon_account_id = snapshot.get("amazon_account_id") or None
+    card["amazon_account_id"] = amazon_account_id
+    card["amazon_account_name"] = None
+    if amazon_account_id:
+        row = conn.execute(
+            "SELECT COALESCE(display_name, name) AS n FROM account WHERE id = ?", (amazon_account_id,)
+        ).fetchone()
+        card["amazon_account_name"] = row["n"] if row else None
+
+
+marketplaces.register(marketplaces.MarketplaceVendor(
+    source_kind=BATCH_SOURCE_KIND,
+    link_after_ingest=match_orders_after_ingest,
+    reverse_batch_links=reverse_batch_amazon_links,
+    annotate_history_card=_annotate_history_card,
+))

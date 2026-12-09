@@ -58,6 +58,7 @@ from backend.services.restore_state import require_no_pending_restore
 from backend.json_utils import safe_json_dict
 from backend.time_utils import utcnow_iso
 from backend.routers.accounts import resolve_default_owner_id
+from backend.routers.import_export import marketplaces
 from backend.services.connection_names import card_title, connection_display_name
 from backend.services.categorizer import (
     FEATURE_OWNED_CATEGORY_SOURCES,
@@ -4191,8 +4192,8 @@ def run_import_parsed(
     if batch_id:
         with (nullcontext(caller_conn) if caller_conn is not None else get_db()) as sweep_conn:
             sweep_import_suspects(sweep_conn, batch_id)
-        from .amazon import match_orders_after_ingest  # lazy: avoid the core↔amazon import cycle
-        match_orders_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db(), batch_id=batch_id)
+        marketplaces.link_after_ingest(
+            lambda: nullcontext(caller_conn) if caller_conn is not None else get_db(), batch_id=batch_id)
         pair_refunds_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
         pair_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
     finish_restored_rejections(restored)
@@ -4974,8 +4975,7 @@ def import_batch_duplicates(batch_id: str, body: BatchDuplicateImportRequest):
     # this is its only backward look at what already existed.
     with get_db() as conn:
         mark_import_suspects(conn, batch_id, txn_ids=imported_ids, exclude_pairs=result["settled_pairs"])
-    from .amazon import match_orders_after_ingest  # lazy: avoid the core↔amazon import cycle
-    match_orders_after_ingest(get_db(), txn_ids=imported_ids)
+    marketplaces.link_after_ingest(get_db, txn_ids=imported_ids)
     pair_refunds_after_ingest(get_db())
     pair_after_ingest(get_db())
     settle_owed_rescans()
@@ -5156,8 +5156,7 @@ def finish_restored_rejections(restored: dict[str, list[str]]) -> None:
     for batch_id, txn_ids in restored.items():
         with get_db() as conn:
             sweep_import_suspects(conn, batch_id, txn_ids=txn_ids)
-    from .amazon import match_orders_after_ingest  # lazy: avoid the core↔amazon import cycle
-    match_orders_after_ingest(get_db(), txn_ids=[txn_id for ids in restored.values() for txn_id in ids])
+    marketplaces.link_after_ingest(get_db, txn_ids=[txn_id for ids in restored.values() for txn_id in ids])
     pair_refunds_after_ingest(get_db())
     pair_after_ingest(get_db())
 
@@ -5232,9 +5231,6 @@ def list_batches():
             ORDER  BY b.imported_at DESC
         """).fetchall()
 
-        # Lazy import: amazon.py imports from this module, so a top-level import would be circular.
-        from .amazon import BATCH_SOURCE_KIND, reconciliation_attention_count, unmatched_parked_order_count
-
         card_counts = _history_card_counts(conn)
         accounts_by_card = _accounts_by_card(conn)
         result = []
@@ -5296,37 +5292,7 @@ def list_batches():
             d["removed_duplicate_count"] = counts.get("removed_duplicate_count", 0)
             d["suspect_duplicate_count"] = counts.get("suspect_duplicate_count", 0)
             d["needs_review_count"] = counts.get("needs_review_count", 0)
-            # Amazon marketplace batches carry an actionable-reconciliation count (a duplicate to merge, or a
-            # split suggestion to accept/dismiss) so the card can warn without opening the report.
-            if d.get("source_kind") == BATCH_SOURCE_KIND:
-                d["recon_attention_count"] = reconciliation_attention_count(conn, b["id"])
-                # Live "still waiting for its orders file" count for an items-before-orders card, so its
-                # "no matching order" pill resolves to zero once a later orders import attaches the parked items.
-                d["unmatched_item_count"] = unmatched_parked_order_count(conn, d.get("import_summary"))
-                # Newest transaction date the card covers, so the history can order marketplace cards by
-                # data recency (most recent first) rather than import time — a multi-year historical drop
-                # then reads the way it would have if each year had been imported as it happened. Falls back
-                # to the newest date among an orphan items-only card's still-waiting rows (it has no txns).
-                newest = conn.execute(
-                    "SELECT MAX(date) AS d FROM txn WHERE import_batch_id = ? AND trashed_at IS NULL", (b["id"],)
-                ).fetchone()["d"]
-                if not newest:
-                    dates = [x.get("date") for x in (d.get("import_summary") or {}).get("discarded_items") or []
-                             if isinstance(x, dict) and x.get("date")]
-                    newest = max(dates) if dates else None
-                d["newest_txn_date"] = newest
-                # The Amazon account the card imported into, which the history groups its cards by. Read
-                # from the snapshot rather than from the card's rows because an items-only card has none
-                # and still belongs under its account; cards imported before this was recorded were
-                # backfilled from their rows, and the handful that had none stay unattributed.
-                amazon_account_id = snapshot.get("amazon_account_id") or None
-                d["amazon_account_id"] = amazon_account_id
-                d["amazon_account_name"] = None
-                if amazon_account_id:
-                    row = conn.execute(
-                        "SELECT COALESCE(display_name, name) AS n FROM account WHERE id = ?", (amazon_account_id,)
-                    ).fetchone()
-                    d["amazon_account_name"] = row["n"] if row else None
+            marketplaces.annotate_history_card(conn, d, snapshot)
             result.append(d)
 
         # A card with a share of the wallet reconciliation — a PayPal file, or a sync of a connection that
@@ -5950,13 +5916,12 @@ def undo_batches(conn, batch_ids) -> dict:
         return {"deleted": 0, "restored": 0}
     placeholders = ",".join("?" * len(ids))
 
-    from .amazon import reverse_batch_amazon_links  # lazy: avoid the core↔amazon import cycle
     for batch_id in ids:
         reverse_batch_enrichments(conn, batch_id)
         reverse_batch_wallet_pairs(conn, batch_id)
         reverse_batch_money_movement_links(conn, batch_id)
         reverse_batch_refund_links(conn, batch_id)
-        reverse_batch_amazon_links(conn, batch_id)
+        marketplaces.reverse_batch_links(conn, batch_id)
 
     twin_ids = [row["id"] for row in conn.execute(
         f"""

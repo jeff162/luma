@@ -489,11 +489,12 @@ front end `parse_csv_text` is shared with the preview.
 Leaves carry separable concerns and import from `core`: `profiles.py` (data-source CRUD), `backup.py`
 (backup/restore and CSV export), `preview.py`, `paypal_statement.py` (statement PDFs read by
 `services/paypal_statement.py`, imported through `run_import_parsed`), `amazon.py`, `watch.py`,
-`wallet_pairs.py` (the wallet reconciliation's endpoints) and `rule_suggestion_actions.py`. The one
-reverse dependency is `core` reaching into `amazon` for the Amazon work that follows an import, a
-restore or an undo (`match_orders_after_ingest`, the reconciliation counts the history shows,
-`reverse_batch_amazon_links`), each imported lazily inside its function so the module-load graph stays
-acyclic.
+`wallet_pairs.py` (the wallet reconciliation's endpoints) and `rule_suggestion_actions.py`. The
+marketplace work that follows an import, a sync, a restore or an undo (linking orders to charges that just
+arrived, reversing a batch's links, annotating the vendor's history cards) goes through
+`marketplaces.py`: each vendor module registers a `MarketplaceVendor` when it loads, and `core` and the
+sync call the dispatchers there, so neither imports a vendor. The package `__init__` imports every vendor
+module, so any import of the registry finds them all registered.
 
 **A review scope is the only thing that differs between the three populations the Generate Rules review
 runs over** — one batch, every completed batch of a saved data source, or every completed batch using

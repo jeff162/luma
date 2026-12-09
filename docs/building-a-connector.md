@@ -295,7 +295,10 @@ than a second parser.
 3. **The shared ledger substrate.** The `txn_link` primitive and the order engine
    (`routers/import_export/amazon.py`), which a vendor that fits "one row per order, link the funding
    charge" reuses. The engine still carries Amazon-specific names (`apply_amazon_order`, `LINK_KIND`), to
-   be generalized when a second vendor shows what the neutral shape is.
+   be generalized when a second vendor shows what the neutral shape is. The vendor's module registers a
+   `MarketplaceVendor` (`routers/import_export/marketplaces.py`) and is imported in the package
+   `__init__`; that is how imports, syncs, restores and undo reach its linking, its link reversal and its
+   history-card fields without importing it.
 4. **A dedicated import form** — a dialog the Data Import drop zone opens when it recognizes the
    vendor's files, and a row in the File Sources tab's data-source list, which is the home for the
    vendor's setup help. The importer stamps each batch with `import_batch.source_kind =

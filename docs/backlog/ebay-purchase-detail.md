@@ -162,8 +162,9 @@ and window-bounded. Matching is never run from a report `GET`, since applying a 
 ### Undo
 
 Undoing the import batch, or unmatching one purchase in the review, reverses the three writes in the
-opposite order, and deletes the purchase rows on undo. It hooks into the existing batch-undo paths beside
-`reverse_batch_enrichments` and `reverse_batch_amazon_links`.
+opposite order, and deletes the purchase rows on undo. It reaches the batch-undo paths through the
+`reverse_batch_links` hook of the `MarketplaceVendor` it registers (`routers/import_export/marketplaces.py`),
+as Amazon does.
 
 **A reversal restores only what is still the feature's.** The name goes back only while the row still
 carries the enriched name with source `enrichment`; the category only while it is still the one step 3

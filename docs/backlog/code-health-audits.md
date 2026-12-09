@@ -44,9 +44,6 @@ Preferences*). The output is "do it" or "leave it" for each candidate, not raw h
 Repeated SQL filter and `WHERE` assembly, per-endpoint serialization shapes, and the tag and category
 chokepoints. Seen during the `architecture.md` conformance pass:
 
-- **`import_export/core.py` imports from `amazon.py` lazily in five places**, all Amazon work after an
-  import, restore or undo. A hook marketplace vendors register would remove the cycle, and
-  `ebay-purchase-detail.md` needs the same seam.
 - **Modules that have outgrown one subject:** `core.py` (batch history and account grouping beside the
   run), `db/database.py` (migrations and the epoch triggers beside the schema), `routers/transactions.py`
   (the summary endpoints), `routers/auth.py` (the vault endpoints beside sign-in), and `scan_and_store`

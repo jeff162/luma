@@ -36,6 +36,7 @@ from pydantic import BaseModel
 
 from backend.app_logging import log_error, log_warning
 from backend.db.database import get_db, refresh_planner_statistics
+from backend.routers.import_export import marketplaces
 from backend.services.demo_gate import require_no_demo_data
 from backend.services.account_groups import group_owner_sql
 from backend.services.restore_state import require_no_pending_restore
@@ -1966,11 +1967,10 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
         except Exception as e:
             log_error(f"[sync] duplicate sweep failed: {e}", exc_info=e)
 
-    # Amazon orders imported before their card charge synced: link the ones the new rows settle
-    # (routers/import_export/amazon.py). Ahead of PayPal pairing, which would otherwise claim the charge.
+    # Marketplace orders imported before their card charge synced: link the ones the new rows settle
+    # (routers/import_export/marketplaces.py). Ahead of PayPal pairing, which would otherwise claim the charge.
     if touched_ids:
-        from backend.routers.import_export.amazon import match_orders_after_ingest
-        match_orders_after_ingest(get_db(), txn_ids=touched_ids)
+        marketplaces.link_after_ingest(get_db, txn_ids=touched_ids)
 
     # Wallet pairing: either side of a pair can arrive by sync, and a pending row that just posted becomes
     # pairable, so rows advanced count as well as rows added (services/wallet_pairs.py).
