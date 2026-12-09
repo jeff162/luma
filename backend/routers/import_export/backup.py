@@ -70,14 +70,16 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from backend import transport
 from backend.authorization import require_admin_or_local
 from backend.db.database import (
-    CURRENT_VERSION,
     compact_if_worthwhile,
     refresh_planner_statistics,
     current_db_path,
     get_db,
     get_db_instance_id,
-    get_db_version,
     new_db_instance_id,
+)
+from backend.db.migrations import (
+    CURRENT_VERSION,
+    get_db_version,
     redate_held_sync_duplicate,
     redate_txn_row_to_transaction_date,
     run_post_restore_data_init,

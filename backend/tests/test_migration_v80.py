@@ -19,7 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 
 
 class AmazonBatchAccountBackfillTests(unittest.TestCase):
@@ -60,7 +60,7 @@ class AmazonBatchAccountBackfillTests(unittest.TestCase):
         return out
 
     def test_each_card_takes_the_account_its_rows_are_in_and_a_card_with_none_is_left_alone(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.assertEqual(self._accounts(), {
             "orders-a": "acc-amazon-one",
             "orders-b": "acc-amazon-two",
@@ -70,15 +70,15 @@ class AmazonBatchAccountBackfillTests(unittest.TestCase):
         })
 
     def test_it_keeps_the_rest_of_a_card_s_snapshot(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         snapshot = json.loads(self.conn.execute(
             "SELECT config_snapshot FROM import_batch WHERE id = 'orders-a'").fetchone()[0])
         self.assertEqual(snapshot["import_summary"], {"orders_imported": 2})
 
     def test_replaying_it_after_a_restore_changes_nothing(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         before = self._accounts()
-        database.run_post_restore_data_init(self.conn, 79)
+        migrations.run_post_restore_data_init(self.conn, 79)
         self.assertEqual(self._accounts(), before)
 
 

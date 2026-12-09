@@ -27,7 +27,8 @@ from pydantic import BaseModel
 from backend import transport
 from backend.authorization import require_admin_or_local, shows_admin_features
 from backend.db.control_database import auth_required
-from backend.db.database import get_db, ledger_epoch
+from backend.db.database import get_db
+from backend.db.epochs import ledger_epoch
 from backend.routers.import_export.amazon import BATCH_SOURCE_KIND as AMAZON_BATCH_SOURCE_KIND
 from backend.routers.import_export.amazon import reconciliation_attention_count
 from backend.routers.tasks import security_tasks
@@ -232,7 +233,7 @@ def auto_update_check():
 
 
 # Read by a client returning to the foreground, which reloads its ledger pages only if this moved while it
-# was away (`ledger_epoch` in db/database.py).
+# was away (`ledger_epoch` in db/epochs.py).
 @router.get("/ledger-epoch")
 def get_ledger_epoch():
     with get_db() as conn:

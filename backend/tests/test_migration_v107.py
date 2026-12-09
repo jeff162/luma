@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 from backend.db import database
+from backend.db import migrations
 
 
 def covered(txn_id):
@@ -33,7 +34,7 @@ class PairStoredReportTests(unittest.TestCase):
                     "txn_payload_json, matched_transaction_json, reviewed_at) VALUES ('file', ?, 'r', '{}', '{}', ?, ?)",
                     (number, json.dumps(covered("t1")), reviewed),
                 )
-            database.set_db_version(conn, 106)
+            migrations.set_db_version(conn, 106)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -52,5 +53,5 @@ class PairStoredReportTests(unittest.TestCase):
 
     def test_restoring_an_older_backup_pairs_it_again(self):
         with database.get_db(self.db_path) as conn:
-            database.run_post_restore_data_init(conn, 106)
+            migrations.run_post_restore_data_init(conn, 106)
         self._check()

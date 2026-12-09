@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 
 
 class BalanceTotalSettingsRenameTests(unittest.TestCase):
@@ -48,7 +48,7 @@ class BalanceTotalSettingsRenameTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _upgrade(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.conn.commit()
 
     def _views(self):
@@ -62,7 +62,7 @@ class BalanceTotalSettingsRenameTests(unittest.TestCase):
         self.assertEqual(rows, {"card": (1, None), "chk": (0, "2026-04-01")})
         columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(account)")}
         self.assertFalse({"exclude_from_net_worth", "net_worth_from"} & columns)
-        self.assertEqual(database.get_db_version(self.conn), database.CURRENT_VERSION)
+        self.assertEqual(migrations.get_db_version(self.conn), migrations.CURRENT_VERSION)
 
     def test_a_saved_net_worth_view_becomes_balances_and_no_other_is_touched(self):
         self._upgrade()
@@ -71,7 +71,7 @@ class BalanceTotalSettingsRenameTests(unittest.TestCase):
     def test_replaying_over_a_restored_backup_gives_the_same_result(self):
         self._upgrade()
         self.conn.execute("UPDATE ui_preference SET pref_value = '\"net_worth\"' WHERE scope_id = 'user-a'")
-        database.run_post_restore_data_init(self.conn, 100)
+        migrations.run_post_restore_data_init(self.conn, 100)
         self.assertEqual(self._views(), {"user-a": '"balances"', "user-b": '"income"'})
 
 

@@ -26,7 +26,7 @@ from bisect import bisect_right
 from datetime import date, timedelta
 from typing import Optional
 
-from backend.db.database import BALANCE_HISTORY_EPOCH_KEY, db_meta_epoch
+from backend.db.epochs import BALANCE_HISTORY_EPOCH_KEY, db_meta_epoch
 from backend.services.account_balances import BALANCE_DAY_SQL
 from backend.services.account_groups import group_accounts_sql
 from backend.services.cache_fill import MISS, fill_once

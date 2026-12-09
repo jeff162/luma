@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 
 
 def _review(suggestions: dict, trash_sets: list | None = None) -> dict:
@@ -85,7 +85,7 @@ class MigrationV57Tests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _upgrade(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.conn.commit()
 
     def _review_state(self, query: str) -> dict:
@@ -148,12 +148,12 @@ class MigrationV57Tests(unittest.TestCase):
             ).fetchone()[0]),
             {"loaded": True},
         )
-        self.assertEqual(database.get_db_version(self.conn), database.CURRENT_VERSION)
+        self.assertEqual(migrations.get_db_version(self.conn), migrations.CURRENT_VERSION)
 
     def test_running_it_again_changes_nothing(self):
         self._upgrade()
         before = self._batch_review()
-        database.MIGRATIONS[57](self.conn)
+        migrations.MIGRATIONS[57](self.conn)
         self.assertEqual(self._batch_review(), before)
 
 

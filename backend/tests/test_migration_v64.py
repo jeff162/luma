@@ -19,7 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db.database import _restore_trashed_accounts, run_post_restore_data_init
+from backend.db.migrations import _restore_trashed_accounts, run_post_restore_data_init
 
 
 class MigrationV64Tests(unittest.TestCase):

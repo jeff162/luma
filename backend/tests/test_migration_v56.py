@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 
 
 class MigrationV56Tests(unittest.TestCase):
@@ -53,7 +53,7 @@ class MigrationV56Tests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _upgrade(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.conn.commit()
 
     def _row_ids(self):
@@ -70,11 +70,11 @@ class MigrationV56Tests(unittest.TestCase):
         )
         # A column the old shape lacked arrives with its default rather than failing the copy.
         self.assertEqual(row["pages"], 0)
-        self.assertEqual(database.get_db_version(self.conn), database.CURRENT_VERSION)
+        self.assertEqual(migrations.get_db_version(self.conn), migrations.CURRENT_VERSION)
 
     def test_the_rebuilt_table_cascades_and_keeps_its_index(self):
         # v56 alone: v60 later drops the constraint again, for rows that outlive their connection on purpose.
-        database.MIGRATIONS[56](self.conn)
+        migrations.MIGRATIONS[56](self.conn)
         self.conn.commit()  # a foreign-key pragma is ignored inside an open transaction
 
         fks = self.conn.execute("PRAGMA foreign_key_list(connection_sync_log)").fetchall()
@@ -93,7 +93,7 @@ class MigrationV56Tests(unittest.TestCase):
 
     def test_running_it_again_changes_nothing(self):
         self._upgrade()
-        database.MIGRATIONS[56](self.conn)
+        migrations.MIGRATIONS[56](self.conn)
         self.assertEqual(self._row_ids(), ["live"])
 
 

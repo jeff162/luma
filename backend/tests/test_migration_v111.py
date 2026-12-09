@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from backend.db import database
+from backend.db import migrations
 
 
 class ClassifySeriesNamesTests(unittest.TestCase):
@@ -32,7 +33,7 @@ class ClassifySeriesNamesTests(unittest.TestCase):
                         "recurring_series_id) VALUES (?, 'a', 15.99, ?, 'STREAMLY', 'Streamly', ?)",
                         (f"{series_id}{i}", (date(2026, 11, 1) - timedelta(days=30 * i)).isoformat(), series_id),
                     )
-            database.set_db_version(conn, 110)
+            migrations.set_db_version(conn, 110)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -55,7 +56,7 @@ class ClassifySeriesNamesTests(unittest.TestCase):
 
     def test_restore_of_an_older_backup(self):
         with database.get_db(self.db_path) as conn:
-            database.run_post_restore_data_init(conn, 110)
+            migrations.run_post_restore_data_init(conn, 110)
         self._check()
 
 

@@ -94,7 +94,7 @@ owned and replaced differently.
 - **Do not do the same work twice.** Recomputing an answer whose inputs have not changed, or refetching
   what nothing could have changed, is a defect to fix rather than a cost to record, because the app
   already keeps derived values and drops them when their inputs move (the column-scoped epochs in
-  `db/database.py`, `services/cache_fill.py`). Measure before restructuring for performance, so the
+  `db/epochs.py`, `services/cache_fill.py`). Measure before restructuring for performance, so the
   change goes where the time is.
 
 ## Testing

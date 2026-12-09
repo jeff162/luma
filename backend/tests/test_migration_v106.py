@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 from backend.db import database
+from backend.db import migrations
 
 
 class RepeatedHeldRowTests(unittest.TestCase):
@@ -47,7 +48,7 @@ class RepeatedHeldRowTests(unittest.TestCase):
                          "WHERE batch_id = 'october' AND row_number = 1")
             conn.execute("UPDATE import_batch_duplicate SET enriched_at = '2026-10-03', enriched_txn_id = 't', "
                          "enriched_delta_json = '[]' WHERE batch_id = 'october' AND row_number = 2")
-            database.set_db_version(conn, 105)
+            migrations.set_db_version(conn, 105)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -74,7 +75,7 @@ class RepeatedHeldRowTests(unittest.TestCase):
 
     def test_restoring_an_older_backup_collapses_them_again(self):
         with database.get_db(self.db_path) as conn:
-            database.run_post_restore_data_init(conn, 105)
+            migrations.run_post_restore_data_init(conn, 105)
         self._check()
 
 

@@ -1,7 +1,8 @@
 """The ledger epoch a client compares on its return: it must move for a write to anything the ledger pages
 show — including tables the reconciliation epoch deliberately ignores — and the endpoint must report it."""
 
-from backend.db.database import get_db, ledger_epoch
+from backend.db.database import get_db
+from backend.db.epochs import ledger_epoch
 from backend.tests._api_client import api_client
 
 

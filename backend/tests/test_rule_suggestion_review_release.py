@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 from backend.db import database
+from backend.db import migrations
 from backend.services.import_batch_totals import delete_transactions
 from backend.services.rule_suggestion_review import (
     RULE_SUGGESTION_REVIEW_KEY,
@@ -99,7 +100,7 @@ class RuleSuggestionReviewReleaseTests(unittest.TestCase):
     def test_v75_releases_rows_already_deleted(self):
         with database.get_db(self.db_path) as conn:
             conn.execute("DELETE FROM txn WHERE id IN ('t1', 't2', 't3', 't4')")
-            database._release_missing_rule_suggestion_rows(conn)
+            migrations._release_missing_rule_suggestion_rows(conn)
         self._assert_released()
 
 

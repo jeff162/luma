@@ -23,6 +23,7 @@ import unittest
 from pathlib import Path
 
 from backend.db import database
+from backend.db import migrations
 
 BASELINE = Path(__file__).parent / "fixtures" / "schema_v17.sql"
 BASELINE_VERSION = 17
@@ -89,7 +90,7 @@ class SchemaPathsAgreeTests(unittest.TestCase):
         cls.fresh, cls.upgraded = _schema(fresh), _schema(upgraded)
         conn = sqlite3.connect(str(upgraded))
         conn.row_factory = sqlite3.Row
-        cls.upgraded_version = database.get_db_version(conn)
+        cls.upgraded_version = migrations.get_db_version(conn)
         conn.close()
 
     @classmethod
@@ -97,7 +98,7 @@ class SchemaPathsAgreeTests(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_the_upgrade_reaches_the_current_version(self):
-        self.assertEqual(self.upgraded_version, database.CURRENT_VERSION)
+        self.assertEqual(self.upgraded_version, migrations.CURRENT_VERSION)
 
     def test_both_paths_hold_the_same_tables(self):
         # Checked first and on its own, so a table missing from one path is named as that rather than as

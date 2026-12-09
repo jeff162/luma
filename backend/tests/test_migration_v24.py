@@ -19,7 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 from backend.services.duplicate_detection import DEFAULT_TERMINAL_WINDOW_DAYS
 
 
@@ -92,7 +92,7 @@ class MigrationV24Tests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _migrate(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.conn.commit()
 
     # ---- the schema half -----------------------------------------------
@@ -103,7 +103,7 @@ class MigrationV24Tests(unittest.TestCase):
         # v59 renamed it once `date` became the transaction date.
         self.assertIn("posted_date", _columns(self.conn, "txn"))
         self.assertIn("terminal_window_days", _columns(self.conn, "csv_import_profile"))
-        self.assertEqual(database.get_db_version(self.conn), database.CURRENT_VERSION)
+        self.assertEqual(migrations.get_db_version(self.conn), migrations.CURRENT_VERSION)
 
     def test_a_source_that_never_stated_a_lag_ends_up_assuming_one(self):
         # v24 adds the column, v25 settles what its default means (see test_migration_v25). Asserted on
@@ -187,7 +187,7 @@ class MigrationV24Tests(unittest.TestCase):
 
     def test_it_is_safe_to_run_twice(self):
         self._migrate()
-        database.run_migrations(self.conn)  # no-op: already at CURRENT_VERSION
+        migrations.run_migrations(self.conn)  # no-op: already at CURRENT_VERSION
         self.assertEqual(self.conn.execute(
             "SELECT COUNT(*) AS n FROM connection_account"
         ).fetchone()["n"], 1)

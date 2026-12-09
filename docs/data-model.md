@@ -3053,7 +3053,7 @@ out.
 
 A fresh database is created in the current schema by `init_db` and stamped `CURRENT_VERSION`. An
 existing one is advanced by `run_migrations`, which applies each registered `@migration(version)` newer
-than `db_meta.version`, in order. `backend/db/database.py` is the record of what each migration does. A
+than `db_meta.version`, in order. `backend/db/migrations.py` is the record of what each migration does. A
 database from before the rebrand has no upgrade path; it comes across by backup and restore.
 
 **The two paths share no code.** A column added to `init_db` without a migration, or the reverse, leaves

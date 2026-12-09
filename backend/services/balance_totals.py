@@ -22,7 +22,7 @@ from datetime import date, timedelta
 from itertools import accumulate
 from typing import Optional
 
-from backend.db.database import BALANCE_HISTORY_EPOCH_KEY, db_meta_epoch
+from backend.db.epochs import BALANCE_HISTORY_EPOCH_KEY, db_meta_epoch
 from backend.services.account_balances import BALANCE_DAY_SQL, NORMAL_BALANCE_SIDE, STALE_AFTER_DAYS
 from backend.services.account_groups import group_accounts_sql
 from backend.services.balance_reconciliation import shown_discrepancies
@@ -295,7 +295,7 @@ def history_flags(conn, root_ids: list) -> dict:
     Served from a cache of every counted group's flag, since judging one works its balance back through its
     whole ledger while the history it judges rarely changes. The cache is recomputed on the first read after
     a write the flags depend on, which triggers record by moving `BALANCE_HISTORY_EPOCH_KEY`
-    (`db/database.py`); the flag depends on no date but the data's, so it never goes stale by itself."""
+    (`db/epochs.py`); the flag depends on no date but the data's, so it never goes stale by itself."""
     flags = _cached_history_flags(conn)
     return {root_id: flags[root_id] for root_id in root_ids if root_id in flags}
 

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 
 
 class NicknameMoveTests(unittest.TestCase):
@@ -38,7 +38,7 @@ class NicknameMoveTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_the_name_moves_to_the_connection_and_the_mapping_row_is_kept(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         account_columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(connection_account)")}
         self.assertNotIn("nickname", account_columns)
         self.assertEqual(

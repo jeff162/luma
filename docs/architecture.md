@@ -73,7 +73,10 @@ inline theme script is allowed without a hash to keep in step by hand. The sessi
 ## Backend structure
 
 - **`backend/main.py`:** bootstrap, middleware, and router registration
-- **`backend/db/database.py`:** SQLite connection handling, schema creation, migrations, and seed data
+- **`backend/db/database.py`:** SQLite connection handling, schema creation, and seed data
+- **`backend/db/migrations.py`:** the migration registry, `CURRENT_VERSION`, and the data-init steps a restore
+  runs again
+- **`backend/db/epochs.py`:** the `db_meta` epochs and the triggers that move them
 - **`backend/routers/`:** feature-oriented API endpoints
 - **`backend/services/`:** shared backend logic such as categorization and crypto helpers
 - **`backend/spa.py`:** serves the built frontend with the client-route fallback
@@ -169,7 +172,7 @@ each write.
 **A change made elsewhere reaches an open page through the ledger epoch.** A tablet keeps a backgrounded
 page alive for days, and nothing pushes the server's writes to it. `db_meta.ledger_epoch` is moved by a
 trigger on every table the Transactions, Dashboard and Recurring pages read (`_LEDGER_EPOCH_SOURCE_TABLES`
-in `db/database.py`), and `GET /api/app/ledger-epoch` reports it. `BackgroundCatchUp` (`App.jsx`) runs on
+in `db/epochs.py`), and `GET /api/app/ledger-epoch` reports it. `BackgroundCatchUp` (`App.jsx`) runs on
 mount, on each return to the foreground and on the first input after two idle minutes: it asks for the
 request-driven background work, then compares the epoch with the last value the page knew and, if it
 moved, has those pages re-query in place (`useAfterLedgerChange`), then raises the mutation signal so the
@@ -673,7 +676,7 @@ import-batch and undo contracts as a CSV. Matching rules, report buckets and lin
   `get_tasks` both read it on every load and computing it runs the whole reconciliation. Staleness is
   one epoch in `db_meta` (`recon_epoch`), bumped by a trigger on every table the reconciliation reads;
   triggers are used because the writes are scattered. The epoch also advances at every start
-  (`_bump_recon_epoch` in `init_db`), so a count cached by earlier code is not served to new code.
+  (`_bump_recon_epoch` in `db/epochs.py`, run by `init_db`), so a count cached by earlier code is not served to new code.
 - **Every duplicate claim goes through `_duplicate_group`**, which owns the guards: candidates share an
   effective account, and a group the user marked *Not duplicates* (`amazon_charge_distinct`) does not
   re-flag. `merge_duplicate_charges` calls it too, so a merge is validated server-side, and refuses when
@@ -1581,9 +1584,9 @@ display and a `show_by_default` flag.
 
 - **New API behavior:** add or update a router in `backend/routers/`
 
-- **Schema changes:** update `init_db` **and** register a `@migration(N)` (plus a
-  `POST_RESTORE_DATA_INIT[N]` step when the migration derives data from existing rows) in
-  `backend/db/database.py` — see `data-model.md` → *Schema evolution*
+- **Schema changes:** update `init_db` in `backend/db/database.py` **and** register a `@migration(N)`
+  (plus a `POST_RESTORE_DATA_INIT[N]` step when the migration derives data from existing rows) in
+  `backend/db/migrations.py` — see `data-model.md` → *Schema evolution*
 
 - **Shared transaction editing/display behavior:** `TransactionRow.jsx`
 

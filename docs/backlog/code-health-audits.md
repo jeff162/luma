@@ -161,7 +161,7 @@ history was one, for its flag and for the Balances frame, and is now cached (`sc
 - **Classify each.** Constant or following use: leave it. Growing with the ledger, but the answer
   changes with most edits: leave it, as the Tasks checks are (`scale-and-limits.md`). Growing with the
   ledger, and the answer rarely changes: cache it behind a column-scoped epoch, the `rule_reach_epoch` and
-  `balance_history_epoch` pattern (`db/database.py`), whose triggers watch only the columns the answer
+  `balance_history_epoch` pattern (`db/epochs.py`), whose triggers watch only the columns the answer
   reads, so no write site has to remember to clear it.
 - **Record the verdict** in `scale-and-limits.md` beside the existing sections, a deliberate "leave it"
   included, since an unrecorded one gets investigated again.

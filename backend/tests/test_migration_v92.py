@@ -19,7 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 
 
 class WalletPairAdoptionTests(unittest.TestCase):
@@ -81,18 +81,18 @@ class WalletPairAdoptionTests(unittest.TestCase):
         self.assertIsNone(self.conn.execute("SELECT 1 FROM db_meta WHERE key = 'paypal_funding_cards'").fetchone())
 
     def test_the_pairing_comes_across_under_the_wallet_names(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self._check_adopted()
 
     def test_replaying_over_a_restored_backup_gives_the_same_result(self):
-        database.run_migrations(self.conn)
-        database.run_post_restore_data_init(self.conn, 91)
+        migrations.run_migrations(self.conn)
+        migrations.run_post_restore_data_init(self.conn, 91)
         self._check_adopted()
 
     def test_text_the_user_set_is_kept(self):
         self.conn.execute("ALTER TABLE account ADD COLUMN wallet_match_text TEXT")
         self.conn.execute("UPDATE account SET wallet_match_text = '' WHERE id = 'app'")
-        database.run_post_restore_data_init(self.conn, 91)
+        migrations.run_post_restore_data_init(self.conn, 91)
         self.assertEqual(self.conn.execute("SELECT wallet_match_text FROM account WHERE id = 'app'").fetchone()[0], "")
 
 

@@ -16,9 +16,8 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from backend.db.database import (
-    SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, run_migrations, set_current_db_path,
-)
+from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
+from backend.db.migrations import run_migrations
 from backend.routers.rules import RuleCreate, create_rule_core
 from backend.services.categorizer import recategorize_all
 

@@ -33,7 +33,8 @@ from backend.db import control_database
 from backend.services import backup_history, database_health
 from backend.db.control_database import auth_required
 from backend.time_utils import utcnow_iso
-from backend.db.database import CURRENT_VERSION, SHARED_OWNER_ID, _seed_default_categories, get_db, get_db_instance_id, init_db, reset_current_db_path, set_current_db_path
+from backend.db.database import SHARED_OWNER_ID, _seed_default_categories, get_db, get_db_instance_id, init_db, reset_current_db_path, set_current_db_path
+from backend.db.migrations import CURRENT_VERSION
 from backend.routers.import_export.backup import (
     BACKUP_PAYLOAD_VERSION,
     CredentialsRestoreRequest,

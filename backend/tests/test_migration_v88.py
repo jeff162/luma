@@ -18,7 +18,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 
 REPORTS = [{"id": "tr_1", "name": "Per person", "tagIds": ["t1", "t2"]}]
 FILTERS = [{"id": "sf_1", "name": "Card this year", "date": None, "selections": [], "amount": None}]
@@ -64,7 +64,7 @@ class SharedViewsToUsersTests(unittest.TestCase):
         return {row[0] for row in self.conn.execute("SELECT key FROM import_workflow_state")}
 
     def test_every_user_gets_a_copy_and_the_shared_lists_go(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         for user in ("user-a", "user-b"):
             self.assertEqual(self._pref(user, "ui.dashboard.tagReports"), REPORTS)
             self.assertEqual(self._pref(user, "ui.filterBar.savedFilters"), FILTERS)
@@ -74,7 +74,7 @@ class SharedViewsToUsersTests(unittest.TestCase):
     def test_a_user_s_own_list_is_kept(self):
         self.conn.execute("INSERT INTO ui_preference (scope_id, pref_key, pref_value) VALUES (?, ?, ?)",
                           ("user-b", "ui.dashboard.tagReports", json.dumps(OWN_REPORTS)))
-        database.run_post_restore_data_init(self.conn, 87)
+        migrations.run_post_restore_data_init(self.conn, 87)
         self.assertEqual(self._pref("user-a", "ui.dashboard.tagReports"), REPORTS)
         self.assertEqual(self._pref("user-b", "ui.dashboard.tagReports"), OWN_REPORTS)
 

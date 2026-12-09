@@ -1663,7 +1663,7 @@ class AmazonOrdersTests(unittest.TestCase):
             self.assertEqual(scan_scope_for_cross_account_duplicates(conn, ["amazon", "card"]), 0)
 
     def test_orders_linked_before_the_copy_existed_get_it_from_the_backfill(self):
-        from backend.db.database import _backfill_amazon_charge_text
+        from backend.db.migrations import _backfill_amazon_charge_text
         self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
             run_amazon_import(conn, [_cash_order()], account_id="amazon", apply_categorization=False)

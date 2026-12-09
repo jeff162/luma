@@ -107,21 +107,21 @@ class RuleCleanupTrashTests(unittest.TestCase):
         return rid
 
     def test_post_restore_runs_v15_data_init_for_older_backup(self):
-        from backend.db.database import run_post_restore_data_init
+        from backend.db.migrations import run_post_restore_data_init
         rid = self._seed_then_wipe_date()
         with self._use_db(), get_db() as conn:
             run_post_restore_data_init(conn, 14)  # backup at v14 → only v15's data-init runs
         self.assertEqual(self._rule_field(rid, "last_effect_date"), "2024-05-05")
 
     def test_post_restore_skips_when_backup_is_current(self):
-        from backend.db.database import run_post_restore_data_init
+        from backend.db.migrations import run_post_restore_data_init
         rid = self._seed_then_wipe_date()
         with self._use_db(), get_db() as conn:
             run_post_restore_data_init(conn, 15)  # already current → nothing runs
         self.assertIsNone(self._rule_field(rid, "last_effect_date"))
 
     def test_post_restore_unknown_version_runs_all(self):
-        from backend.db.database import run_post_restore_data_init
+        from backend.db.migrations import run_post_restore_data_init
         rid = self._seed_then_wipe_date()
         with self._use_db(), get_db() as conn:
             run_post_restore_data_init(conn, None)  # pre-rebrand/unknown → treated as v1 → runs all
@@ -130,7 +130,7 @@ class RuleCleanupTrashTests(unittest.TestCase):
     def test_backfill_credits_row_the_rule_wins_even_if_import_sourced(self):
         # The bug behind rules reading "never used" / a stale date: a row the rule *wins* but whose category
         # was set by import (not the rule firing) must still count toward last_effect_date.
-        from backend.db.database import run_post_restore_data_init
+        from backend.db.migrations import run_post_restore_data_init
         tid = self._txn("LAZ Parking", "2026-05-07")
         rid = self._rule("laz parking")["id"]
         with self._use_db(), get_db() as conn:

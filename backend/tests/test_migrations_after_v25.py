@@ -21,7 +21,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 
 
 class MigrationCase(unittest.TestCase):
@@ -43,9 +43,9 @@ class MigrationCase(unittest.TestCase):
         self.conn.commit()
 
     def _upgrade(self) -> None:
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.conn.commit()
-        self.assertEqual(database.get_db_version(self.conn), database.CURRENT_VERSION)
+        self.assertEqual(migrations.get_db_version(self.conn), migrations.CURRENT_VERSION)
 
     def _columns(self, table: str) -> set[str]:
         return {row["name"] for row in self.conn.execute(f"PRAGMA table_info({table})")}
@@ -275,7 +275,7 @@ class LeafCategoryTypeAlignmentTests(MigrationCase):
                 ('groceries', 'household', 'Groceries', 'expense', 1);
         """)
         self._upgrade()
-        database._normalize_leaf_category_type(self.conn)
+        migrations._normalize_leaf_category_type(self.conn)
 
         types = dict(self.conn.execute("SELECT id, category_type FROM category").fetchall())
         self.assertEqual(types, {"household": "expense", "groceries": "expense"})
@@ -286,7 +286,7 @@ class RestoredWatchFolderMarkTests(MigrationCase):
     the notice beside them, so they get the decision a restore now asks for."""
 
     def test_only_a_paused_folder_carrying_the_restore_notice_is_marked(self):
-        notice = database._LEGACY_RESTORED_WATCH_NOTICE
+        notice = migrations._LEGACY_RESTORED_WATCH_NOTICE
         self._database_at(94, f"""
             CREATE TABLE csv_import_profile (
                 id TEXT PRIMARY KEY, watch_dir TEXT, watch_enabled INTEGER NOT NULL DEFAULT 0, watch_notice TEXT);

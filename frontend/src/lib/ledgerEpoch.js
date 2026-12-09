@@ -5,7 +5,7 @@
 // was out of view or left untouched.
 //
 // The server keeps `ledger_epoch`, a number every write to a table the ledger pages show moves
-// (`db/database.py`). This page keeps the latest value it knows of and compares on its return: moved means
+// (`db/epochs.py`). This page keeps the latest value it knows of and compares on its return: moved means
 // someone else wrote, so the ledger pages reload; unchanged means they are already current and are left
 // alone.
 //

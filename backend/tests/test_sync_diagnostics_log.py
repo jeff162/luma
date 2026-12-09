@@ -745,7 +745,7 @@ class SyncLogMigrationTests(unittest.TestCase):
     """
 
     def test_the_message_columns_are_added_to_an_existing_database(self):
-        from backend.db.database import MIGRATIONS
+        from backend.db.migrations import MIGRATIONS
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "pre-31.db"
@@ -779,7 +779,7 @@ class SyncLogMigrationTests(unittest.TestCase):
     def test_the_migration_skips_a_database_without_the_table(self):
         # Minimal hand-built fixtures exist in this suite; a migration that assumed the table would break
         # every one of them at import time.
-        from backend.db.database import MIGRATIONS
+        from backend.db.migrations import MIGRATIONS
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "bare.db"
