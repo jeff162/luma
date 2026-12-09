@@ -29,6 +29,7 @@ import hashlib
 import json
 import uuid
 from collections import Counter
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated
 
@@ -990,6 +991,81 @@ class _SyncCards:
         return self._period_cards[key]
 
 
+@dataclass
+class _SyncRun:
+    """What one sync call has done so far, across every connection it pulls. It outlives the call's
+    database connection: the after-sync passes and the response read it once the pull has committed."""
+    added: int = 0
+    updated: int = 0
+    removed: int = 0
+    skipped: int = 0
+    deduped: int = 0
+    discovered: int = 0
+    # Rows this sync added or advanced — the scope for the recurring rescan. Append-only within a call.
+    touched_ids: list[str] = field(default_factory=list)
+
+
+def _refresh_provider_fields(conn, txn_id: str, t: dict) -> None:
+    """Re-stamp the provider-owned fields of a row already held, leaving the user's category, display-name
+    and tag edits untouched.
+
+    Shared by the two paths that learn something new about a held row — an explicit `modified`, and a
+    pending row the provider re-sends once it has settled — because both revise the same facts about the
+    same charge. Keeping the second one narrower than the first was a real defect rather than an economy:
+    it flipped `is_pending` alone, so a row settled with no `posted_date` and kept whatever else the
+    pending version said, and its `content_hash` went on describing a state the provider had already
+    superseded. A provider with no pending→posted pointer reaches here rather than through the in-place
+    conversion in `_insert_added`, since for it the settled charge is the same transaction id, not a new
+    one pointing back."""
+    # Lazy, as in `_run_sync`: core.py pulls in many services.
+    from backend.routers.import_export.core import make_hash
+
+    conn.execute(
+        """
+        UPDATE txn SET amount = ?, date = ?, posted_date = ?, is_pending = ?, merchant_name = ?,
+                       raw_name = ?, content_hash = ?
+        WHERE  id = ?
+        """,
+        (t["amount"], t["date"], t.get("posted_date"), 1 if t["is_pending"] else 0,
+         t["merchant_name"], t["raw_name"],
+         make_hash(t["date"], t["amount"], t["raw_name"] or t["merchant_name"] or ""), txn_id),
+    )
+
+
+def _apply_modified(conn, run: _SyncRun, t: dict, tally=None) -> None:
+    """A provider-side revision to a known transaction: refresh the provider-owned fields and the content
+    hash, but leave the user's category and display-name edits intact. A modification for a row we don't
+    have locally (outside our window, or dedup-dropped) is ignored."""
+    existing = conn.execute(
+        "SELECT id FROM txn WHERE external_transaction_id = ?", (t["external_transaction_id"],),
+    ).fetchone()
+    if not existing:
+        run.skipped += 1
+        # Its own bucket rather than folded into one of `_insert_added`'s: the row is not held and never
+        # was (it fell outside our window, or dedupe dropped it), so ignoring the revision is correct and
+        # it is neither a blocked import nor a re-fetch.
+        _bump(tally, t["external_account_id"], "skipped_not_held")
+        return
+    _refresh_provider_fields(conn, existing["id"], t)
+    run.updated += 1
+    run.touched_ids.append(existing["id"])
+
+
+def _apply_removed(conn, run: _SyncRun, external_transaction_id: str) -> None:
+    """The provider dropped a transaction (a canceled pending charge, or a correction): trash the local row
+    so it leaves the active ledger. No-op if we never had it. Tagged so the Trash can say the bank dropped
+    it — untagged, it reads as a row the user deleted."""
+    moved = trash_txns(conn, [
+        r["id"] for r in conn.execute(
+            "SELECT id FROM txn WHERE external_transaction_id = ?", (external_transaction_id,),
+        ).fetchall()
+    ])
+    conn.executemany(
+        "UPDATE txn SET rejection_reason = 'provider_removed' WHERE id = ?", [(i,) for i in moved],
+    )
+    run.removed += len(moved)
+
+
 def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
               full_history: bool = False, request: Request = None):
     # `days` is the provider fetch depth (`days_requested`): <= 0 means "as far back as this provider
@@ -1003,8 +1079,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
     # routine sync looked like a deep range pull: harmless for a cursor provider whose maintained window
     # really does span that range, but for a range-pull provider it is both a false coverage claim and a
     # re-fetch of the whole history on every sync.
-    added = updated = removed = skipped = deduped = discovered = 0
-    touched_ids: list[str] = []  # rows this sync added or advanced — the scope for the recurring rescan
+    run = _SyncRun()
     added_ids: set[str] = set()  # the rows among them new to the ledger, which alone can set off a rule alert
     cards_touched: set[str] = set()          # cards that received added rows (for the post-sync dedup sweep)
     card_added: dict[str, int] = {}          # card_id -> rows added this call
@@ -1041,10 +1116,10 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
 
         def _owe_touched() -> None:
             nonlocal owed_through
-            owe_recurring_rescan(conn, touched_ids[owed_through:])
-            rule_conflicts.record_for_txns(conn, touched_ids[owed_through:])
-            rule_alerts.record_arrivals(conn, [i for i in touched_ids[owed_through:] if i in added_ids])
-            owed_through = len(touched_ids)
+            owe_recurring_rescan(conn, run.touched_ids[owed_through:])
+            rule_conflicts.record_for_txns(conn, run.touched_ids[owed_through:])
+            rule_alerts.record_arrivals(conn, [i for i in run.touched_ids[owed_through:] if i in added_ids])
+            owed_through = len(run.touched_ids)
 
         if connection_id:
             connections = conn.execute(f"{_SELECT_CONNECTIONS} WHERE id = ?", (connection_id,)).fetchall()
@@ -1127,29 +1202,6 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 _add_advisory(connection_advisories, detail)
             return len(newly_recorded)
 
-        def _refresh_provider_fields(txn_id, t) -> None:
-            """Re-stamp the provider-owned fields of a row already held, leaving the user's category,
-            display-name and tag edits untouched.
-
-            Shared by the two paths that learn something new about a held row — an explicit `modified`, and
-            a pending row the provider re-sends once it has settled — because both revise the same facts
-            about the same charge. Keeping the second one narrower than the first was a real defect rather
-            than an economy: it flipped `is_pending` alone, so a row settled with no `posted_date` and
-            kept whatever else the pending version said, and its `content_hash` went on describing a
-            state the provider had already superseded. A provider with no pending→posted pointer reaches
-            here rather than through the in-place conversion above, since for it the settled charge is the
-            same transaction id, not a new one pointing back."""
-            conn.execute(
-                """
-                UPDATE txn SET amount = ?, date = ?, posted_date = ?, is_pending = ?, merchant_name = ?,
-                               raw_name = ?, content_hash = ?
-                WHERE  id = ?
-                """,
-                (t["amount"], t["date"], t.get("posted_date"), 1 if t["is_pending"] else 0,
-                 t["merchant_name"], t["raw_name"],
-                 make_hash(t["date"], t["amount"], t["raw_name"] or t["merchant_name"] or ""), txn_id),
-            )
-
         def _insert_added(t, get_card, dedupe, seen_unknown=None, tally=None) -> bool:
             """Insert one `added` transaction. `get_card` lazily resolves (and creates) the connection's
             card only when a row is actually inserted, so a no-op sync leaves no empty card. Idempotent on
@@ -1157,10 +1209,9 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
 
             `tally` is this connection's per-account bookkeeping (see `_bump`). It is what lets the card
             distinguish the one skip that means data was lost from the two that are routine."""
-            nonlocal added, updated, skipped, deduped
             acc = account_for(t["external_account_id"])
             if not acc:
-                skipped += 1
+                run.skipped += 1
                 known = provider_accounts.get(t["external_account_id"]) or {}
                 # Split where it is counted, because the two carry opposite meanings and only one is worth
                 # a reader's attention. `skip` is a decision the user made and the sync is honouring; every
@@ -1211,7 +1262,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             # something to tell the user. (Tentative: if an otherwise-empty card proves more noise than
             # signal in practice, suppressing it is the intended alternative — see the doc.)
             if rejects_zero_amount(adapter.zero_amount_rows) and t["amount"] == 0:
-                skipped += 1
+                run.skipped += 1
                 # Its own bucket, never folded into the no-destination ones: those are about an account
                 # with nowhere to put rows, and a refusal we chose is routine. Rides in `account_counts`.
                 _bump(tally, t["external_account_id"], "skipped_zero_amount")
@@ -1251,9 +1302,9 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                          1 if t["is_pending"] else 0, t["merchant_name"], t["raw_name"], content_hash,
                          pend["id"]),
                     )
-                    updated += 1
+                    run.updated += 1
                     _bump(tally, t["external_account_id"], "updated")
-                    touched_ids.append(pend["id"])
+                    run.touched_ids.append(pend["id"])
                     return False
             existing = conn.execute(
                 """
@@ -1265,12 +1316,12 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             ).fetchone()
             if existing:
                 if existing["is_pending"] and not t["is_pending"]:
-                    _refresh_provider_fields(existing["id"], t)
-                    updated += 1
+                    _refresh_provider_fields(conn, existing["id"], t)
+                    run.updated += 1
                     _bump(tally, t["external_account_id"], "updated")
-                    touched_ids.append(existing["id"])
+                    run.touched_ids.append(existing["id"])
                 else:
-                    skipped += 1
+                    run.skipped += 1
                     # Routine — the incremental overlap re-asks for days already held, a resumed backfill
                     # re-covers its windows, and a restore puts this connection's own rows back before its
                     # next pull. Only a row another connection brought in is a contradiction, and that is
@@ -1356,7 +1407,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     account_id=acc["id"], source_label=source_label, held=held,
                 )
                 reports_changed.add(held[0])
-                skipped += 1
+                run.skipped += 1
                 _bump(tally, t["external_account_id"], "skipped_already_held")
                 return False
             card_id = get_card(t["date"])
@@ -1368,7 +1419,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     content_hash=content_hash, evidence_json=evidence_json, verdict=verdict,
                     account_id=acc["id"], source_label=source_label,
                 )
-                deduped += 1
+                run.deduped += 1
                 cards_touched.add(card_id)
                 reports_changed.add(card_id)
                 card_dupes[card_id] = card_dupes.get(card_id, 0) + 1
@@ -1415,9 +1466,9 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                  0 if acc["owner_id"] in unflagged_owner_ids else 1),
             )
             sync_rule_tags_for_transaction(conn, txn_id, rule_tag_ids)
-            added += 1
+            run.added += 1
             _bump(tally, t["external_account_id"], "added")
-            touched_ids.append(txn_id)
+            run.touched_ids.append(txn_id)
             added_ids.add(txn_id)
             cards_touched.add(card_id)
             card_added[card_id] = card_added.get(card_id, 0) + 1
@@ -1428,40 +1479,6 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             entry["count"] += 1
             entry.setdefault("dates", set()).add(t["date"])
             return True
-
-        def _apply_modified(t, tally=None) -> None:
-            """A provider-side revision to a known transaction: refresh the provider-owned fields and the
-            content hash, but leave the user's category and display-name edits intact. A modification for a
-            row we don't have locally (outside our window, or dedup-dropped) is ignored."""
-            nonlocal updated, skipped
-            existing = conn.execute(
-                "SELECT id FROM txn WHERE external_transaction_id = ?", (t["external_transaction_id"],),
-            ).fetchone()
-            if not existing:
-                skipped += 1
-                # Its own bucket rather than folded into either above: the row is not held and never was
-                # (it fell outside our window, or dedupe dropped it), so ignoring the revision is correct
-                # and it is neither a blocked import nor a re-fetch.
-                _bump(tally, t["external_account_id"], "skipped_not_held")
-                return
-            _refresh_provider_fields(existing["id"], t)
-            updated += 1
-            touched_ids.append(existing["id"])
-
-        def _apply_removed(external_transaction_id) -> None:
-            """The provider dropped a transaction (a canceled pending charge, or a correction): trash the
-            local row so it leaves the active ledger. No-op if we never had it. Tagged so the Trash can say
-            the bank dropped it — untagged, it reads as a row the user deleted."""
-            nonlocal removed
-            moved = trash_txns(conn, [
-                r["id"] for r in conn.execute(
-                    "SELECT id FROM txn WHERE external_transaction_id = ?", (external_transaction_id,),
-                ).fetchall()
-            ])
-            conn.executemany(
-                "UPDATE txn SET rejection_reason = 'provider_removed' WHERE id = ?", [(i,) for i in moved],
-            )
-            removed += len(moved)
 
         for connection in connections:
             initial = not connection["initial_sync_complete"]
@@ -1509,13 +1526,13 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             # pull achieve". A per-call record needs its own copy.
             account_reach: dict[str, dict] = {}
             pages = 0
-            added0, updated0, removed0, skipped0 = added, updated, removed, skipped
+            added0, updated0, removed0, skipped0 = run.added, run.updated, run.removed, run.skipped
             # The card tallies are call-wide and accumulate across connections, so this row's share of them
             # is a difference, exactly as the count deltas above are.
             card_added0 = dict(card_added)
             # Same reason, as a slice rather than a difference: `touched_ids` is append-only within a call,
             # so this connection's share is everything appended from here on.
-            touched0 = len(touched_ids)
+            touched0 = len(run.touched_ids)
 
             def _record(*, error=None, became_complete=False, detail=None):
                 entry = {
@@ -1533,10 +1550,10 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     "cursor_before":  _cursor_fingerprint(cursor_before),
                     "cursor_after":   _cursor_fingerprint(cursor),
                     "pages":          pages,
-                    "added":          added - added0,
-                    "updated":        updated - updated0,
-                    "removed":        removed - removed0,
-                    "skipped":        skipped - skipped0,
+                    "added":          run.added - added0,
+                    "updated":        run.updated - updated0,
+                    "removed":        run.removed - removed0,
+                    "skipped":        run.skipped - skipped0,
                     "status_sequence": list(status_sequence),
                     "final_status":   final_status,
                     "became_complete": became_complete,
@@ -1571,7 +1588,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     # and deliberately excludes `removed`, which trashes rows: a report cannot show them, and offering to categorize a row that has
                     # left the ledger would be nonsense. Consumed only by the connection summary; the log
                     # does not store it (see `_record_connection_last_sync`).
-                    "row_ids":          touched_ids[touched0:],
+                    "row_ids":          run.touched_ids[touched0:],
                 }
                 sync_diagnostics.append(entry)
                 # The durable half, written now rather than with the log at the end of the run: the log is
@@ -1728,7 +1745,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     for t in page["added"]:
                         _insert_added(t, cards.card_for, dedupe, seen_unknown, account_tally)
                     for t in page["modified"]:
-                        _apply_modified(t, account_tally)
+                        _apply_modified(conn, run, t, account_tally)
                     # This page's rows and the claims that describe them land together, so what the ledger
                     # holds and what it says it holds can never disagree across a crash. Coverage is
                     # deliberately written per page rather than once at the end: it is the durable record of
@@ -1738,7 +1755,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                         "UPDATE connection SET transactions_cursor = ?, sync_progress = ? WHERE id = ?",
                         (cursor, json.dumps({
                             "started_at": started_at,
-                            "added": added - added0,
+                            "added": run.added - added0,
                             "requests": len(requested_windows),
                             "pages": pages,
                         }), connection["id"]),
@@ -1759,12 +1776,12 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                         break
 
                 for ext_id in page_removed:
-                    _apply_removed(ext_id)
+                    _apply_removed(conn, run, ext_id)
                 # Account discovery talks to the provider, so the drain's last page has to be committed
                 # before it — same rule as the fetch above.
                 _owe_touched()
                 conn.commit()
-                discovered += _discover_new_provider_accounts(
+                run.discovered += _discover_new_provider_accounts(
                     connection, adapter, app_config, credential, seen_unknown, connection_advisories,
                 )
                 # Once per pull and after the drain, for a provider whose pages carry no balances. A
@@ -1986,17 +2003,17 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
 
     # Marketplace orders imported before their card charge synced: link the ones the new rows settle
     # (routers/import_export/marketplaces.py). Ahead of PayPal pairing, which would otherwise claim the charge.
-    if touched_ids:
-        marketplaces.link_after_ingest(get_db, txn_ids=touched_ids)
+    if run.touched_ids:
+        marketplaces.link_after_ingest(get_db, txn_ids=run.touched_ids)
 
     # Wallet pairing: either side of a pair can arrive by sync, and a pending row that just posted becomes
     # pairable, so rows advanced count as well as rows added (services/wallet_pairs.py).
-    if cards_touched or touched_ids:
+    if cards_touched or run.touched_ids:
         pair_after_ingest(get_db())
 
     # New, advanced and removed rows change the recurring picture, so settle the rescan they are owed now
     # rather than waiting for a manual scan: scoped to the payees this sync touched, not the whole ledger.
-    if touched_ids or removed:
+    if run.touched_ids or run.removed:
         settle_owed_rescans()
         refresh_planner_statistics(reason="synced")
 
@@ -2008,7 +2025,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
     historical_complete = not any(more_to_poll)
     overall_status = min(synced_statuses, key=lambda s: _STATUS_ORDER.get(s, 2), default=None)
     return {
-        "added": added, "updated": updated, "removed": removed, "skipped": skipped, "deduped": deduped,
+        "added": run.added, "updated": run.updated, "removed": run.removed, "skipped": run.skipped, "deduped": run.deduped,
         # This call's totals split per connection, from the same `entry` dicts the log and the connection
         # card are built from — so the three cannot disagree about one call. It exists because the client
         # drives a *sequence* of these calls and wants a per-connection total for the whole run: summing
@@ -2031,7 +2048,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
         # Provider accounts seen for the first time in this sync's data. Their transactions were skipped
         # (nothing to map them to yet), so this is what turns "N skipped" from an unexplained number into
         # the "N to map" nudge on the connection card.
-        "discovered": discovered,
+        "discovered": run.discovered,
         "update_status": overall_status, "historical_complete": historical_complete,
         "paused": paused, "warned": warned,
     }
