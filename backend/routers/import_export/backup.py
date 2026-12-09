@@ -82,7 +82,7 @@ from backend.db.database import (
     redate_txn_row_to_transaction_date,
     run_post_restore_data_init,
 )
-from backend.db.demo_data import is_demo_data_loaded
+from backend.services.demo_gate import require_no_demo_data
 from backend.db import control_database
 from backend.db.control_database import auth_required
 from backend.app_logging import log_error
@@ -1932,11 +1932,7 @@ def _restore_preflight(header: dict, force: bool, *, restores_data: bool = True,
     # Demo data must be cleared first: a restore would replace it but leave the demo marker stale, and
     # mixing real data into a demo tenant breaks the "clear is always safe" contract. Refuse outright.
     with get_db() as conn:
-        if is_demo_data_loaded(conn):
-            raise HTTPException(status_code=409, detail={
-                "code": "demo_data_loaded",
-                "message": "Clear the demo data before restoring a backup.",
-            })
+        require_no_demo_data(conn, "restoring a backup")
         require_no_pending_restore(conn, "restoring another backup")
         # A sync writes each page against the connection and the ledger a data restore is about to replace,
         # so the two cannot overlap.
@@ -2986,11 +2982,7 @@ def restore_credentials(body: CredentialsRestoreRequest, request: Request):
     # to wipe the whole tenant precisely because nothing non-demo can have been added, anything that
     # connection then synced would be erased as though it were demo data.
     with get_db() as conn:
-        if is_demo_data_loaded(conn):
-            raise HTTPException(status_code=409, detail={
-                "code": "demo_data_loaded",
-                "message": "Clear the demo data before restoring credentials.",
-            })
+        require_no_demo_data(conn, "restoring credentials")
 
     d = body.data
     version = d.get("version")

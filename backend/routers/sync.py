@@ -36,7 +36,7 @@ from pydantic import BaseModel
 
 from backend.app_logging import log_error, log_warning
 from backend.db.database import get_db, refresh_planner_statistics
-from backend.db.demo_data import is_demo_data_loaded
+from backend.services.demo_gate import require_no_demo_data
 from backend.services.account_groups import group_owner_sql
 from backend.services.restore_state import require_no_pending_restore
 from backend.services import connection_log, crypto_service, rule_alerts, rule_conflicts
@@ -905,11 +905,7 @@ def run_sync(days: int = 0, connection_id: str = None, provider: str = None,
     # rather than a live case, and it belongs beside the other four gates instead of being the one
     # new-data path that assumed it could never happen.
     with get_db() as conn:
-        if is_demo_data_loaded(conn):
-            raise HTTPException(status_code=409, detail={
-                "code": "demo_data_loaded",
-                "message": "Clear the demo data before syncing a data provider.",
-            })
+        require_no_demo_data(conn, "syncing a data provider")
         require_no_pending_restore(conn, "syncing a data provider")
 
     marked = _connections_in_scope(connection_id, provider)

@@ -141,9 +141,9 @@ class RuleCleanupTrashTests(unittest.TestCase):
             run_post_restore_data_init(conn, None)  # re-run the (corrected) backfill
         self.assertEqual(self._rule_field(rid, "last_effect_date"), "2026-05-07")
 
-    def test_stamp_batch_rule_effects(self):
-        # The per-batch stamp used by the two import re-categorize paths that don't stamp inline.
-        from backend.routers.import_export.core import stamp_batch_rule_effects
+    def test_apply_rules_to_batch_stamps_effects(self):
+        # The after-the-fact batch pass stamps the rules it finds a live effect for, categorizing or not.
+        from backend.routers.import_export.core import apply_rules_to_batch
         tid = str(uuid.uuid4())
         with self._use_db(), get_db() as conn:
             conn.execute(
@@ -155,7 +155,7 @@ class RuleCleanupTrashTests(unittest.TestCase):
                 (tid,))
         rid = self._rule("amazon")["id"]
         with self._use_db(), get_db() as conn:
-            stamp_batch_rule_effects(conn, "b1")
+            apply_rules_to_batch(conn, "b1", categorize=False)
         self.assertEqual(self._rule_field(rid, "last_effect_date"), "2025-03-03")
 
     # --- trash / restore / purge ---------------------------------------------

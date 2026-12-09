@@ -2130,7 +2130,8 @@ export const HELP_TOPICS = [
         <p>
           The scan groups by payee name, so a merchant whose name arrives in several spellings looks like
           several payees. When rules rename those transactions to one standardized name, that is the name
-          the scan sees, and the series is found.
+          the scan sees, and the series is found. A series already found keeps its transactions through such
+          a rename and takes the new name, unless it was given a name by hand.
         </p>
         <p>
           A charge already known to recur does not have to wait for the scan. When creating a rule for it

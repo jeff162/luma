@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from backend import transport
 from backend.db.database import get_db
-from backend.db.demo_data import is_demo_data_loaded
+from backend.services.demo_gate import require_no_demo_data
 from backend.routers.accounts import resolve_default_owner_id, upsert_connection_accounts
 from backend.authorization import require_admin_or_local
 from backend.services import connection_log, crypto_service
@@ -135,11 +135,7 @@ def establish_connection(request: Request, provider: str, payload: dict,
     # refusal after the handshake would have already spent a single-use claim.
     transport.require_protected_link(request)
     with get_db() as conn:
-        if is_demo_data_loaded(conn):
-            raise HTTPException(status_code=409, detail={
-                "code": "demo_data_loaded",
-                "message": "Clear the demo data before connecting a data provider.",
-            })
+        require_no_demo_data(conn, "connecting a data provider")
     # A connected bank stores a live access credential, which must never sit unencrypted — so connecting
     # always requires a vault, unlocked, regardless of the app-login perimeter (they are orthogonal).
     user = request.state.user

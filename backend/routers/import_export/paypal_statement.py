@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from backend.db.database import get_db, refresh_planner_statistics
-from backend.db.demo_data import is_demo_data_loaded
+from backend.services.demo_gate import require_no_demo_data
 from backend.json_utils import safe_json_dict
 from backend.services.account_groups import effective_account_id
 from backend.services.amount_text import DECIMAL_POINT
@@ -305,11 +305,7 @@ async def import_paypal_statements(files: list[UploadFile] = File(...), assignme
     if not isinstance(chosen, dict):
         raise HTTPException(status_code=400, detail="Invalid assignments")
     with get_db() as conn:
-        if is_demo_data_loaded(conn):
-            raise HTTPException(status_code=409, detail={
-                "code": "demo_data_loaded",
-                "message": "Clear the demo data before importing your own data.",
-            })
+        require_no_demo_data(conn, "importing your own data")
         require_no_pending_restore(conn, "importing")
 
     found, unrecognized, unreadable = await _read_uploads(files)

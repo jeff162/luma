@@ -448,6 +448,20 @@ def _select_display_name(occ: list[dict], ref_now: date, period_days: int) -> st
     return max(occ, key=lambda m: m["date"])["display"] or ""
 
 
+def series_display_name(occ: list[dict], period_days: int) -> str:
+    """The name an existing series' charges give it now: `_select_display_name` with "recently" measured from
+    the series' own newest charge, so a series that has gone quiet is named for what it was last called
+    rather than falling back to whichever charge is newest."""
+    return _select_display_name(occ, max(o["date"] for o in occ), period_days)
+
+
+def _follows_its_charges(series: sqlite3.Row) -> bool:
+    """Whether a scan renames this series from the charges it owns (`recurring_series.name_source`). A name
+    the user typed stays; a rule-backed series is named from its rule, and a transfer from its accounts."""
+    return (series["name_source"] == "detected" and series["source"] in ("auto", "manual")
+            and not _counterpart_of(series))
+
+
 def _build_series(payee_key: str, category_id, sign: int, rows: list[dict], ref_now: date):
     """Turn a homogeneous set of rows into a scored series dict, or None if it isn't periodic. Selects
     one charge per date (dropping same-date outliers) so amounts and membership reflect only the rhythm."""
@@ -1208,6 +1222,10 @@ def reconcile_series(conn: sqlite3.Connection, series_list, pool: list[dict], *,
             else:
                 advance_next_due = False
         _write_series_stats(conn, series, occ, advance_next_due=advance_next_due)
+        if occ and _follows_its_charges(series):
+            name = series_display_name(occ, series["period_days"])
+            if name and name != series["display_name"]:
+                conn.execute("UPDATE recurring_series SET display_name = ? WHERE id = ?", (name, sid))
         _assign_membership(conn, series["id"], [o["id"] for o in occ])
         if series["source"] == "rule" and series["rule_id"]:
             conn.execute("UPDATE recurring_series SET rule_fingerprint = ? WHERE id = ?",

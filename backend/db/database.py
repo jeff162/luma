@@ -417,13 +417,14 @@ def refresh_planner_statistics(db_path: str | None = None, *, reason: str) -> No
 # that repeated syncs filed in the duplicate reports. v107 pairs every stored duplicate report one-to-one,
 # so an existing transaction is named by one row of a report rather than by each row that resembles it. v108
 # stores the transaction id on a PayPal file's held rows that predate reading it, and confirms as duplicates
-# the rows whose id a source's duplicate records already hold for a row of another origin.
+# the rows whose id a source's duplicate records already hold for a row of another origin. v111 adds
+# `recurring_series.name_source`, whether a series' name follows its charges or is one the user typed.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 110
+CURRENT_VERSION = 111
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports this module.
 # It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the reasoning; the same
@@ -3210,6 +3211,51 @@ def _drop_cached_reconcile_findings(conn):
     conn.execute("DELETE FROM db_meta WHERE key = 'balance_reconcile_discrepancies'")
 
 
+@migration(111)
+def _add_series_name_source(conn):
+    # See the baseline CREATE. The default makes every series follow its charges, so the data step then
+    # keeps as the user's any name its charges would not produce.
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(recurring_series)")}
+    if columns and "name_source" not in columns:
+        conn.execute("ALTER TABLE recurring_series ADD COLUMN name_source TEXT NOT NULL DEFAULT 'detected'")
+    _classify_series_names(conn)
+
+
+def _classify_series_names(conn):
+    """Mark which payee series' names were chosen by the user, for `recurring_series.name_source`. Nothing
+    recorded a rename before, so a series counts as named by the detector only where its name is what its
+    charges would produce today; any other name may be one the user typed and is kept. Registered in
+    `POST_RESTORE_DATA_INIT`, so a restored backup older than this comes across the same way. Skipped on the
+    partial schemas of the older migration tests."""
+    from datetime import date as _date
+
+    from backend.services.recurring_detection import resolve_txn_name, series_display_name
+
+    series_columns = {r["name"] for r in conn.execute("PRAGMA table_info(recurring_series)")}
+    txn_columns = {r["name"] for r in conn.execute("PRAGMA table_info(txn)")}
+    if not {"name_source", "counterpart_account_id", "source"} <= series_columns or not {
+            "recurring_series_id", "category_source", "trashed_at"} <= txn_columns:
+        return
+    for series in conn.execute(
+        "SELECT id, display_name, period_days FROM recurring_series "
+        "WHERE counterpart_account_id IS NULL AND source IN ('auto', 'manual')"
+    ).fetchall():
+        occ = []
+        for m in conn.execute(
+            "SELECT merchant_name, display_name, raw_name, category_source, date FROM txn "
+            "WHERE recurring_series_id = ? AND trashed_at IS NULL", (series["id"],)
+        ).fetchall():
+            try:
+                when = _date.fromisoformat(str(m["date"])[:10])
+            except ValueError:
+                continue
+            occ.append({"display": resolve_txn_name(m["merchant_name"], m["display_name"], m["raw_name"]),
+                        "category_source": m["category_source"], "date": when})
+        detected = bool(occ) and series_display_name(occ, series["period_days"]) == series["display_name"]
+        conn.execute("UPDATE recurring_series SET name_source = ? WHERE id = ?",
+                     ("detected" if detected else "user", series["id"]))
+
+
 def get_db_version(conn) -> int:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS db_meta (
@@ -3262,6 +3308,7 @@ POST_RESTORE_DATA_INIT = {
     106: _collapse_repeated_held_rows,
     107: _pair_stored_duplicate_reports,
     108: _confirm_copies_by_source_id,
+    111: _classify_series_names,
 }
 
 
@@ -4432,7 +4479,12 @@ def init_db(db_path: str | None = None):
                 -- against it. A scoped scan reconciles a rule-backed series only when an edit touches it
                 -- or this no longer matches the rule, so a rule edit on any path is picked up without the
                 -- path owing it. NULL = never reconciled, which always differs.
-                rule_fingerprint TEXT
+                rule_fingerprint TEXT,
+                -- Who chose `display_name`: 'detected' (worked out from the charges, and worked out again
+                -- by every scan, so it follows a rename of them) or 'user' (typed in the series editor,
+                -- never touched by a scan). Only a payee series follows its charges; a rule-backed series
+                -- is named from its rule and a transfer from its accounts.
+                name_source TEXT NOT NULL DEFAULT 'detected'
             );
             CREATE INDEX IF NOT EXISTS idx_recurring_series_payee ON recurring_series(payee_key);
             -- Payees owed a recurring rescan: recorded in the transaction of the write that made it

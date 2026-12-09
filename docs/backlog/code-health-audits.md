@@ -44,9 +44,6 @@ Preferences*). The output is "do it" or "leave it" for each candidate, not raw h
 Repeated SQL filter and `WHERE` assembly, per-endpoint serialization shapes, and the tag and category
 chokepoints. Seen during the `architecture.md` conformance pass:
 
-- **The demo-mode gate is open-coded at every path that brings data in**, each raising its own 409. A
-  shared check, like `require_no_pending_restore`, would let one test list the gated paths; the gap the
-  pass found (hand entry) was a site written without it.
 - **`import_export/core.py` imports from `amazon.py` lazily in five places**, all Amazon work after an
   import, restore or undo. A hook marketplace vendors register would remove the cycle, and
   `ebay-purchase-detail.md` needs the same seam.

@@ -58,6 +58,7 @@ from backend.services.review_flagging import REVIEW_PRIOR_KEY, flags_new_transac
 from backend.services.rule_suggestion_review import release_rule_suggestion_rows
 from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
 from backend.services.restore_state import require_no_pending_restore
+from backend.services.demo_gate import require_no_demo_data
 from backend.services.txn_summaries import txn_summaries
 from backend.services.txn_trash import trash_txns
 from backend.services.amazon_import import (
@@ -72,7 +73,7 @@ from backend.services.amazon_import import (
     read_export,
 )
 
-from .core import IMPORT_SUMMARY_KEY, _insert_imported_transaction, is_demo_data_loaded, make_hash, make_import_file_hash, read_import_upload
+from .core import IMPORT_SUMMARY_KEY, _insert_imported_transaction, make_hash, make_import_file_hash, read_import_upload
 
 router = APIRouter()
 
@@ -3027,11 +3028,7 @@ async def amazon_import_endpoint(
     documented). This endpoint owns only the HTTP/multipart envelope and the demo and restore guards; the
     work is :func:`run_amazon_import`, kept callable in-process."""
     with get_db() as conn:
-        if is_demo_data_loaded(conn):
-            raise HTTPException(status_code=409, detail={
-                "code": "demo_data_loaded",
-                "message": "Clear the demo data before importing your own data.",
-            })
+        require_no_demo_data(conn, "importing your own data")
         require_no_pending_restore(conn, "importing")
         known = _imported_amazon_file_hashes(conn)
 

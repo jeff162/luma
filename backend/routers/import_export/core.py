@@ -53,7 +53,7 @@ from backend.app_logging import log_warning
 from backend.db.database import (SHARED_OWNER_ID, compact_database, compact_if_worthwhile, get_db,
                                  get_tenant_workflow_state, refresh_planner_statistics,
                                  set_tenant_workflow_state)
-from backend.db.demo_data import is_demo_data_loaded
+from backend.services.demo_gate import require_no_demo_data
 from backend.services.restore_state import require_no_pending_restore
 from backend.json_utils import safe_json_dict
 from backend.time_utils import utcnow_iso
@@ -2821,34 +2821,36 @@ def _remove_imported_batch_categories(conn, batch_id: str) -> None:
         )
 
 
-def stamp_batch_rule_effects(conn, batch_id: str) -> None:
-    """Advance category_rule.last_effect_date for the rules that own a live effect on this batch's rows
-    (the newest owned transaction date). Bounded to one batch, so cheap — called after the per-batch
-    re-categorization paths that don't stamp inline (the imported-categories toggle and the mapping apply),
-    so those keep the stale-rule signal current without waiting for a Run categorization."""
+def apply_rules_to_batch(conn, batch_id: str, *, categorize: bool) -> int:
+    """Run the rules once over a batch's rows after the fact (the imported-categories toggle and the mapping
+    apply), returning how many rows a rule categorized.
+
+    With `categorize`, an uncategorized, unlocked row a rule matches takes its category; a row no rule
+    matches is left as it is, so a `cleared` marker survives (`docs/data-model.md` → *Category
+    provenance*), and every such row's rule tags are re-synced. Either way the pass advances
+    `category_rule.last_effect_date` for the rules with a live effect on the batch and records the rule
+    conflicts it met, so the stale-rule signal stays current without waiting for a Run categorization."""
     rules = load_categorization_rules(conn)
-    if not rules:
-        return
     rules_by_id = {r["id"]: r for r in rules}
     prepared_rules = PreparedRules(rules)
     rule_tags_by_id = load_rule_tags_by_id(conn)
     needs_source_text = any(r["match_source_text"] for r in rules)
     rows = conn.execute(
-        f"""SELECT t.id, t.date, t.merchant_name, t.display_name, t.raw_name, t.amount,
-                  {joined_group_owner_sql()} AS owner_id, t.account_id,
-                  t.import_evidence_json, COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
-                  COALESCE(p.type, a.type) AS effective_account_type
+        f"""SELECT t.id, t.date, t.trashed_at, t.merchant_name, t.raw_name, t.amount,
+                  {joined_group_owner_sql()} AS owner_id, t.account_id, t.import_evidence_json,
+                  COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
+                  COALESCE(p.type, a.type) AS effective_account_type,
+                  t.category_id, t.category_overridden
            FROM   txn t
            JOIN   account a ON a.id = t.account_id
            LEFT   JOIN account p ON p.id = a.parent_account_id
            WHERE  t.import_batch_id = ?""",
         (batch_id,),
     ).fetchall()
+    categorized = 0
     effect_dates: dict = {}
     results: list = []
     for row in rows:
-        if not row["date"]:
-            continue
         source_text = source_match_text_from_json(row["import_evidence_json"]) if needs_source_text else None
         result = categorize_transaction(
             row["merchant_name"], row["raw_name"], row["amount"], conn,
@@ -2857,11 +2859,21 @@ def stamp_batch_rule_effects(conn, batch_id: str) -> None:
             source_text=source_text,
         )
         results.append((row["id"], result))
-        for rid in effect_rule_ids(result, rules_by_id, rule_tags_by_id):
-            if rid not in effect_dates or row["date"] > effect_dates[rid]:
-                effect_dates[rid] = row["date"]
+        if categorize and row["category_id"] is None and not row["category_overridden"]:
+            cat_id = result["category_id"] if isinstance(result, dict) else result
+            if cat_id:
+                conn.execute("UPDATE txn SET category_id = ?, category_source = 'rule' WHERE id = ?", (cat_id, row["id"]))
+                categorized += 1
+            sync_rule_tags_for_transaction(conn, row["id"], result.get("tag_ids", []) if isinstance(result, dict) else [])
+        # A trashed row is not a live effect, as in `recategorize_all`.
+        txn_date = row["date"] if row["trashed_at"] is None else None
+        if txn_date:
+            for rid in effect_rule_ids(result, rules_by_id, rule_tags_by_id):
+                if rid not in effect_dates or txn_date > effect_dates[rid]:
+                    effect_dates[rid] = txn_date
     bump_rule_effect_dates(conn, effect_dates)
     rule_conflicts.record(conn, results)
+    return categorized
 
 
 def _adopt_batch_file_labels(conn, batch_id: str, txn_ids: Optional[list[str]] = None) -> None:
@@ -2993,47 +3005,8 @@ def _set_batch_imported_category_usage(conn, batch_id: str, is_enabled: bool) ->
             """,
             (batch_id,),
         )
-        if snapshot.get("apply_categorization", True):
-            uncategorized_rows = conn.execute(
-                f"""
-                SELECT id, {group_owner_sql("t.account_id")} AS owner_id, account_id, amount, merchant_name,
-                       display_name, raw_name, import_evidence_json
-                FROM   txn t
-                WHERE  import_batch_id = ?
-                  AND  category_id IS NULL
-                  AND  category_overridden = 0
-                """,
-                (batch_id,),
-            ).fetchall()
-            rules = load_categorization_rules(conn)
-            prepared_rules = PreparedRules(rules)
-            rule_tags_by_id = load_rule_tags_by_id(conn)
-            needs_source_text = any(rule["match_source_text"] for rule in rules)
-            for row in uncategorized_rows:
-                source_text = source_match_text_from_json(row["import_evidence_json"]) if needs_source_text else None
-                result = categorize_transaction(
-                    row["merchant_name"] or row["raw_name"] or "",
-                    row["raw_name"] or row["merchant_name"] or "",
-                    row["amount"],
-                    conn,
-                    owner_id=row["owner_id"],
-                    account_id=row["account_id"],
-                    rules=prepared_rules,
-                    rule_tags_by_id=rule_tags_by_id,
-                    source_text=source_text,
-                )
-                cat_id = result["category_id"] if isinstance(result, dict) else result
-                rule_tag_ids = result.get("tag_ids", []) if isinstance(result, dict) else []
-                source = "rule" if cat_id else None
-                conn.execute(
-                    "UPDATE txn SET category_id = ?, category_source = ? WHERE id = ?",
-                    (cat_id, source, row["id"]),
-                )
-                sync_rule_tags_for_transaction(conn, row["id"], rule_tag_ids)
+        apply_rules_to_batch(conn, batch_id, categorize=snapshot.get("apply_categorization", True))
         _remove_imported_batch_categories(conn, batch_id)
-        stamp_batch_rule_effects(conn, batch_id)
-
-
 
 
 def normalize_rule_keyword(value: str) -> str:
@@ -3123,11 +3096,7 @@ async def run_import(
 
 def _run_uploaded_import(text: str, cfg: dict, filename: str, progress_id: Optional[str]) -> dict:
     with get_db() as conn:
-        if is_demo_data_loaded(conn):
-            raise HTTPException(status_code=409, detail={
-                "code": "demo_data_loaded",
-                "message": "Clear the demo data before importing your own data.",
-            })
+        require_no_demo_data(conn, "importing your own data")
         require_no_pending_restore(conn, "importing")
 
     with tracked_import(progress_id) as on_progress:
@@ -5579,41 +5548,7 @@ def apply_batch_category_mappings(batch_id: str, body: BatchCategoryMappingApply
 
         categorized_by_rules = 0
         if snapshot.get("apply_categorization", True):
-            uncategorized_rows = conn.execute(f"""
-                SELECT id, {group_owner_sql("t.account_id")} AS owner_id, account_id, amount, merchant_name,
-                       display_name, raw_name, import_evidence_json
-                FROM   txn t
-                WHERE  import_batch_id = ?
-                  AND  category_id IS NULL
-                  AND  category_overridden = 0
-            """, (batch_id,)).fetchall()
-            rules = load_categorization_rules(conn)
-            prepared_rules = PreparedRules(rules)
-            rule_tags_by_id = load_rule_tags_by_id(conn)
-            needs_source_text = any(rule["match_source_text"] for rule in rules)
-            for row in uncategorized_rows:
-                source_text = source_match_text_from_json(row["import_evidence_json"]) if needs_source_text else None
-                result = categorize_transaction(
-                    row["merchant_name"] or row["raw_name"] or "",
-                    row["raw_name"] or row["merchant_name"] or "",
-                    row["amount"],
-                    conn,
-                    owner_id=row["owner_id"],
-                    account_id=row["account_id"],
-                    rules=prepared_rules,
-                    rule_tags_by_id=rule_tags_by_id,
-                    source_text=source_text,
-                )
-                cat_id = result["category_id"] if isinstance(result, dict) else result
-                rule_tag_ids = result.get("tag_ids", []) if isinstance(result, dict) else []
-                if cat_id:
-                    conn.execute(
-                        "UPDATE txn SET category_id = ?, category_source = 'rule' WHERE id = ?",
-                        (cat_id, row["id"]),
-                    )
-                    categorized_by_rules += 1
-                sync_rule_tags_for_transaction(conn, row["id"], rule_tag_ids)
-            stamp_batch_rule_effects(conn, batch_id)
+            categorized_by_rules = apply_rules_to_batch(conn, batch_id, categorize=True)
 
     return {
         "ok": True,

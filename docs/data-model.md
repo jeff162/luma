@@ -1425,7 +1425,10 @@ Detection is `backend/services/recurring_detection.py`; the API is `backend/rout
   for the series in its scope before matching, while the renamed rows still point at it, so a series
   follows its rows through a rename.
 - **The label** is a rule-authored name if the members have one, else the most common name still
-  appearing recently, else the newest member's. A user rename persists and does not affect matching.
+  appearing recently, else the newest member's. `name_source` says who chose it: `detected`, and a payee
+  series is renamed from the rows it owns on every scan, so its name follows a rename of them; or `user`,
+  set when the series editor saves a changed name, which no scan touches. A rule-backed series is named
+  from its rule and a transfer from its accounts, whatever the value. The label does not affect matching.
 - **Timing regularity is the primary signal.** A high-volume irregular payee scores itself out through
   gap variance, with no name blocklist.
 - **A group that has gone quiet gets no series, not a slower one.** Recency is measured in periods, so
@@ -1486,8 +1489,9 @@ manually created series are always `variable`; for a rule-backed one the rule ow
   user-owned and never overwritten. Confirm, suppress, edit, manual create, pin and exclude all make a
   series user-owned.
 - **A user-owned series' cadence is never re-derived.** A scan rewrites its counts, amounts,
-  `last_txn_date` and `next_due_date` from the rows it owns (`_write_series_stats`), never `cadence` or
-  `period_days`: confirming adopts the schedule along with the series.
+  `last_txn_date` and `next_due_date` from the rows it owns (`_write_series_stats`), and its label while
+  `name_source` is `detected` (*Identity and grouping*), never `cadence` or `period_days`: confirming
+  adopts the schedule along with the series.
 - **A candidate matching a user-owned identity is not proposed.** The identity is
   `(payee_key, category_id, account_id, price point)`. A component NULL on either side matches
   anything: category is derived from member rows, which keep being recategorized, so a decision made
