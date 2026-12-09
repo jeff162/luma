@@ -1,14 +1,12 @@
 import { expect, test } from '@playwright/test'
+import { ignoreStartupRoute } from './startupRoute.js'
+
+test.beforeEach(({ page }) => ignoreStartupRoute(page))
 
 // With the demo's ~3 months of data the dashboard should render its charts and switch chart modes
 // without crashing — empty-state can hide render bugs that only surface once there's real data.
-//
-// Navigate via the Dashboard nav link rather than goto('/'): the app's once-per-mount startup-route
-// preference can redirect "/" elsewhere, and that preference is shared across parallel specs on the
-// one demo DB. Clicking the link lands on the dashboard regardless.
 test('dashboard renders and switches chart modes with demo data', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('link', { name: 'Dashboard' }).click()
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Expenses' })).toBeVisible()
 
@@ -80,7 +78,6 @@ async function narrowTrendScrollArea(page) {
 test('single-period trend tooltips stay inside the visible part of a narrowed scroll area', async ({ page }) => {
   const totals = trackDashboardTotals(page)
   await page.goto('/')
-  await page.getByRole('link', { name: 'Dashboard' }).click()
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
   await page.getByRole('button', { name: 'Single period' }).click()
   await totals.loaded()
@@ -109,7 +106,6 @@ test('single-period trend tooltips stay inside the visible part of a narrowed sc
 test('single-period trend keeps its pan through a refresh that changes nothing', async ({ page }) => {
   const totals = trackDashboardTotals(page)
   await page.goto('/')
-  await page.getByRole('link', { name: 'Dashboard' }).click()
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
   await page.getByRole('button', { name: 'Single period' }).click()
   // The first totals must be in before the pan is set, or their arrival re-centres it.
@@ -133,7 +129,6 @@ test('single-period trend keeps its pan through a refresh that changes nothing',
 // the category and the table's window.
 test('trends averages drill from a group to its categories and open a category report', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('link', { name: 'Dashboard' }).click()
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
   await page.getByRole('button', { name: 'Trends' }).click()
   // The frame is a saved preference on the shared demo database, which the spec above leaves on Income.
@@ -214,7 +209,6 @@ test('a trends drill waits for the group figures before switching the tab', asyn
   })
   try {
     await page.goto('/')
-    await page.getByRole('link', { name: 'Dashboard' }).click()
     await page.getByRole('button', { name: 'Trends' }).click()
     await page.getByRole('button', { name: 'Expenses' }).click()
     const groupRow = page.getByRole('button', { name: /^Show the categories in / }).first()
@@ -246,7 +240,6 @@ test('a trends drill waits for the group figures before switching the tab', asyn
 // deleted at the end — which also puts the breakdown back on group for the other specs.
 test('tag report menu edits tags and saves the unsaved report under a name', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('link', { name: 'Dashboard' }).click()
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
   await page.getByRole('button', { name: 'Single period' }).click()
   await page.getByRole('button', { name: 'Expenses' }).click()
@@ -299,11 +292,8 @@ test('tag report menu edits tags and saves the unsaved report under a name', asy
   await expect(selected).toHaveText(name)
   await written
 
-  // Persisted, not just held in the page: after a reload the builder opens on the edited set. A load at `/`
-  // lands on the remembered startup route, which the specs running beside this one keep moving, so return to
-  // the Dashboard by its link rather than trusting where the reload put the page.
+  // Persisted, not just held in the page: after a reload the builder opens on the edited set.
   await page.reload()
-  await page.getByRole('link', { name: 'Dashboard' }).click()
   await expect(selected).toHaveText(name)
   await manage.click()
   await page.getByRole('menuitem', { name: 'Edit tags…' }).click()
@@ -331,7 +321,6 @@ test('tag report menu edits tags and saves the unsaved report under a name', asy
 // running beside this one, and a blocked inherited tag would otherwise outlive the run.
 test('removing a tag from a drilled transaction moves the report behind it', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('link', { name: 'Dashboard' }).click()
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
   await page.getByRole('button', { name: 'Single period' }).click()
   await page.getByRole('button', { name: 'Expenses' }).click()
@@ -466,7 +455,6 @@ test('single-period trend keeps its grain chooser through bar clicks and compare
   await page.clock.setSystemTime(now)
   await instrumentTrendClick(page)
   await page.goto('/')
-  await page.getByRole('link', { name: 'Dashboard' }).click()
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
   await page.getByRole('button', { name: 'Single period' }).click()
   await page.getByRole('button', { name: 'Expenses' }).click()
@@ -556,7 +544,6 @@ test('single-period trend keeps its grain chooser through bar clicks and compare
 // (backend/tests/test_dashboard_filter_reconciliation.py); this checks that the control reaches both pages.
 test('the filter bar amount filter narrows the dashboard and carries over to transactions', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('link', { name: 'Dashboard' }).click()
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
 
   // Anchored on the icon: the ledger's Amount column header is also a button named Amount.
@@ -582,7 +569,6 @@ test('the filter bar amount filter narrows the dashboard and carries over to tra
 // loading flag only Single period and Compare cleared once held that remount on "Loading…" for good.
 test('trends loads after a visit to balances', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('link', { name: 'Dashboard' }).click()
   await page.getByRole('button', { name: 'Trends' }).click()
   await page.getByRole('button', { name: 'Balances' }).click()
   await page.getByRole('button', { name: 'Expenses' }).click()

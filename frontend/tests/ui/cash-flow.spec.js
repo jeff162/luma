@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test'
+import { ignoreStartupRoute } from './startupRoute.js'
+
+test.beforeEach(({ page }) => ignoreStartupRoute(page))
 
 // The dashboard's cash-flow frame: where the money came from and where it went, as one picture.
 //
@@ -6,13 +9,8 @@ import { expect, test } from '@playwright/test'
 // both answer "how much", while this answers "from what, to what", and it draws an SVG diagram rather
 // than reusing the chart components. That makes it the frame most likely to break quietly on a chart or
 // bundler upgrade, and the one nothing else here covers.
-//
-// Reached through the Dashboard nav link rather than goto('/') for the reason dashboard.spec.js gives:
-// the startup-route preference is shared across parallel specs on the one demo DB, so "/" is not
-// reliably the dashboard.
 test('the cash flow frame draws the flow diagram over demo data', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('link', { name: 'Dashboard' }).click()
   await page.getByRole('button', { name: 'Cash flow' }).click()
 
   // Three totals rather than the other frames' one or two: on this axis the net is a real figure, and
@@ -37,7 +35,6 @@ test('the cash flow frame draws the flow diagram over demo data', async ({ page 
 // clicking one sets the year picker, which is what the monthly chart below follows.
 test('the cash flow trends form opens a year into its months', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('link', { name: 'Dashboard' }).click()
   await page.getByRole('button', { name: 'Cash flow' }).click()
   await page.getByRole('button', { name: 'Trends' }).click()
 
