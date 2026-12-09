@@ -7,7 +7,7 @@ duplication; what remains is size. Two functions of over a thousand lines hold t
 a few modules have grown past one subject. Each makes a change in that area slower and riskier than it
 should be. The items:
 
-- **Lift `_run_sync`'s nested helpers out** (`routers/sync.py`, about 1,000 lines). The bulk is four
+- **Lift `_run_sync`'s nested helpers out** (`routers/sync.py`, about 940 lines). The bulk is two
   nested functions that share its local state.
 - **Split `run_import_parsed` into phases** (`routers/import_export/core.py`, about 1,120 lines, almost
   all one body).
@@ -29,12 +29,12 @@ deleted from this file, so the next one to do is always the first listed.
 ### 1. `_run_sync`
 
 Lift the nested helpers to module level, one or two per change, passing the shared state explicitly.
-The per-run state lives in `_SyncRun` (the counters and `touched_ids`), which grows as helpers move
-out; the leaves are already module-level. Next: `_owe_touched`, `_discover_new_provider_accounts` and
-`_record`. `_insert_added` (about 280 lines) goes last, and is then split itself. The after-sync passes at the end of the function (duplicate sweep, marketplace
-linking, wallet pairing, recurring rescan) are already separate calls, and their order is a contract:
-marketplace linking runs ahead of the PayPal and wallet pairings
-(`routers/import_export/marketplaces.py`). The sync tests run against `tests/_fake_adapter.py`.
+The per-run state lives in `_SyncRun` (the counters, `touched_ids` and the rescan bookkeeping), which
+grows as helpers move out; all but two helpers are already module-level. Next: `_record`.
+`_insert_added` (about 280 lines) goes last, and is then split itself. The after-sync passes at the end
+of the function (duplicate sweep, marketplace linking, wallet pairing, recurring rescan) are already
+separate calls, and their order is a contract: marketplace linking runs ahead of the PayPal and wallet
+pairings (`routers/import_export/marketplaces.py`). The sync tests run against `tests/_fake_adapter.py`.
 
 ### 2. `run_import_parsed`
 

@@ -1003,6 +1003,70 @@ class _SyncRun:
     discovered: int = 0
     # Rows this sync added or advanced — the scope for the recurring rescan. Append-only within a call.
     touched_ids: list[str] = field(default_factory=list)
+    # The rows among them new to the ledger, which alone can set off a rule alert.
+    added_ids: set[str] = field(default_factory=set)
+    # How much of `touched_ids` is already owed its rescan (`_owe_touched`).
+    owed_through: int = 0
+
+
+def _owe_touched(conn, run: _SyncRun) -> None:
+    """Record the follow-up owed for the rows touched since the last call: their recurring rescan, rule
+    conflicts, and, for rows new to the ledger, rule alerts. Called before each commit, so the rows a
+    commit makes durable are owed their rescan in that same commit, and a sync that stops partway still
+    leaves the debt for the rows it kept (see `owe_recurring_rescan`)."""
+    fresh = run.touched_ids[run.owed_through:]
+    owe_recurring_rescan(conn, fresh)
+    rule_conflicts.record_for_txns(conn, fresh)
+    rule_alerts.record_arrivals(conn, [i for i in fresh if i in run.added_ids])
+    run.owed_through = len(run.touched_ids)
+
+
+def _discover_new_provider_accounts(conn, connection, adapter, app_config, credential, seen_unknown,
+                                    connection_advisories) -> int:
+    """Record provider accounts that showed up in the data but that this connection has never
+    offered — the case of an account added on the provider's side after the connection was built.
+
+    Sync never asks a provider what accounts it has; it matches incoming transactions to accounts
+    by external id. So without this, an account added later is invisible: its transactions match
+    nothing, are counted as skipped, and are dropped, with no badge and no row to explain it.
+
+    The guard is `connection_account`, **not** whether a local account exists. Those differ in
+    exactly the case that matters: a provider account the user chose to `skip` has a row but no
+    local account, so keying off the account would re-fetch the provider's list on every sync
+    forever. Keyed off the row, the fetch happens once per genuinely new account.
+
+    Deliberately stops at *recording*. The mapping decision is the user's — auto-creating a local
+    account is the behaviour `services/connection_mapping.py` exists to replace, and it is what
+    duplicate detection needs stated rather than guessed.
+    """
+    if not seen_unknown:
+        return 0
+    known = {
+        r["external_account_id"] for r in conn.execute(
+            "SELECT external_account_id FROM connection_account WHERE connection_id = ?",
+            (connection["id"],),
+        )
+    }
+    if not (seen_unknown - known):
+        return 0
+    # One extra request, and only when an unfamiliar account actually appears. Not metered against
+    # a provider's request budget: doing that would mean threading per-connection state through
+    # `fetch_accounts`, which every adapter implements, to bound a call that by construction
+    # happens once per new account rather than once per sync.
+    offered = adapter.fetch_accounts(app_config, credential)
+    record_provider_accounts(conn, connection_id=connection["id"], accounts=offered)
+    newly_recorded = {a["external_account_id"] for a in offered} & (seen_unknown - known)
+    if newly_recorded:
+        # Recorded as well as logged: "the provider started offering an account you have not
+        # mapped" is one of the two stock answers to "why did this sync import nothing", and until
+        # now it was only ever visible to whoever could read the server console.
+        detail = (
+            f"Discovered {len(newly_recorded)} new provider account(s); their transactions are "
+            f"skipped until mapped"
+        )
+        log_warning(f"[sync] connection {connection['id']}: {detail}")
+        _add_advisory(connection_advisories, detail)
+    return len(newly_recorded)
 
 
 def _refresh_provider_fields(conn, txn_id: str, t: dict) -> None:
@@ -1080,7 +1144,6 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
     # really does span that range, but for a range-pull provider it is both a false coverage claim and a
     # re-fetch of the whole history on every sync.
     run = _SyncRun()
-    added_ids: set[str] = set()  # the rows among them new to the ledger, which alone can set off a rule alert
     cards_touched: set[str] = set()          # cards that received added rows (for the post-sync dedup sweep)
     card_added: dict[str, int] = {}          # card_id -> rows added this call
     # card_id -> the ids of the rows added this call. The duplicate sweep is told exactly these, because a
@@ -1110,17 +1173,6 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
     )
 
     with get_db() as conn:
-        # The rows each commit below makes durable are owed their recurring rescan in that same commit, so
-        # a sync that stops partway still leaves the debt for the rows it kept (see `owe_recurring_rescan`).
-        owed_through = 0
-
-        def _owe_touched() -> None:
-            nonlocal owed_through
-            owe_recurring_rescan(conn, run.touched_ids[owed_through:])
-            rule_conflicts.record_for_txns(conn, run.touched_ids[owed_through:])
-            rule_alerts.record_arrivals(conn, [i for i in run.touched_ids[owed_through:] if i in added_ids])
-            owed_through = len(run.touched_ids)
-
         if connection_id:
             connections = conn.execute(f"{_SELECT_CONNECTIONS} WHERE id = ?", (connection_id,)).fetchall()
         elif provider:
@@ -1154,53 +1206,6 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
         unflagged_owner_ids = owners_not_flagging(conn)
 
         account_for = functools.partial(_account_for, conn)
-
-        def _discover_new_provider_accounts(connection, adapter, app_config, credential, seen_unknown,
-                                            connection_advisories) -> int:
-            """Record provider accounts that showed up in the data but that this connection has never
-            offered — the case of an account added on the provider's side after the connection was built.
-
-            Sync never asks a provider what accounts it has; it matches incoming transactions to accounts
-            by external id. So without this, an account added later is invisible: its transactions match
-            nothing, are counted as skipped, and are dropped, with no badge and no row to explain it.
-
-            The guard is `connection_account`, **not** whether a local account exists. Those differ in
-            exactly the case that matters: a provider account the user chose to `skip` has a row but no
-            local account, so keying off the account would re-fetch the provider's list on every sync
-            forever. Keyed off the row, the fetch happens once per genuinely new account.
-
-            Deliberately stops at *recording*. The mapping decision is the user's — auto-creating a local
-            account is the behaviour `services/connection_mapping.py` exists to replace, and it is what
-            duplicate detection needs stated rather than guessed.
-            """
-            if not seen_unknown:
-                return 0
-            known = {
-                r["external_account_id"] for r in conn.execute(
-                    "SELECT external_account_id FROM connection_account WHERE connection_id = ?",
-                    (connection["id"],),
-                )
-            }
-            if not (seen_unknown - known):
-                return 0
-            # One extra request, and only when an unfamiliar account actually appears. Not metered against
-            # a provider's request budget: doing that would mean threading per-connection state through
-            # `fetch_accounts`, which every adapter implements, to bound a call that by construction
-            # happens once per new account rather than once per sync.
-            offered = adapter.fetch_accounts(app_config, credential)
-            record_provider_accounts(conn, connection_id=connection["id"], accounts=offered)
-            newly_recorded = {a["external_account_id"] for a in offered} & (seen_unknown - known)
-            if newly_recorded:
-                # Recorded as well as logged: "the provider started offering an account you have not
-                # mapped" is one of the two stock answers to "why did this sync import nothing", and until
-                # now it was only ever visible to whoever could read the server console.
-                detail = (
-                    f"Discovered {len(newly_recorded)} new provider account(s); their transactions are "
-                    f"skipped until mapped"
-                )
-                log_warning(f"[sync] connection {connection['id']}: {detail}")
-                _add_advisory(connection_advisories, detail)
-            return len(newly_recorded)
 
         def _insert_added(t, get_card, dedupe, seen_unknown=None, tally=None) -> bool:
             """Insert one `added` transaction. `get_card` lazily resolves (and creates) the connection's
@@ -1469,7 +1474,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             run.added += 1
             _bump(tally, t["external_account_id"], "added")
             run.touched_ids.append(txn_id)
-            added_ids.add(txn_id)
+            run.added_ids.add(txn_id)
             cards_touched.add(card_id)
             card_added[card_id] = card_added.get(card_id, 0) + 1
             card_added_ids.setdefault(card_id, []).append(txn_id)
@@ -1666,7 +1671,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     # Nothing may be held open across the fetch below. This is the commit the restructure
                     # exists for; on the first pass it also flushes the in-progress marker so the rest of
                     # the app can see that a sync is running.
-                    _owe_touched()
+                    _owe_touched(conn, run)
                     conn.commit()
                     # Re-derived per page, from coverage this loop just committed, because that is what a
                     # walking adapter resumes from. Built once per connection it would freeze at the depths
@@ -1779,10 +1784,10 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     _apply_removed(conn, run, ext_id)
                 # Account discovery talks to the provider, so the drain's last page has to be committed
                 # before it — same rule as the fetch above.
-                _owe_touched()
+                _owe_touched(conn, run)
                 conn.commit()
                 run.discovered += _discover_new_provider_accounts(
-                    connection, adapter, app_config, credential, seen_unknown, connection_advisories,
+                    conn, connection, adapter, app_config, credential, seen_unknown, connection_advisories,
                 )
                 # Once per pull and after the drain, for a provider whose pages carry no balances. A
                 # failure here leaves the pull's rows standing: balances are reported, not lost, so the
@@ -1969,7 +1974,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                  1 if info["skipped"] and not info["count"] else 0),
             )
 
-        _owe_touched()
+        _owe_touched(conn, run)
 
         # Persist the sync diagnostics. Written unconditionally: a diagnostic that only records while a
         # flag is on cannot explain a failure that already happened — enabling the flag afterwards yields
