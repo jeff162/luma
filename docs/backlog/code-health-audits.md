@@ -15,7 +15,7 @@ Three passes to repeat every so often. None changes what users see:
 
 | Audit | Next scope |
 | --- | --- |
-| [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | the **backend**; the frontend has had one pass |
+| [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | the **frontend**, a second pass; the backend has had one, which left only size, in [backend-restructuring.md](backend-restructuring.md) |
 | [Doc conformance](#doc-conformance) (does the code do what a doc says) | **`security-model.md`**, whose defenses are claims about code paths; `data-model.md` is fully covered, and `architecture.md` has had every name checked but its concurrency rules, sync paging and document ordering only by name |
 | [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | never run; the **page-load reads** first |
 
@@ -39,15 +39,18 @@ rule of three and divergence risk decide most cases (`docs/collaboration-notes.m
 Preferences*). The output is "do it" or "leave it" for each candidate, not raw hits, and a deliberate
 "leave it" is worth recording here.
 
-### Backend: likely candidates
+### Backend: left alone on purpose
 
-Repeated SQL filter and `WHERE` assembly, per-endpoint serialization shapes, and the tag and category
-chokepoints. Seen during the `architecture.md` conformance pass:
+From the first backend pass. Literal copy-paste was low (81 runs of five or more identical lines in about
+79,000), and the repeated decisions it found are merged. The splits of oversized functions and modules
+are their own project, [backend-restructuring.md](backend-restructuring.md). Each of these was judged
+not worth a helper:
 
-- **Modules that have outgrown one subject:** `core.py` (batch history and account grouping beside the
-  run), `db/database.py` (migrations and the epoch triggers beside the schema), `routers/transactions.py`
-  (the summary endpoints), `routers/auth.py` (the vault endpoints beside sign-in), and `scan_and_store`
-  in `services/recurring_detection.py`, one function of about 240 lines.
+- **`RuleCreate` repeats `RulePreview`'s 13 fields.** It could inherit from it; do that when the file is
+  open anyway.
+- **One-line repeats that differ slightly at each site:** "Transaction not found" lookups, loads of a
+  batch's saved import settings, the refusal-message extraction in `watch.py`, the duplicate-candidate
+  dicts, and the Tasks link dicts.
 
 ### Frontend: candidates left open, each with its trigger
 
