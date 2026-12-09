@@ -303,6 +303,30 @@ def _append_single_account_filter(clauses, params, *, account_id: Optional[str],
             params.extend(membership[1])
 
 
+def _append_date_window(clauses, params, *, month, date_start, date_end):
+    """The period a list or summary covers: an explicit range (either end may be open), else a `YYYY-MM`
+    month, else all time."""
+    if date_start and date_end:
+        clauses.append("t.date BETWEEN ? AND ?")
+        params.extend([date_start, date_end])
+    elif date_start:
+        clauses.append("t.date >= ?")
+        params.append(date_start)
+    elif date_end:
+        clauses.append("t.date <= ?")
+        params.append(date_end)
+    elif month:
+        clauses.append("t.date LIKE ?")
+        params.append(f"{month}%")
+
+
+def _append_summary_filters(clauses, params, *, account_id, facets: TransactionFacets, amount):
+    """The row filters every summary takes from the FilterBar: the account, the facets and the amount."""
+    _append_single_account_filter(clauses, params, account_id=account_id, account_ids=facets.account_ids)
+    append_facets(clauses, params, facets)
+    append_amount_filter(clauses, params, amount)
+
+
 # `require_all_tag_ids` is not a facet: it is an *AND* constraint ("has all of these") that applies
 # alongside the OR tag facet rather than instead of it, and it is internal — the tag-report drill scopes
 # rows to an exact signature with it, while the app-wide FilterBar stays OR. See docs/data-model.md →
@@ -837,18 +861,7 @@ def _build_transaction_filter(
     if not include_trashed:
         clauses.append("t.trashed_at IS NULL")
 
-    if date_start and date_end:
-        clauses.append("t.date BETWEEN ? AND ?")
-        params.extend([date_start, date_end])
-    elif date_start:
-        clauses.append("t.date >= ?")
-        params.append(date_start)
-    elif date_end:
-        clauses.append("t.date <= ?")
-        params.append(date_end)
-    elif month:
-        clauses.append("t.date LIKE ?")
-        params.append(f"{month}%")
+    _append_date_window(clauses, params, month=month, date_start=date_start, date_end=date_end)
     if import_batch_id:
         clauses.append("t.import_batch_id = ?")
         params.append(import_batch_id)
@@ -2510,10 +2523,42 @@ def resolve_suspect_duplicate(txn_id: str, body: SuspectResolveBody):
     return result
 
 
-# Filter surface is kept symmetric with /summary/by-group (date range, owner filters, exclude_from_totals)
-# so dashboard views that toggle between group and category aggregation see the same slice of data.
-# Unlike by-group, this endpoint has no natural category_type column to filter on post-grouping, so
-# income exclusion is a query-time flag rather than a frontend filter on the result list.
+def _summary_scope(*, month, date_start, date_end, account_id, facets: TransactionFacets, amount,
+                   group_id: Optional[str] = None, exclude_income: bool = False,
+                   exclude_expense: bool = False) -> tuple[list, list]:
+    """The rows the period rollups (`by-category`, `by-tag-signature`, `by-group`, `by-category-in-group`)
+    sum, as WHERE clauses and their params, so the views a dashboard toggles between see one slice.
+
+    Without `group_id` the scope is a cross-cutting frame and drops `exclude_from_totals` categories
+    (`append_totals_exclusion`). With it, the scope is that group's drill and keeps them: a group the user
+    opens is one they asked for, as a named chip is, and the trend endpoints' group drill does the same.
+    `exclude_income` / `exclude_expense` drop a type at query time for the views whose buckets carry no
+    type column to filter on afterwards."""
+    clauses = ["t.is_pending = 0", "t.trashed_at IS NULL"]
+    params: list = []
+    _append_date_window(clauses, params, month=month, date_start=date_start, date_end=date_end)
+    if group_id is not None:
+        # Membership is tested on the row, apart from the display joins, so joining category metadata
+        # for names cannot change which rows qualify.
+        if group_id == UNCATEGORIZED_EXPENSE_CATEGORY_ID:
+            clauses.extend(["t.category_id IS NULL", "t.amount > 0"])
+        elif group_id == UNCATEGORIZED_INCOME_CATEGORY_ID:
+            clauses.extend(["t.category_id IS NULL", "t.amount < 0"])
+        else:
+            clauses.append("t.category_id IN (SELECT id FROM category WHERE parent_id = ? OR id = ?)")
+            params.extend([group_id, group_id])
+    _append_summary_filters(clauses, params, account_id=account_id, facets=facets, amount=amount)
+    if group_id is None:
+        append_totals_exclusion(clauses, params, facets, group_alias="p")
+    if exclude_income:
+        clauses.append("((t.category_id IS NULL AND t.amount > 0) OR "
+                       "COALESCE(c.category_type, p.category_type) != 'income')")
+    if exclude_expense:
+        clauses.append("((t.category_id IS NULL AND t.amount < 0) OR "
+                       "COALESCE(c.category_type, p.category_type) != 'expense')")
+    return clauses, params
+
+
 @router.get("/summary/by-category")
 def spending_by_category(
     month:              Optional[str] = Query(None, description="YYYY-MM"),
@@ -2527,32 +2572,10 @@ def spending_by_category(
 ):
     # Direct (non-HTTP) callers may omit the dependency; over HTTP FastAPI always supplies it.
     facets = coerce_facets(facets) or TransactionFacets()
-    clauses = ["t.is_pending = 0", "t.trashed_at IS NULL"]
-    params  = []
-    if date_start and date_end:
-        clauses.append("t.date BETWEEN ? AND ?"); params.extend([date_start, date_end])
-    elif date_start:
-        clauses.append("t.date >= ?"); params.append(date_start)
-    elif date_end:
-        clauses.append("t.date <= ?"); params.append(date_end)
-    elif month:
-        clauses.append("t.date LIKE ?"); params.append(f"{month}%")
-
-    _append_single_account_filter(clauses, params, account_id=account_id, account_ids=facets.account_ids)
-    append_facets(clauses, params, facets)
-    append_amount_filter(clauses, params, amount)
-    append_totals_exclusion(clauses, params, facets, group_alias="p")
-
-    if exclude_income:
-        clauses.append(
-            "((t.category_id IS NULL AND t.amount > 0) OR "
-            "COALESCE(c.category_type, p.category_type) != 'income')"
-        )
-    if exclude_expense:
-        clauses.append(
-            "((t.category_id IS NULL AND t.amount < 0) OR "
-            "COALESCE(c.category_type, p.category_type) != 'expense')"
-        )
+    clauses, params = _summary_scope(
+        month=month, date_start=date_start, date_end=date_end, account_id=account_id, facets=facets,
+        amount=amount, exclude_income=exclude_income, exclude_expense=exclude_expense,
+    )
 
     with get_db() as conn:
         # Category rollups read the split-expansion seam: a split transaction contributes one row
@@ -2607,31 +2630,13 @@ def spending_by_tag_signature(
     # The tag report's pie: buckets the scoped spending by *tag signature* — which of the report's
     # selected tags each transaction effectively carries — entirely in SQL. This replaces a client-side
     # aggregation over a /transactions fetch capped at 1000 rows, which silently truncated (and thus
-    # undercounted every slice) on any period with more transactions than the cap. Scope mirrors
-    # spending_by_category exactly (is_pending / trashed / exclude_from_totals + exclude_income/expense +
-    # the shared facet filters incl. exclusions) so all three "Spending by" modes reconcile to one total.
+    # undercounted every slice) on any period with more transactions than the cap. Its scope is
+    # spending_by_category's (`_summary_scope`), so all three "Spending by" modes reconcile to one total.
     sel_ids = [i.strip() for i in selected_tag_ids.split(",") if i.strip()]
-    clauses = ["t.is_pending = 0", "t.trashed_at IS NULL"]
-    params: list = []
-    if date_start and date_end:
-        clauses.append("t.date BETWEEN ? AND ?"); params.extend([date_start, date_end])
-    elif date_start:
-        clauses.append("t.date >= ?"); params.append(date_start)
-    elif date_end:
-        clauses.append("t.date <= ?"); params.append(date_end)
-    elif month:
-        clauses.append("t.date LIKE ?"); params.append(f"{month}%")
-
-    _append_single_account_filter(clauses, params, account_id=account_id, account_ids=facets.account_ids)
-    append_facets(clauses, params, facets)
-    append_amount_filter(clauses, params, amount)
-    append_totals_exclusion(clauses, params, facets, group_alias="p")
-    if exclude_income:
-        clauses.append("((t.category_id IS NULL AND t.amount > 0) OR "
-                       "COALESCE(c.category_type, p.category_type) != 'income')")
-    if exclude_expense:
-        clauses.append("((t.category_id IS NULL AND t.amount < 0) OR "
-                       "COALESCE(c.category_type, p.category_type) != 'expense')")
+    clauses, params = _summary_scope(
+        month=month, date_start=date_start, date_end=date_end, account_id=account_id, facets=facets,
+        amount=amount, exclude_income=exclude_income, exclude_expense=exclude_expense,
+    )
 
     # The signature subquery sits in the inner SELECT, so its placeholders (the selected tag ids) precede
     # the WHERE-clause params. When nothing is selected, every row's signature is the Other bucket.
@@ -2696,21 +2701,10 @@ def spending_by_group(
 ):
     # Direct (non-HTTP) callers may omit the dependency; over HTTP FastAPI always supplies it.
     facets = coerce_facets(facets) or TransactionFacets()
-    clauses = ["t.is_pending = 0", "t.trashed_at IS NULL"]
-    params  = []
-    if date_start and date_end:
-        clauses.append("t.date BETWEEN ? AND ?"); params.extend([date_start, date_end])
-    elif date_start:
-        clauses.append("t.date >= ?"); params.append(date_start)
-    elif date_end:
-        clauses.append("t.date <= ?"); params.append(date_end)
-    elif month:
-        clauses.append("t.date LIKE ?"); params.append(f"{month}%")
-
-    _append_single_account_filter(clauses, params, account_id=account_id, account_ids=facets.account_ids)
-    append_facets(clauses, params, facets)
-    append_amount_filter(clauses, params, amount)
-    append_totals_exclusion(clauses, params, facets, group_alias="p")
+    clauses, params = _summary_scope(
+        month=month, date_start=date_start, date_end=date_end, account_id=account_id, facets=facets,
+        amount=amount,
+    )
 
     with get_db() as conn:
         # Category rollups read the split-expansion seam: a split transaction contributes one row
@@ -2752,35 +2746,10 @@ def spending_by_category_in_group(
 ):
     # Direct (non-HTTP) callers may omit the dependency; over HTTP FastAPI always supplies it.
     facets = coerce_facets(facets) or TransactionFacets()
-    clauses = ["t.is_pending = 0", "t.trashed_at IS NULL"]
-    params  = []
-    if date_start and date_end:
-        clauses.append("t.date BETWEEN ? AND ?"); params.extend([date_start, date_end])
-    elif date_start:
-        clauses.append("t.date >= ?"); params.append(date_start)
-    elif date_end:
-        clauses.append("t.date <= ?"); params.append(date_end)
-    elif month:
-        clauses.append("t.date LIKE ?"); params.append(f"{month}%")
-
-    # Keep the membership test separate from the display join so grouping rules do not accidentally mutate which
-    # rows qualify once category metadata is LEFT JOINed in for names/colors.
-    if group_id == UNCATEGORIZED_EXPENSE_CATEGORY_ID:
-        clauses.append("t.category_id IS NULL")
-        clauses.append("t.amount > 0")
-    elif group_id == UNCATEGORIZED_INCOME_CATEGORY_ID:
-        clauses.append("t.category_id IS NULL")
-        clauses.append("t.amount < 0")
-    else:
-        clauses.append(
-            "t.category_id IN (SELECT id FROM category WHERE parent_id = ? OR id = ?)"
-        )
-        params.extend([group_id, group_id])
-
-    _append_single_account_filter(clauses, params, account_id=account_id, account_ids=facets.account_ids)
-    append_facets(clauses, params, facets)
-    append_amount_filter(clauses, params, amount)
-
+    clauses, params = _summary_scope(
+        month=month, date_start=date_start, date_end=date_end, account_id=account_id, facets=facets,
+        amount=amount, group_id=group_id,
+    )
     where = "WHERE " + " AND ".join(clauses)
 
     with get_db() as conn:
@@ -2871,9 +2840,7 @@ def _trend_scope(category_id, payee, account_id, facets, amount, view, group_id=
             # is in an excluded category when they ask for it explicitly.
             append_totals_exclusion(clauses, params, facets, group_alias="p")
 
-    _append_single_account_filter(clauses, params, account_id=account_id, account_ids=facets.account_ids)
-    append_facets(clauses, params, facets)
-    append_amount_filter(clauses, params, amount)
+    _append_summary_filters(clauses, params, account_id=account_id, facets=facets, amount=amount)
 
     needs_category_join = bool(category_id or group_id) or (not payee)
     join_sql = (
@@ -3106,9 +3073,7 @@ def monthly_cash_flow(
     ]
     params: list = []
 
-    _append_single_account_filter(clauses, params, account_id=account_id, account_ids=facets.account_ids)
-    append_facets(clauses, params, facets)
-    append_amount_filter(clauses, params, amount)
+    _append_summary_filters(clauses, params, account_id=account_id, facets=facets, amount=amount)
     # Cash flow is a cross-cutting dashboard frame, so the transfer exclusion that governs every
     # other such frame governs it too — and it is the *only* exclusion axis the design allows.
     # See docs/data-model.md -> "Reporting assumptions" -> "Cash flow".
@@ -3189,10 +3154,11 @@ def monthly_by_group(
     ]
     params = [f"-{months}"]
 
-    _append_single_account_filter(clauses, params, account_id=account_id, account_ids=facets.account_ids)
-    append_facets(clauses, params, facets)
-    append_amount_filter(clauses, params, amount)
-    append_totals_exclusion(clauses, params, facets, group_alias="p")
+    _append_summary_filters(clauses, params, account_id=account_id, facets=facets, amount=amount)
+    if not group_id:
+        # A group's own series is a drill the user asked for, so it keeps `exclude_from_totals` rows, as
+        # `_summary_scope` and `_trend_scope` do for a group.
+        append_totals_exclusion(clauses, params, facets, group_alias="p")
 
     if group_id == UNCATEGORIZED_EXPENSE_CATEGORY_ID:
         clauses.extend(["t.category_id IS NULL", "t.amount > 0"])
