@@ -166,7 +166,7 @@ const GRAIN_LABELS = { month: 'Monthly', quarter: 'Quarterly', year: 'Yearly' }
 const GRAIN_NOUNS = { 1: 'month', 3: 'quarter', 12: 'year' }
 
 // The ceiling on same-span buckets, matching what one `/summary/range-trend` call accepts
-// (`RANGE_TREND_MAX_RANGES` in backend/routers/transactions.py).
+// (`RANGE_TREND_MAX_RANGES` in backend/routers/transaction_summaries.py).
 export const SAME_SPAN_MAX_BUCKETS = 64
 
 function isBoundedDate(date) {

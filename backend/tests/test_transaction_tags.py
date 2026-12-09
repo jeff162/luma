@@ -16,12 +16,12 @@ from pathlib import Path
 
 from backend.db.database import SHARED_OWNER_ID, _seed_default_categories, get_db, init_db, reset_current_db_path, set_current_db_path
 from backend.routers.rules import _apply_rule_to_existing, create_rule, RuleCreate
+from backend.routers.transaction_summaries import spending_by_group
 from backend.routers.transactions import (
     CategoryOverride,
     clear_override,
     list_transactions,
     override_category,
-    spending_by_group,
 )
 from backend.services.categorizer import preview_recategorize_count, recategorize_all
 from backend.services.transaction_facets import TransactionFacets

@@ -208,8 +208,9 @@ edit.
 
 ### Transactions and summaries
 
-- **Backend:** `backend/routers/transactions.py` — transaction lists, category overrides, merchant name
-  edits, and the summary queries behind the dashboard and detail panels
+- **Backend:** `backend/routers/transactions.py` — transaction lists, category overrides and merchant name
+  edits; `backend/routers/transaction_summaries.py` — the `/summary/*` queries behind the dashboard and
+  detail panels, mounted at the same `/api/transactions` prefix
 
 - **Uncategorized contract:** `category_id = NULL` is one stored state. Summaries and tree surfaces may
   expose separate synthetic expense and income buckets for it, so uncategorized credits are not counted

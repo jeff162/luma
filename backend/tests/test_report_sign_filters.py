@@ -15,14 +15,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
-from backend.routers.transactions import (
-    UNCATEGORIZED_EXPENSE_CATEGORY_ID,
-    UNCATEGORIZED_INCOME_CATEGORY_ID,
+from backend.routers.transaction_summaries import (
     monthly_trend,
     spending_by_category,
     spending_by_category_in_group,
     spending_by_group,
 )
+from backend.routers.transactions import UNCATEGORIZED_EXPENSE_CATEGORY_ID, UNCATEGORIZED_INCOME_CATEGORY_ID
 from backend.services.transaction_facets import split_facets
 
 

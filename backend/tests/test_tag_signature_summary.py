@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
-from backend.routers.transactions import spending_by_tag_signature
+from backend.routers.transaction_summaries import spending_by_tag_signature
 from backend.services.transaction_facets import split_facets
 
 
