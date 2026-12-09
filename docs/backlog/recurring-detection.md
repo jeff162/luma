@@ -1,47 +1,21 @@
-# Recurring page: a cadence bug, unscheduled transfers, and speed
+# Recurring page: unscheduled transfers, and speed
 
 ## What it is
 
-Three independent items for the Recurring page:
+Two independent items for the Recurring page:
 
-- **A bug: a subscription that stopped can be shown with the wrong schedule.** A monthly charge that
-  went quiet can be detected as semiannual instead, and once confirmed the wrong schedule is permanent.
 - **Transfers between the user's own accounts that happen on no schedule are shown nowhere.** Luma
   recognizes them (paying a card whenever it has a balance, an occasional savings sweep) but only
   scheduled ones appear, on the Recurring page.
 - **Speed.** Every transaction edit re-checks recurring series, and that check reads the whole window,
   so edits get slower as the ledger grows. Not noticeable yet.
 
-**Where it stands:** none started. The bug has a narrow fix ready; the other two need decisions.
+**Where it stands:** neither started; both need decisions.
 
 The subsystem as built is in [`../data-model.md`](../data-model.md) → *Recurring series* and
-`architecture.md` → *Recurring series*; the first two items are recorded there as obstacles. The
+`architecture.md` → *Recurring series*; the first item is recorded there as an obstacle. The
 detector's tuning constants are at the top of `services/recurring_detection.py`, with their reasons
 beside them.
-
-## A stale series' cadence is biased long (a bug)
-
-`_score` rejects a reading whose last charge is more than three periods old, and applies that test
-*after* a cadence is proposed, so the longer the proposed period, the easier it passes. When a series
-goes quiet, the correct cadence is the first one disqualified.
-
-Reproduced on real data: fifteen charges at gaps of 28 to 34 days snap cleanly to **monthly**, but the
-newest was 336 days old against a 3 × 30-day bar, so `_detect_by_rhythm` returned nothing. The
-amount-cluster fallback then found three of those charges near one price, a median gap of 168 days, and
-emitted **semiannual** at confidence 0.55. The wrong cadence survived because it was longer.
-
-**Confirmation freezes it.** A confirmed series is never re-derived, and `_write_series_stats` rewrites
-counts, amounts, `last_txn_date` and `next_due` but never `cadence` / `period_days`. An invented cadence
-is permanent, and `next_due` lands in the past and stays there.
-
-Pairing removed the common trigger (a payee whose descriptor drifted), since a money movement no longer
-depends on the descriptor. Any *payee* series whose name changes is still exposed.
-
-**The narrow fix:** do not let the amount-cluster fallback rescue a group whose rhythm reading was
-rejected **only** for staleness. That is a small distinction inside `_detect_in_group` (the rhythm path
-has to report *why* it declined), and it turns the case above into "no series" rather than "a wrong
-series", which is the honest answer for a payee that has gone quiet. Pair it with a decision on whether a
-confirmed series should ever have its cadence re-derived.
 
 ## A paired movement that is not a series is shown nowhere
 
@@ -52,7 +26,7 @@ matching, and then displayed by nothing.
 On the reference ledger, about a third of the pairs fall here: card payments made whenever the card
 carries a balance, occasional savings sweeps, P2P wallet withdrawals. Each is a real, ongoing
 relationship between two of the user's own accounts, and the rhythm test is right to decline it, since
-inventing a cadence is the bug above. What is missing is anywhere for a movement to appear other than the
+inventing a cadence for it would be wrong. What is missing is anywhere for a movement to appear other than the
 Recurring page.
 
 **The obstacle: pairing is derived, never stored.** It is recomputed on each scan inside

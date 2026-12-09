@@ -324,10 +324,28 @@ def _one_per_date(rows: list[dict], ref_amount: float) -> list[dict]:
     return [by_date[d] for d in sorted(by_date)]
 
 
+class _Reading(NamedTuple):
+    cadence: str
+    period_days: int
+    confidence: float
+    # Declined only because the last charge is too old for this cadence: the same charges, ending today,
+    # would have been accepted. `_detect_in_group` needs the distinction (see `_declined_as_stale`).
+    stale: bool
+
+
 def _score(occ: list[dict], ref_now: date):
     """Score a set of occurrences as a periodic series. Returns (cadence, period_days, confidence) or
     None. Confidence weights timing regularity highest, then recency, occurrence count, and amount
     consistency as a small booster."""
+    reading = _read_rhythm(occ, ref_now)
+    if reading is None or reading.stale:
+        return None
+    return reading.cadence, reading.period_days, reading.confidence
+
+
+def _read_rhythm(occ: list[dict], ref_now: date) -> _Reading | None:
+    """`_score`'s reading, keeping a reading declined for staleness alone instead of discarding it. None
+    means the occurrences are not periodic at all."""
     if len(occ) < 2:
         return None
     dates = [o["date"] for o in occ]
@@ -374,19 +392,24 @@ def _score(occ: list[dict], ref_now: date):
     else:
         amount_consistency = 0.5
 
-    confidence = (
-        0.45 * regularity
-        + 0.25 * recency
-        + 0.20 * count_score
-        + 0.10 * amount_consistency
-    )
-    if n == 2:
-        confidence *= 0.65  # a two-point series is a guess, not an established rhythm
+    def confidence_at(recency_score: float) -> float:
+        confidence = (
+            0.45 * regularity
+            + 0.25 * recency_score
+            + 0.20 * count_score
+            + 0.10 * amount_consistency
+        )
+        if n == 2:
+            confidence *= 0.65  # a two-point series is a guess, not an established rhythm
+        return confidence
 
+    confidence = confidence_at(recency)
     # A dead series (no recent activity) is not "ongoing recurring" regardless of how regular it was.
     if recency <= 0.0 or confidence < _CONFIDENCE_THRESHOLD:
-        return None
-    return cadence, int(round(period)), round(confidence, 3)
+        if confidence_at(1.0) < _CONFIDENCE_THRESHOLD:
+            return None
+        return _Reading(cadence, int(round(period)), round(confidence, 3), stale=True)
+    return _Reading(cadence, int(round(period)), round(confidence, 3), stale=False)
 
 
 def _cluster_by_amount(rows: list[dict]) -> list[list[dict]]:
@@ -549,8 +572,22 @@ def _prefer_amount_split(rhythm: list[dict], split: list[dict]) -> bool:
             >= sum(len(s["member_ids"]) for s in rhythm))
 
 
+def _declined_as_stale(rows: list[dict], ref_now: date) -> bool:
+    """Whether the whole group reads as a rhythm that has gone quiet, the same occurrences
+    `_build_series` scored first."""
+    reading = _read_rhythm(_one_per_date(rows, _reference_amount(rows)), ref_now)
+    return reading is not None and reading.stale
+
+
 def _detect_in_group(payee_key, category_id, sign, rows, ref_now) -> list[dict]:
     rhythm = _detect_by_rhythm(payee_key, category_id, sign, rows, ref_now)
+    # A group whose rhythm was declined only because it went quiet gets no series, not a slower one. The
+    # recency test is measured in periods, so an amount cluster of the same quiet charges, read at a
+    # longer cadence, would pass it: a stopped monthly charge resurfaced as semiannual. No cluster is more
+    # recent than its group, so a cluster passes only by reading slower. The cost is a genuine slower
+    # series inside an otherwise quiet group going undetected too, which errs toward no series.
+    if not rhythm and _declined_as_stale(rows, ref_now):
+        return []
     split = _detect_by_amount_clusters(payee_key, category_id, sign, rows, ref_now)
     found = split if _prefer_amount_split(rhythm, split) else (rhythm or split)
     return _assign_amount_modes(found)
@@ -1237,6 +1274,50 @@ def _payee_keys_holding(conn: sqlite3.Connection, txn_ids: set[str]) -> set[str]
     }
 
 
+def _member_payee_key(conn: sqlite3.Connection, series_id: str) -> str | None:
+    """The payee key most of a series' current members carry, or None when it owns no live rows."""
+    keys = [
+        k for k in (
+            _normalize_payee(resolve_txn_name(m["merchant_name"], m["display_name"], m["raw_name"]))
+            for m in conn.execute(
+                "SELECT merchant_name, display_name, raw_name FROM txn"
+                " WHERE recurring_series_id = ? AND trashed_at IS NULL",
+                (series_id,),
+            ).fetchall()
+        ) if k
+    ]
+    return Counter(keys).most_common(1)[0][0] if keys else None
+
+
+def _follow_renamed_members(conn: sqlite3.Connection, payee_keys: set[str]) -> set[str]:
+    """Move each in-scope series' stored key to the key its members now carry, returning the keys moved to.
+
+    A rename (a rule's clean name, a user edit) changes the key of every row it touches, and a series
+    claims rows by key. Matched by its stored key, the series would release every row it held and be left
+    empty, with its confirmation, while the renamed rows were proposed again as a new series. The rows
+    still point at their series until reconciliation runs, so this is the one moment the series can
+    follow them. It is the full scan's re-derivation narrowed to the scope, and it changes a key only
+    where members say so: a series with none keeps its key here.
+
+    Transfer series are excluded, here and in the full scan: their `payee_key` is a synthetic account-pair
+    identity, not a name, so re-deriving it from member descriptors would overwrite the one thing about
+    them that deliberately does not depend on descriptors."""
+    if not payee_keys:
+        return set()
+    marks = ",".join("?" * len(payee_keys))
+    moved_to: set[str] = set()
+    for r in conn.execute(
+        f"SELECT id, payee_key FROM recurring_series"
+        f" WHERE counterpart_account_id IS NULL AND payee_key IN ({marks})",
+        tuple(payee_keys),
+    ).fetchall():
+        new_key = _member_payee_key(conn, r["id"])
+        if new_key and new_key != r["payee_key"]:
+            conn.execute("UPDATE recurring_series SET payee_key = ? WHERE id = ?", (new_key, r["id"]))
+            moved_to.add(new_key)
+    return moved_to
+
+
 def scan_and_store(conn: sqlite3.Connection, *, window_months: int = _WINDOW_MONTHS_DEFAULT,
                    payee_keys: set[str] | None = None) -> dict:
     """Idempotent rebuild. Rewrites auto+unconfirmed series from a fresh scan while preserving manual,
@@ -1249,9 +1330,9 @@ def scan_and_store(conn: sqlite3.Connection, *, window_months: int = _WINDOW_MON
     only the rows those steps can match. That is the cheap path every owed rescan takes
     (`settle_owed_rescans`): reprocess only the payees a write touched instead of the whole ledger. It is
     correct because detection groups by payee (so a scoped pool yields the same per-payee result) and
-    `reconcile_series` never disturbs out-of-scope rows. The one thing a scoped pass skips is the
-    payee-key re-derivation below — a global normalization-repair step the daily full-scan catch-up owns —
-    so a scoped pass trusts the stored keys.
+    `reconcile_series` never disturbs out-of-scope rows. A scoped pass re-derives the payee key only for
+    the series in its scope (`_follow_renamed_members`), so a rename carries a series to its rows' new
+    name; re-deriving every series, the normalization repair, is the daily full-scan catch-up's.
 
     Three things are deliberate exceptions to scoping by payee, because their membership is not decided
     by one. **Movements**: their identity is two accounts, so every money-movement row is read and every
@@ -1273,6 +1354,8 @@ def scan_and_store(conn: sqlite3.Connection, *, window_months: int = _WINDOW_MON
     if payee_keys is not None:
         owed_series = {k[len(_SERIES_OWED_PREFIX):] for k in payee_keys if k.startswith(_SERIES_OWED_PREFIX)}
         payee_keys = {k for k in payee_keys if not k.startswith(_SERIES_OWED_PREFIX)}
+    if payee_keys is not None:
+        payee_keys = payee_keys | _follow_renamed_members(conn, payee_keys)
     ref_now = _reference_now(conn, window_months)
     full_pool = _pool_rows(conn, window_months) if payee_keys is None else None
     # Movements between two tracked accounts are detected first, and always over every money-movement row
@@ -1324,24 +1407,12 @@ def scan_and_store(conn: sqlite3.Connection, *, window_months: int = _WINDOW_MON
     # owns, so a change to the normalization (or to name resolution) can't strand an existing series
     # with a stale key that no longer matches the pool. Derived from members, not the (editable) display
     # name, so renaming a series never breaks its matching. Suppressed series own no rows, so they fall
-    # back to their display name. Skipped on a scoped pass (it is a global repair; the full catch-up
-    # owns it), which therefore matches series by their stored key.
+    # back to their display name. A scoped pass did its narrower share of this before loading its pool.
     if payee_keys is None:
-        # Transfer series are excluded: their `payee_key` is a synthetic account-pair identity, not a
-        # name, so re-deriving it from member descriptors would overwrite the one thing about them that
-        # deliberately does not depend on descriptors.
         for r in conn.execute(
             "SELECT id, display_name FROM recurring_series WHERE counterpart_account_id IS NULL"
         ).fetchall():
-            names = [
-                resolve_txn_name(m["merchant_name"], m["display_name"], m["raw_name"])
-                for m in conn.execute(
-                    "SELECT merchant_name, display_name, raw_name FROM txn WHERE recurring_series_id = ? AND trashed_at IS NULL",
-                    (r["id"],),
-                ).fetchall()
-            ]
-            keys = [k for k in (_normalize_payee(n) for n in names) if k]
-            new_key = Counter(keys).most_common(1)[0][0] if keys else _normalize_payee(r["display_name"] or "")
+            new_key = _member_payee_key(conn, r["id"]) or _normalize_payee(r["display_name"] or "")
             if new_key:
                 conn.execute("UPDATE recurring_series SET payee_key = ? WHERE id = ?", (new_key, r["id"]))
 

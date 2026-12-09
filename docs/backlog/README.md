@@ -66,9 +66,8 @@ one file, not scan a monolith for the paragraph that applies.
 
 ## Ledger, rules and reporting
 
-- [Recurring page: a cadence bug, unscheduled transfers, and speed](recurring-detection.md) — a stopped
-  subscription can get the wrong schedule; transfers on no schedule are shown nowhere; edits slow down as
-  the ledger grows.
+- [Recurring page: unscheduled transfers, and speed](recurring-detection.md) — transfers on no schedule
+  are shown nowhere; edits slow down as the ledger grows.
 - [Reports by when the money actually left the bank](cash-basis-reporting.md) — a second date on card
   purchases, the date the card payment covered them.
 - [A cash-flow Trends view whose two charts agree](cash-flow-trends-view.md) — the yearly and monthly

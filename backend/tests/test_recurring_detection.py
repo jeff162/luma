@@ -173,6 +173,17 @@ class RecurringDetectionTests(unittest.TestCase):
         self._scan()
         self.assertEqual(self._series(), [])
 
+    def test_a_monthly_charge_that_stopped_is_not_rescued_at_a_slower_cadence(self):
+        # Monthly for fifteen charges, the newest 336 days ago. Every sixth charge is at a lower price, so
+        # those three alone read as a semiannual rhythm that the period-relative recency test still passes.
+        gaps = [336] + [28, 34, 30, 31, 29, 30] * 2 + [32, 30]
+        amounts = [10.0 if i % 6 == 0 else 50.0 for i in range(len(gaps))]
+        self._add_irregular(payee="Gym", category="Streaming", gaps=gaps, amounts=amounts)
+        # The scan's "now" is the ledger's newest charge, so something has to be current.
+        self._add_series(payee="Netflix", category="Streaming", count=12, period_days=30, amount=15.99)
+        self._scan()
+        self.assertEqual([s["payee_key"] for s in self._series()], ["netflix"])
+
     def test_scan_is_idempotent_and_preserves_confirmation(self):
         self._add_series(payee="Netflix", category="Streaming", count=12, period_days=30, amount=15.99)
         self._scan()

@@ -345,6 +345,25 @@ class RecurringRescanOnEditTests(unittest.TestCase):
         self.assertEqual(self._members_of("Streamly"), 0, "the group they left is gone")
         self.assertEqual(self._members_of("Streamly Video"), 6, "and the group they joined has them")
 
+    def test_a_confirmed_series_follows_its_rows_through_a_rule_rename(self):
+        # Matched by its stored key, a confirmed series was left empty by a rename while the renamed rows
+        # were proposed again as a new, unconfirmed series.
+        ids = self._monthly(payee="Streamly", category="Misc", count=6, amount=-15.99)
+        self._scan()
+        series_id = self._series_id_of(ids[0])
+        with self._use_db_path():
+            with get_db() as conn:
+                conn.execute("UPDATE recurring_series SET confirmed = 1 WHERE id = ?", (series_id,))
+
+        rule_id = self._rule(keyword="streamly", clean_name="Streamly Video")
+        with self._use_db_path():
+            apply_rule(rule_id)
+            with get_db() as conn:
+                live = conn.execute("SELECT id FROM recurring_series WHERE status != 'suppressed'").fetchall()
+
+        self.assertEqual({self._series_id_of(i) for i in ids}, {series_id})
+        self.assertEqual([r["id"] for r in live], [series_id], "no second series under the new name")
+
     def test_trashing_a_rule_with_reconcile_rescans_the_rows_it_reverted(self):
         # Delete-with-reconcile recategorizes through `recategorize_all` directly rather than through the
         # endpoint that owns the scan, so it needs the rescan of its own.

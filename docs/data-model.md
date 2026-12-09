@@ -1419,12 +1419,18 @@ Detection is `backend/services/recurring_detection.py`; the API is `backend/rout
 - **The payee is the name the row shows**, `display_name` first, then normalized (lower-cased,
   punctuation to spaces, trailing store numbers and domain endings dropped). A rename or a rule's
   `clean_name` therefore groups a vendor's spellings.
-- **`payee_key` is derived**, rebuilt from the current members' names on every full scan, so a
-  normalization change cannot strand a series. It comes from the members and not the editable label.
+- **`payee_key` is derived** from the current members' names and not the editable label: every full scan
+  rebuilds it for every series, so a normalization change cannot strand one, and a scoped scan rebuilds it
+  for the series in its scope before matching, while the renamed rows still point at it, so a series
+  follows its rows through a rename.
 - **The label** is a rule-authored name if the members have one, else the most common name still
   appearing recently, else the newest member's. A user rename persists and does not affect matching.
 - **Timing regularity is the primary signal.** A high-volume irregular payee scores itself out through
   gap variance, with no name blocklist.
+- **A group that has gone quiet gets no series, not a slower one.** Recency is measured in periods, so
+  the same stale charges read at a longer cadence pass a test they failed at the right one. When a
+  group's rhythm is declined only for staleness, the amount-cluster fallback is not tried, since every
+  cluster is at least as old as the group (`_declined_as_stale`).
 
 ### Amount
 
@@ -1478,6 +1484,9 @@ manually created series are always `variable`; for a rule-backed one the rule ow
   `status='active'` series wholesale. Manual (`source='manual'`), confirmed and suppressed series are
   user-owned and never overwritten. Confirm, suppress, edit, manual create, pin and exclude all make a
   series user-owned.
+- **A user-owned series' cadence is never re-derived.** A scan rewrites its counts, amounts,
+  `last_txn_date` and `next_due_date` from the rows it owns (`_write_series_stats`), never `cadence` or
+  `period_days`: confirming adopts the schedule along with the series.
 - **A candidate matching a user-owned identity is not proposed.** The identity is
   `(payee_key, category_id, account_id, price point)`. A component NULL on either side matches
   anything: category is derived from member rows, which keep being recategorized, so a decision made
@@ -1593,12 +1602,8 @@ and the category.
   them.
 - The transfer pass reads every money-movement row in the window even on a scoped scan.
 
-Two obstacles, both tracked in [`backlog/recurring-detection.md`](backlog/recurring-detection.md):
+One obstacle, tracked in [`backlog/recurring-detection.md`](backlog/recurring-detection.md):
 
-- **Recency is measured in periods, which biases a stale series' cadence long.** `_score` discards a
-  reading whose last charge is more than three periods old, after the cadence is proposed, so a longer
-  proposed period passes more easily. Confirmation then freezes the cadence:
-  `_write_series_stats` never rewrites `cadence` / `period_days`.
 - **A pair that is not a series is shown nowhere.** Pairing is derived per scan and not stored, so no
   other surface can ask whether a row is half of a transfer.
 
@@ -3463,8 +3468,8 @@ and owed decisions*.
 - **Marketplace enrichment remainder**: AZAD ingestion ergonomics, re-deriving enrichment from stored
   raw values, the column-centric mapping rework, and hand-mapping an AZAD layout Luma cannot read.
   → [`backlog/amazon-paypal-improvements.md`](backlog/amazon-paypal-improvements.md)
-- **Recurring detection**: the pool-load cost of a scoped scan, the long-cadence bias on stale series,
-  and showing a transfer pair that is not a series.
+- **Recurring detection**: the pool-load cost of a scoped scan, and showing a transfer pair that is not
+  a series.
   → [`backlog/recurring-detection.md`](backlog/recurring-detection.md)
 - **Dedupe follow-ups**, including the prefix-stripping item and a duplicate-resolution history.
   → [`backlog/duplicate-detection-improvements.md`](backlog/duplicate-detection-improvements.md)
