@@ -947,7 +947,8 @@ passwordless install can still hold vault-encrypted tokens.
 
 Provider access tokens are protected at rest by a **multi-wrap envelope vault**
 (`backend/services/crypto_service.py`). Why custody has this shape is in `security-model.md` → *Secret
-custody*; this section is the mechanism.
+custody*; this section is the mechanism. The vault's endpoints are `backend/routers/vault.py`, mounted
+under `/auth/vault` beside the sign-in router.
 
 - **One workspace Data Encryption Key (DEK)** encrypts every per-connection secret
   (`connection.credential_enc`) and every app-level provider secret (`provider_config.secret_enc`).

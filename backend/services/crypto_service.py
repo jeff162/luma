@@ -1566,7 +1566,7 @@ def rotate_dek(user_id: str, *, reason: str) -> dict:
 # the slot is self-verifying. Checking a signature on top would mean storing credential public keys and
 # running challenge state to prove something already proven, and would pull in a WebAuthn library to do
 # it. What the browser must genuinely provide is a secure context, which is a transport question and is
-# enforced where transport is known (see `routers/auth.py`).
+# enforced where transport is known (see `routers/vault.py`).
 
 def new_passkey_salt() -> str:
     """A fresh PRF input for a registration about to happen.
