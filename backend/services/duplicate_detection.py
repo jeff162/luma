@@ -1290,7 +1290,11 @@ class DedupeContext:
     # on. What lets Rule 1 recognise a source account the export has since renamed, or one a
     # single-account source never named at all.
     own_source_coverage_by_account: dict = field(default_factory=dict)
+    # Terminal-day candidates by the source account they came from: a non-empty source label, or (like
+    # `own_source_coverage_by_account`) the account the importing data source's earlier files landed on.
+    # An empty label names no source account, so a candidate with one is keyed only by its scope.
     terminal_day_candidates_by_csv_day: dict = field(default_factory=dict)
+    own_source_terminal_candidates_by_account_day: dict = field(default_factory=dict)
     terminal_day_candidates_by_scope_day: dict = field(default_factory=dict)
     accounts_with_prior_history: set = field(default_factory=set)
     explicit_alias_csv_values: set = field(default_factory=set)
@@ -1307,6 +1311,14 @@ class DedupeContext:
     # exposing it here keeps that one definition of "what scope is this row in" rather than letting
     # each ingestion path re-derive it.
     scope_id_for: Optional[Callable[[Optional[str], str], Optional[str]]] = None
+
+    def same_source_terminal_candidates(self, csv_value: str, receiving_account_id: str, day: str) -> list[dict]:
+        """The terminal-day candidates on `day` that came from this row's own source account: its label, when
+        it has one, or the importing data source's earlier files on the receiving account."""
+        by_label = self.terminal_day_candidates_by_csv_day.get((csv_value, day), []) if csv_value else []
+        by_account = self.own_source_terminal_candidates_by_account_day.get((receiving_account_id, day), [])
+        seen = {c["id"] for c in by_label}
+        return [*by_label, *(c for c in by_account if c["id"] not in seen)]
 
 
 @dataclass
@@ -1845,8 +1857,9 @@ def evaluate_duplicate(
     terminal_day_reconciled = False
     if context.coverage_strategy_enabled:
         same_source = [c for d in row_dates
-                       for c in context.terminal_day_candidates_by_csv_day.get((csv_value, d), [])
+                       for c in context.same_source_terminal_candidates(csv_value, receiving_account_id, d)
                        if _available(c)]
+        same_source_ids = {c["id"] for c in same_source}
         receiving_account_is_known = (
             receiving_account_id in context.accounts_with_prior_history
             or csv_value in context.explicit_alias_csv_values
@@ -1857,16 +1870,21 @@ def evaluate_duplicate(
              if _available(c)]
             if receiving_account_is_known else []
         )
-        terminal_day_reconciled = bool(same_source) or any(
-            c.get("csv_value") != csv_value for c in scope_terminal
-        )
+        # The scope's candidates from another source account. With no label on either side the label
+        # cannot tell them apart, so what is not this source's by `same_source_terminal_candidates` is
+        # another's — the same reading Rule 2 gives an empty label.
+        other_source_terminal = [
+            c for c in scope_terminal
+            if c["id"] not in same_source_ids and (c.get("csv_value") != csv_value or not csv_value)
+        ]
+        terminal_day_reconciled = bool(same_source) or bool(other_source_terminal)
         if terminal_day_reconciled:
             matched_term = match_terminal_day_candidate(
                 same_source, content_hash=content_hash, amount=amount, incoming_merchant=incoming_merchant,
             )
             if not matched_term:
                 matched_term = match_terminal_day_candidate(
-                    [c for c in scope_terminal if c.get("csv_value") != csv_value],
+                    other_source_terminal,
                     content_hash=content_hash, amount=amount, incoming_merchant=incoming_merchant,
                 )
             if matched_term:
@@ -1875,7 +1893,7 @@ def evaluate_duplicate(
                     matched=candidate_summary(matched_term),
                     reason=(
                         "Matches a remaining transaction from the terminal covered day in an earlier import"
-                        + (" for this source account" if matched_term.get("csv_value") == csv_value
+                        + (" for this source account" if matched_term["id"] in same_source_ids
                            else " in this account scope")
                     ),
                     terminal_day_reconciled=True,
@@ -2026,6 +2044,7 @@ def build_dedupe_context(
     import_coverage_by_scope_id: dict[str, list[dict]] = {}
     own_source_coverage_by_account: dict[str, list[dict]] = {}
     terminal_day_candidates_by_csv_day: dict[tuple[str, str], list[dict]] = {}
+    own_source_terminal_candidates_by_account_day: dict[tuple[str, str], list[dict]] = {}
     terminal_day_candidates_by_scope_day: dict[tuple[str, str], list[dict]] = {}
     accounts_with_prior_history: set[str] = set()
 
@@ -2259,7 +2278,8 @@ def build_dedupe_context(
                 "scope_id": terminal_meta.get("scope_id"),
                 "_consumed": False,
             }
-            terminal_day_candidates_by_csv_day.setdefault((csv_value, row["date"]), []).append(candidate)
+            if csv_value:
+                terminal_day_candidates_by_csv_day.setdefault((csv_value, row["date"]), []).append(candidate)
             if terminal_meta.get("scope_id"):
                 terminal_day_candidates_by_scope_day.setdefault(
                     (terminal_meta["scope_id"], row["date"]), []
@@ -2326,6 +2346,7 @@ def build_dedupe_context(
                 terminal_batch_lookup[(entry["batch_id"], csv_value, soft_date)] = {
                     "batch_id": entry["batch_id"], "csv_value": csv_value,
                     "terminal_date": terminal_date, "scope_id": scope_id,
+                    "own_source_account": own_source_account,
                 }
                 terminal_dates.add(soft_date)
             terminal_batch_ids.add(entry["batch_id"])
@@ -2366,7 +2387,11 @@ def build_dedupe_context(
                 "scope_id": terminal_meta.get("scope_id"),
                 "_consumed": False,
             }
-            terminal_day_candidates_by_csv_day.setdefault((csv_value, row["date"]), []).append(candidate)
+            if csv_value:
+                terminal_day_candidates_by_csv_day.setdefault((csv_value, row["date"]), []).append(candidate)
+            if terminal_meta.get("own_source_account"):
+                own_source_terminal_candidates_by_account_day.setdefault(
+                    (str(row["account_id"] or ""), row["date"]), []).append(candidate)
             if terminal_meta.get("scope_id"):
                 terminal_day_candidates_by_scope_day.setdefault((terminal_meta["scope_id"], row["date"]), []).append(candidate)
 
@@ -2379,6 +2404,7 @@ def build_dedupe_context(
         import_coverage_by_scope_id=import_coverage_by_scope_id,
         own_source_coverage_by_account=own_source_coverage_by_account,
         terminal_day_candidates_by_csv_day=terminal_day_candidates_by_csv_day,
+        own_source_terminal_candidates_by_account_day=own_source_terminal_candidates_by_account_day,
         terminal_day_candidates_by_scope_day=terminal_day_candidates_by_scope_day,
         accounts_with_prior_history=accounts_with_prior_history,
         explicit_alias_csv_values=alias_values,

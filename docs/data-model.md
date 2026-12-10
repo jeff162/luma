@@ -2120,12 +2120,18 @@ on the bank.
   `terminal_window_days`), and are registered before the coverage computation returns for a connection
   whose range lies inside its own lag.
 - **A source that does not outrun its own lag covers nothing.** Its rows still reconcile one-to-one.
+- **A candidate is the row's own source's when it carries the row's non-empty label, or came from the
+  importing data source's earlier file on the receiving account** (`same_source_terminal_candidates`), as
+  for Rule 1. An empty label names no source account, so another file without an account column is
+  another source, reached only through the account scope and only when the receiving account has history
+  there. Read by label alone, every such file on every account was one source, and a same-amount row on
+  another account's terminal day was refused.
 
 **A revised amount is a correction** (`match_terminal_amount_revision`). Rule 5 pairs on exact hash,
 then on amount; a row whose amount moved matches neither. The `(source, date, descriptor)` group is
 reconciled as a set: equal amounts pair off first, and a lone leftover on each side is a revision. The
 held row is updated in place (amount and `content_hash`), so the user's edits stay. It is same-source
-only, and the row is not re-homed to the correcting batch, so undoing that import leaves the corrected
+only, by the reading above, and the row is not re-homed to the correcting batch, so undoing that import leaves the corrected
 amount.
 
 **Candidates shown for a coverage reject** (`_display_candidates`) are filtered after the verdict. A

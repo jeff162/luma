@@ -3892,7 +3892,8 @@ class _RowImporter:
         this import corrected a row it did not create, and undoing it should not delete that row."""
         if not (self.dedupe_context.coverage_strategy_enabled and incoming.raw_desc):
             return False
-        candidates = self.dedupe_context.terminal_day_candidates_by_csv_day.get((incoming.csv_val, incoming.date), [])
+        candidates = self.dedupe_context.same_source_terminal_candidates(
+            incoming.csv_val, incoming.account["id"], incoming.date)
         revised = match_terminal_amount_revision(
             [candidate for candidate in candidates if not self._refuted(candidate["id"], incoming)],
             amount=incoming.amount,
