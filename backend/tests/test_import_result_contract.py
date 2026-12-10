@@ -18,6 +18,8 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
+from fastapi import HTTPException
+
 from backend.db.database import get_db, init_db, reset_current_db_path, set_current_db_path
 from backend.routers.import_export.core import run_import_core
 from backend.runtime_config import app_name
@@ -91,7 +93,7 @@ class ImportResultContractTests(unittest.TestCase):
         finally:
             reset_current_db_path(token)
 
-    def _import(self, text: str, *, filename: str, **extra) -> dict:
+    def _import(self, text: str, *, filename: str, conn=None, **extra) -> dict:
         cfg = {
             "account_map": {"Checking": "acc-chk", "Card": "acc-card"},
             "column_map": {
@@ -106,7 +108,7 @@ class ImportResultContractTests(unittest.TestCase):
             **extra,
         }
         with self._use_db_path():
-            return run_import_core(text, cfg, filename=filename)
+            return run_import_core(text, cfg, filename=filename, conn=conn)
 
     def _stored(self, batch_id: str) -> dict:
         """Everything the import wrote for `batch_id`, with generated ids replaced by stable names."""
@@ -274,6 +276,24 @@ class ImportResultContractTests(unittest.TestCase):
                 ("Savings", "2026-02-15", 1250.0),
             ],
         })
+
+    def test_a_refused_import_writes_nothing_inside_a_callers_transaction(self):
+        # A refusal does not roll back a transaction the caller owns, so the import refuses before it
+        # writes anything — here, before creating the account its config asks for.
+        self._import(EARLIER, filename="earlier.csv")
+        new_savings = [{"csv_value": "Savings", "name": "Savings", "type": "depository"}]
+        for refusal, status, extra in (
+            ("account not found", 400, {"account_id": "no-such-account"}),
+            ("already imported", 409, {}),
+        ):
+            with self.subTest(refusal=refusal):
+                with self._use_db_path(), get_db() as conn:
+                    with self.assertRaises(HTTPException) as caught:
+                        self._import(EARLIER, filename="again.csv", conn=conn, new_accounts=new_savings, **extra)
+                self.assertEqual(caught.exception.status_code, status)
+                with get_db(str(self.db_path)) as conn:
+                    names = [row["name"] for row in conn.execute("SELECT name FROM account ORDER BY name")]
+                self.assertEqual(names, ["Card", "Checking"])
 
     def test_a_single_account_file_stops_at_its_footer(self):
         # Without an account column every row has an account, so the footer is found by its dates instead.

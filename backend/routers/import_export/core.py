@@ -40,7 +40,7 @@ import re
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Request
 from fastapi.responses import JSONResponse
@@ -3126,26 +3126,44 @@ def run_import_core(text: str, cfg: dict, *, filename: str = "upload.csv", conn=
     return run_import_parsed(parse_csv_text(text), cfg, filename=filename, conn=conn, on_progress=on_progress)
 
 
-def run_import_parsed(
-    parsed: ParsedFile, cfg: dict, *, filename: str = "upload.csv", conn=None, on_progress=None,
-) -> dict:
-    """Core import logic, independent of HTTP/multipart and of the file's format. Given what a front end
-    parsed and a config dict, it creates/resolves accounts, inserts + dedupes + categorizes
-    transactions, writes the batch and its account-coverage rows, runs the post-import suspect sweep,
-    and returns the result summary. A caller may pass its own `conn` to run inside an existing
-    transaction (the demo loader does, so its owners/accounts/profiles are visible to the import and
-    everything commits together); when omitted, the core opens and commits its own. `on_progress`, when
-    given, is called `(rows_done, rows_total)` as the row loop advances — the setup before it (the dedupe
-    context) and the passes after it are not counted."""
-    file_content_hash = parsed.content_hash
-    all_lines = parsed.lines
-    headers = parsed.headers
+@dataclass(frozen=True)
+class _ImportConfig:
+    """What one import was asked to do: the config dict and the parsed file's own facts, read once.
+
+    Built before anything is opened, so a config that cannot be honoured is refused before the import
+    touches the ledger. The data source and the category mapping are not here because the import resolves
+    them against the ledger (`run_import_parsed`)."""
+    is_paypal: bool
+    skip_rows: int
+    column_map: dict
+    col: ColumnMap
+    date_format: str
+    amount_convention: str
+    decimal_separator: str
+    apply_categorization: bool
+    enrich_from_source: bool
+    use_imported_categories: bool
+    imported_category_settings: dict
+    account_id: str | None
+    single_account_new: dict | None
+    category_assignments: dict
+    account_map: dict
+    skip_set: set
+    new_accounts: list
+    coverage_strategy_enabled: bool
+    text_strategy_enabled: bool
+    profile_id: str | None
+    replace_batch_id: str | None
+    statement_snapshot: dict | None
+    # Resolved once per import rather than per row: the policy is a property of the source, and reading it
+    # inside the loop would invite a future edit that varies it by row.
+    reject_zero_amount_rows: bool
+
+
+def _read_import_config(parsed: ParsedFile, cfg: dict) -> _ImportConfig:
+    """Read an import's config dict. Refuses an unknown decimal separator (400) and writes nothing."""
     is_paypal = parsed.source_kind == PAYPAL_SOURCE_KIND
-
-    skip_rows = int(cfg.get("skip_rows", 0))
-    data_rows = parsed.rows[skip_rows:]
-
-    cm_dict       = cfg.get("column_map", {})
+    cm_dict = cfg.get("column_map", {})
     col = ColumnMap(
         date        = cm_dict.get("date", ""),
         amount      = cm_dict.get("amount"),
@@ -3164,62 +3182,507 @@ def run_import_parsed(
     )
     # A recognized PayPal file always carries its Transaction ID, the identifier the activity CSV and the
     # monthly statement share, so it is read whether or not the saved mapping names it — the same footing
-    # as the forced evidence columns below.
+    # as the forced evidence columns.
     if is_paypal and not col.transaction_id:
         col.transaction_id = next(
-            (str(header).strip() for header in headers if _clean_header_key(header) in _PAYPAL_TRANSACTION_ID_HEADERS),
+            (str(header).strip() for header in parsed.headers
+             if _clean_header_key(header) in _PAYPAL_TRANSACTION_ID_HEADERS),
             None,
         )
-
-    date_format       = cfg.get("date_format", "%m/%d/%Y")
-    amount_convention = cfg.get("amount_convention", "single_signed")
     # Absent from every config written before sources stated it, all of which were read point-decimal.
     decimal_separator = cfg.get("decimal_separator") or DECIMAL_POINT
     if decimal_separator not in DECIMAL_SEPARATORS:
         raise HTTPException(status_code=400, detail=f"Unknown decimal separator: {decimal_separator!r}")
-    apply_cat         = bool(cfg.get("apply_categorization", True))
-    enrich_from_source = bool(cfg.get("enrich_from_source", False))
-    use_imported_categories = bool(cfg.get("use_imported_categories", False))
-    imported_category_settings = _get_imported_category_settings(cfg)
-    account_id        = cfg.get("account_id") or None
-    single_account_new = cfg.get("single_account_new") or None
-    category_assignments_cfg = cm_dict.get("category_assignments") or {}
-    account_map_cfg   = cfg.get("account_map") or {}
-    skip_accounts_cfg = cfg.get("skip_accounts") or []
-    new_accounts_cfg  = cfg.get("new_accounts") or []
-    duplicate_strategies_cfg = safe_json_dict(cfg.get("duplicate_strategies"))
-    coverage_strategy_enabled = duplicate_strategies_cfg.get(COVERAGE_DUPLICATE_STRATEGY_KEY, True) is not False
-    text_strategy_enabled = duplicate_strategies_cfg.get(TEXT_DUPLICATE_STRATEGY_KEY, True) is not False
-    profile_id        = cfg.get("profile_id") or None
-    replace_batch_id  = cfg.get("replace_batch_id") or None
+    duplicate_strategies = safe_json_dict(cfg.get("duplicate_strategies"))
+    return _ImportConfig(
+        is_paypal=is_paypal,
+        skip_rows=int(cfg.get("skip_rows", 0)),
+        column_map=cm_dict,
+        col=col,
+        date_format=cfg.get("date_format", "%m/%d/%Y"),
+        amount_convention=cfg.get("amount_convention", "single_signed"),
+        decimal_separator=decimal_separator,
+        apply_categorization=bool(cfg.get("apply_categorization", True)),
+        enrich_from_source=bool(cfg.get("enrich_from_source", False)),
+        use_imported_categories=bool(cfg.get("use_imported_categories", False)),
+        imported_category_settings=_get_imported_category_settings(cfg),
+        account_id=cfg.get("account_id") or None,
+        single_account_new=cfg.get("single_account_new") or None,
+        category_assignments=cm_dict.get("category_assignments") or {},
+        account_map=cfg.get("account_map") or {},
+        skip_set=set(cfg.get("skip_accounts") or []),
+        new_accounts=cfg.get("new_accounts") or [],
+        coverage_strategy_enabled=duplicate_strategies.get(COVERAGE_DUPLICATE_STRATEGY_KEY, True) is not False,
+        text_strategy_enabled=duplicate_strategies.get(TEXT_DUPLICATE_STRATEGY_KEY, True) is not False,
+        profile_id=cfg.get("profile_id") or None,
+        replace_batch_id=cfg.get("replace_batch_id") or None,
+        statement_snapshot=cfg.get(STATEMENT_SNAPSHOT_KEY) or None,
+        reject_zero_amount_rows=rejects_zero_amount(zero_amount_policy_for_source(parsed.source)),
+    )
 
-    batch_id = str(uuid.uuid4())
-    imported = 0
-    skipped  = 0
-    deduped  = 0
-    updated  = 0
-    ignored  = 0
-    errors   = []
-    row_results = []
-    imported_category_counts: dict[str, int] = {}
-    invalid_row_context_lines = None
-    invalid_row_context_start_line = None
-    invalid_rows_suspected = False
-    invalid_rows_message = None
-    zero_amount_rows = []
-    currency_rows = []
+
+@dataclass
+class _ImportRun:
+    """What one import has done so far: its counts and the rows it reports. It outlives the import's
+    transaction, since the passes after it and the response read it once the rows have committed."""
+    # None once an import that added nothing has deleted its batch.
+    batch_id: str | None = field(default_factory=lambda: str(uuid.uuid4()))
+    imported: int = 0
+    skipped: int = 0
+    deduped: int = 0
+    updated: int = 0
+    ignored: int = 0
+    errors: list = field(default_factory=list)
+    row_results: list = field(default_factory=list)
+    imported_category_counts: dict[str, int] = field(default_factory=dict)
+    zero_amount_rows: list = field(default_factory=list)
+    currency_rows: list = field(default_factory=list)
+    validation_error_rows: list = field(default_factory=list)
+    account_skipped_rows: list = field(default_factory=list)
+    duplicate_rows: list = field(default_factory=list)
     # Each account's `(date, amount, balance)` in file order, for a file whose balance column is mapped:
     # every row the file counts against the account, whatever dedupe then makes of it, since a balance
     # describes the account rather than the row.
-    balance_rows: dict[str, list] = {}
-    balance_unreadable = 0
-    # Resolved once per import rather than per row: the policy is a property of the source, and reading it
-    # inside the loop would invite a future edit that varies it by row.
-    reject_zero_amount_rows = rejects_zero_amount(zero_amount_policy_for_source(parsed.source))
-    validation_error_rows = []
-    account_skipped_rows = []
-    duplicate_rows = []
-    skip_set = set(skip_accounts_cfg)
+    balance_rows: dict[str, list] = field(default_factory=dict)
+    balance_unreadable: int = 0
+    # csv_value -> {account_id, count, coverage_dates}, written as the batch's coverage rows.
+    batch_account_stats: dict[str, dict] = field(default_factory=dict)
+    skip_counts: dict = field(default_factory=dict)
+    batch_terminal_date: str | None = None
+    # Id matches that restate a held row, pruned from the report like the ladder's own restatements.
+    id_restatement_rows: set[int] = field(default_factory=set)
+    # The newest transaction date each rule supplies an effect for, flushed after the row loop so imports
+    # keep category_rule.last_effect_date current (drives the stale-rule cleanup).
+    rule_effect_dates: dict = field(default_factory=dict)
+
+    def note_terminal_date(self, date: str) -> None:
+        """Count a dated row toward the newest date the file reaches, which bounds its coverage."""
+        if not self.batch_terminal_date or date > self.batch_terminal_date:
+            self.batch_terminal_date = date
+
+
+@dataclass
+class _FooterDetector:
+    """Spots the trailing text many exports end with: five unreadable rows in a row are taken as the
+    file's footer rather than as transactions, and the import stops there.
+
+    A streak's first row is remembered so the rows it reported can be withdrawn as a block once it is
+    judged a footer; any readable row ends the streak."""
+    headers: list
+    col: ColumnMap
+    row_count: int
+    consecutive: int = 0
+    start_index: int | None = None       # into the run's `errors` and `validation_error_rows`
+    start_data_index: int | None = None  # into the file's data rows
+    start_row: int | None = None         # the file's own row number
+
+    def reset(self) -> None:
+        self.consecutive = 0
+        self.start_index = None
+        self.start_data_index = None
+        self.start_row = None
+
+    def record_error(self, run: _ImportRun, row, row_num: int, reason: str, row_index: int) -> tuple[bool, int]:
+        """Report an unreadable row. Returns whether the streak is now a footer, and how many rows follow."""
+        if self.consecutive == 0:
+            self.start_index = len(run.errors)
+            self.start_data_index = row_index
+            self.start_row = row_num
+        self.consecutive += 1
+        run.errors.append({"row": row_num, "reason": reason})
+        run.validation_error_rows.append(
+            _rejected_row_entry(row_num, VALIDATION_ERROR_KIND, reason, row, self.headers, self.col)
+        )
+        run.row_results.append({"row": row_num, "status": "error", "reason": reason})
+        run.skipped += 1
+        if self.consecutive >= 5:
+            return True, self.row_count - row_index - 1
+        return False, 0
+
+
+def _account_with_owner(conn, account_id):
+    """An account with its group's owner, which owns the rows written to it."""
+    return conn.execute(
+        f"SELECT a.id, {group_owner_sql('a.id')} AS owner_id, a.name FROM account a WHERE a.id = ?",
+        (account_id,),
+    ).fetchone()
+
+
+def _chosen_import_account(conn, account_id: str | None):
+    """The account a single-account import was pointed at, or None when it names none. Refuses (400) one
+    that does not exist, and writes nothing."""
+    if not account_id:
+        return None
+    account = _account_with_owner(conn, account_id)
+    if not account:
+        raise HTTPException(status_code=400, detail="Account not found")
+    return account
+
+
+def _guard_already_imported(conn, config: _ImportConfig, parsed: ParsedFile, data_rows: list) -> None:
+    """Refuse (409) a file identical to a completed import when it would add nothing. Writes nothing.
+
+    Re-importing an identical file (same content hash) is blocked only when it would add *nothing*. For a
+    plain single-scope file that means always. For an account-column file it means every account this run
+    would import was already imported from the earlier run — the file can still be re-used for accounts
+    that were skipped/not-imported before, so if any such new account is present the import goes ahead,
+    and the already-imported accounts' rows are caught by ordinary row-level dedup (no special handling or
+    warning needed)."""
+    previous_batch = conn.execute(
+        """
+        SELECT id, filename
+        FROM   import_batch
+        WHERE  file_content_hash = ? AND status = 'completed'
+        ORDER  BY imported_at DESC LIMIT 1
+        """,
+        (parsed.content_hash,),
+    ).fetchone()
+    if not previous_batch:
+        return
+    if config.col.account:
+        prior_rows = conn.execute(
+            """
+            SELECT csv_value
+            FROM   import_batch_account
+            WHERE  batch_id = ? AND was_skipped = 0
+            """,
+            (previous_batch["id"],),
+        ).fetchall()
+        previously_imported_values = {
+            str(row["csv_value"] or "").strip()
+            for row in prior_rows
+            if str(row["csv_value"] or "").strip()
+        }
+        present_csv_values = {
+            str(row.get(config.col.account, "")).strip()
+            for row in data_rows
+            if str(row.get(config.col.account, "")).strip()
+        }
+        if (present_csv_values - config.skip_set) - previously_imported_values:
+            return
+    # Structured so a multi-file import can skip this one file and carry on (naming the file it
+    # duplicates), while a single-file import still shows the readable message. `reason` is the stable
+    # code the frontend branches on.
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "message": "This file has already been imported. Undo the earlier import first.",
+            "reason": "already_imported",
+            "already_imported_filename": previous_batch["filename"],
+        },
+    )
+
+
+@dataclass
+class _ImportAccounts:
+    """The accounts an import writes to, created where the config asked for new ones."""
+    conn: Any
+    created_ids: dict             # source value (or "__single_account__") -> the account created for it
+    owner_by_created_id: dict     # created account id -> its group's owner
+    by_source_value: dict         # every source value the file maps, to its account
+    compare_targets: dict[str, str]
+    alias_values: set[str]
+    fallback: Any                 # the account rows go to in a file without an account column
+    _cache: dict = field(default_factory=dict)
+
+    def get(self, account_id):
+        """An account with its owner, read once per import."""
+        if account_id not in self._cache:
+            row = _account_with_owner(self.conn, account_id)
+            self._cache[account_id] = dict(row) if row else None
+        return self._cache[account_id]
+
+
+def _resolve_import_accounts(conn, config: _ImportConfig, default_owner_id, chosen_account) -> _ImportAccounts:
+    """Create the accounts the config asks for and gather every account the import may write to.
+    Writes only: the one refusal about accounts (`_chosen_import_account`) has already been made."""
+    created_account_ids = {}
+    # csv_value → the linked-group root its new account was attached to, so exact-hash matches
+    # resolve across the group. Populated only by a group attachment now: the "compare-only alias"
+    # mapping choice (keep a separate account, but hard-dedupe it against an existing one) was
+    # removed — it had no analogue anywhere else in the app and asserted two accounts were the same
+    # physical account while deliberately keeping them apart. Mapping onto the existing account
+    # expresses that properly; grouping expresses "related but distinct".
+    account_duplicate_compare_targets: dict[str, str] = {}
+    # An explicit alias is the strictly stronger assertion — "this IS that account in another
+    # system" — and is what unlocks the coverage rules. A CSV import can no longer make it (that
+    # was the compare choice); a data connection still can, by mapping a provider account onto an
+    # existing one. Kept as a set rather than inlined so the two ingestion paths keep one shape.
+    explicit_alias_csv_values: set[str] = set()
+    if config.single_account_new:
+        single_name = str(config.single_account_new.get("name", "")).strip()
+        single_type = config.single_account_new.get("type", "depository")
+        # A new account created by a recognized PayPal import is a PayPal wallet — mark its type so the
+        # account-type rule criterion (money movement, and any user rule) covers it. Only when the type
+        # is generic, so an explicit non-generic choice is respected; existing accounts are never touched.
+        if config.is_paypal and single_type in (None, "", "depository", "other"):
+            single_type = "paypal"
+        if single_name:
+            existing = conn.execute(
+                "SELECT id FROM account WHERE LOWER(name) = LOWER(?)", (single_name,)
+            ).fetchone()
+            created_account_ids["__single_account__"] = (
+                existing["id"] if existing
+                else insert_csv_account(conn, single_name, single_type, default_owner_id)
+            )
+    created_from_values, group_roots = create_mapped_new_accounts(conn, config.new_accounts, default_owner_id)
+    created_account_ids.update(created_from_values)
+    account_duplicate_compare_targets.update(group_roots)
+
+    created_account_owner_map = {}
+    if created_account_ids:
+        placeholders = ",".join("?" * len(set(created_account_ids.values())))
+        owner_rows = conn.execute(
+            f"SELECT a.id, {group_owner_sql('a.id')} AS owner_id FROM account a WHERE a.id IN ({placeholders})",
+            list(set(created_account_ids.values())),
+        ).fetchall()
+        created_account_owner_map = {
+            row["id"]: row["owner_id"] for row in owner_rows
+        }
+
+    if chosen_account is None and created_account_ids.get("__single_account__"):
+        chosen_account = _account_with_owner(conn, created_account_ids["__single_account__"])
+    return _ImportAccounts(
+        conn=conn,
+        created_ids=created_account_ids,
+        owner_by_created_id=created_account_owner_map,
+        by_source_value={**config.account_map, **created_account_ids},
+        compare_targets=account_duplicate_compare_targets,
+        alias_values=explicit_alias_csv_values,
+        fallback=chosen_account,
+    )
+
+
+def _open_batch(conn, config: _ImportConfig, *, batch_id: str, parsed: ParsedFile, profile_id,
+                category_assignments: dict, filename: str) -> dict:
+    """Undo the batch being replaced, then write this import's batch row and its data source's updates.
+    Returns the config snapshot, which the batch's summary is added to once the rows are in. Writes only."""
+    if config.replace_batch_id:
+        # The replaced batch's rows go away exactly as they would under Undo, so it takes the same
+        # path: reversing what they did to rows outside the batch, and restoring any row trashed as
+        # a confirmed duplicate of one of them (the twin's "duplicate of that" no longer has a that).
+        undo_batches(conn, [config.replace_batch_id])
+        conn.execute("UPDATE import_batch SET status = 'undone' WHERE id = ?", (config.replace_batch_id,))
+
+    # Snapshot the import decisions up front so undo, review, and batch-resume flows
+    # can reopen the exact mapping context that produced these rows.
+    config_snapshot = {
+        "column_map":          config.column_map,
+        "category_assignments": category_assignments,
+        "account_map":         config.account_map,
+        "skip_accounts":       list(config.skip_set),
+        # Persist the header fingerprint (`ParsedFile.fingerprint`, the one definition the
+        # preview and the watched-folder scan also use) so a data source later created from this
+        # batch can auto-match future files by column structure, matching the "Save as data
+        # source" flow. Older batches imported before this was stored simply won't have it (the
+        # raw header isn't otherwise recoverable).
+        "header_fingerprint":  parsed.fingerprint,
+        "date_format":         config.date_format,
+        "amount_convention":   config.amount_convention,
+        "decimal_separator":   config.decimal_separator,
+        "skip_rows":           config.skip_rows,
+        "apply_categorization":config.apply_categorization,
+        "enrich_from_source":  config.enrich_from_source,
+        "use_imported_categories": config.use_imported_categories,
+        IMPORTED_CATEGORY_SETTINGS_KEY: config.imported_category_settings,
+        "account_id":          config.account_id,
+        "single_account_new":  config.single_account_new,
+        "duplicate_strategies": {
+            COVERAGE_DUPLICATE_STRATEGY_KEY: True,
+            TEXT_DUPLICATE_STRATEGY_KEY: True,
+        },
+        UNKNOWN_SOURCE_FALLBACK_KEY: False,
+    }
+    # What a statement's front end read from the document's own header — the account it is for, the
+    # period it covers — kept so a later statement for the same account can be recognized.
+    if config.statement_snapshot:
+        config_snapshot[STATEMENT_SNAPSHOT_KEY] = config.statement_snapshot
+    # `account_duplicate_compare` is deliberately no longer written into the snapshot. It existed so
+    # the client could restore the compare-only choice into a resumed draft; with that choice gone,
+    # the only thing left in the dict is a group root, which is already durable on the account
+    # (`parent_account_id`) and needs no snapshot to survive. Old batches keep the key harmlessly.
+    conn.execute("""
+        INSERT INTO import_batch
+          (id, profile_id, filename, file_content_hash, row_count, skipped_count, deduped_count, use_imported_categories, config_snapshot, source_kind)
+        VALUES (?, ?, ?, ?, 0, 0, 0, ?, ?, ?)
+    """, (batch_id, profile_id, filename, parsed.content_hash, 1 if config.use_imported_categories else 0, json.dumps(config_snapshot),
+          PAYPAL_SOURCE_KIND if config.is_paypal else None))
+
+    if profile_id:
+        # The batch keeps an immutable replay record, while the linked source learns the layout it
+        # was just shown — so a vendor adding a column costs one dismissed warning rather than
+        # orphaning every later file. Written at the import rather than when the warning was
+        # dismissed: only a completed import proves the source's mapping still reads this file.
+        # A recognized source (PayPal) is excluded because one such source serves two file shapes
+        # — the activity CSV and the PDF statement — and matches on the recognized kind, not on
+        # this value; letting each import claim it would flip the source between them.
+        conn.execute(
+            "UPDATE csv_import_profile SET header_fingerprint = ? WHERE id = ? AND source_kind IS NULL",
+            (parsed.fingerprint, profile_id),
+        )
+
+    if not profile_id:
+        previous_profileless_batches = conn.execute(
+            """
+            SELECT id, config_snapshot
+            FROM   import_batch
+            WHERE  profile_id IS NULL
+              AND  id <> ?
+              AND  status = 'completed'
+            """,
+            (batch_id,),
+        ).fetchall()
+        for prior_batch in previous_profileless_batches:
+            prior_snapshot = safe_json_dict(prior_batch["config_snapshot"])
+            if prior_snapshot.get(UNKNOWN_SOURCE_FALLBACK_KEY):
+                continue
+            prior_snapshot[UNKNOWN_SOURCE_FALLBACK_KEY] = True
+            save_batch_snapshot(conn, prior_batch["id"], prior_snapshot)
+    return config_snapshot
+
+
+class _UnreadableRow(NamedTuple):
+    """A row the import cannot read as a transaction. It counts toward a footer (`_FooterDetector`)."""
+    row_num: int
+    reason: str
+
+
+class _SkippedRow(NamedTuple):
+    """A readable row the import deliberately leaves out, reported under `status` (`_record_skipped_row`)."""
+    row_num: int
+    status: str            # absorbed, hold, currency, zero_amount or skipped_account
+    reason: str | None = None
+    csv_val: str = ""
+    date: str | None = None
+    amount: float | None = None
+
+
+class _ReadRow(NamedTuple):
+    """A row read as a transaction for an account, ready to be matched, categorized and stored."""
+    row_num: int
+    csv_val: str
+    account: dict | None
+    date: str
+    amount: float
+
+
+@dataclass(frozen=True)
+class _RowReader:
+    """Reads each data row into what the import does with it: unreadable, skipped, or a transaction.
+
+    Reads only: what a row's outcome changes is recorded by the caller, so every reason a row can be left
+    out is decided here, in order, before anything about it is written."""
+    parsed: ParsedFile
+    config: _ImportConfig
+    accounts: _ImportAccounts
+    ledger_currency: str
+    type_header: str | None
+
+    def read(self, index: int, row: dict) -> _UnreadableRow | _SkippedRow | _ReadRow:
+        config, col, parsed = self.config, self.config.col, self.parsed
+        row_num = parsed.first_row_number + config.skip_rows + index
+        if config.skip_rows + index in parsed.absorbed_rows:
+            return _SkippedRow(row_num, "absorbed")
+        # A PayPal hold is not a transaction: it changes no balance, and the payment it held for is a
+        # row of its own under another Transaction ID (`is_balance_hold_type`).
+        if config.is_paypal and self.type_header and is_balance_hold_type(row.get(self.type_header)):
+            return _SkippedRow(row_num, "hold")
+
+        skip_account_row = False
+        if col.account:
+            csv_val = str(row.get(col.account, "")).strip()
+            skip_account_row = csv_val in config.skip_set
+            row_account_id = self.accounts.by_source_value.get(csv_val)
+            if not skip_account_row and not row_account_id:
+                return _UnreadableRow(row_num, f"No account mapped for '{csv_val}'")
+            acc = self.accounts.get(row_account_id) if row_account_id else None
+        elif self.accounts.fallback:
+            csv_val = ""
+            acc = dict(self.accounts.fallback)
+        else:
+            return _UnreadableRow(row_num, "No account configured")
+        if not skip_account_row and not acc:
+            return _UnreadableRow(row_num, "Account not found")
+
+        raw_date = str(row.get(col.date, "")).strip()
+        parsed_date = parse_date(raw_date, config.date_format)
+        if not parsed_date:
+            return _UnreadableRow(row_num, f"Invalid date: {raw_date!r}")
+        amount = parse_amount(row, config.amount_convention, col, decimal_separator=config.decimal_separator)
+        if amount is None:
+            return _UnreadableRow(row_num, "Invalid amount")
+
+        # The ledger holds one currency and stores a bare number, so a row the file says is in another
+        # is refused rather than added into every total at face value — the rule a sync applies too
+        # (see `services/ledger_currency.py`). A blank cell states nothing and reads as the ledger's.
+        row_currency = str(row.get(col.currency, "")).strip() if col.currency else ""
+        currency_refusal = parsed.currency_refusals.get(config.skip_rows + index)
+        if currency_refusal is None and row_currency and not currency_matches(self.ledger_currency, row_currency):
+            currency_refusal = f"In {row_currency} — every amount in {app_name()} is {self.ledger_currency}"
+        if currency_refusal:
+            return _SkippedRow(row_num, "currency", currency_refusal, csv_val, parsed_date, amount)
+        # Declared rather than decided here: a $0 row means different things from different sources,
+        # and the rule (plus what goes wrong either way) lives in `services/source_capabilities.py`.
+        # For a CSV it is a pending charge published before it settled, worth nothing for itself: the
+        # settled charge arrives in a later file as a row of its own, while a kept placeholder would
+        # linger as a permanent near-miss for duplicate detection. Refused, and reported on the card
+        # rather than silently discarded.
+        if config.reject_zero_amount_rows and amount == 0:
+            return _SkippedRow(row_num, "zero_amount", ZERO_AMOUNT_REJECTION_REASON, csv_val, parsed_date, amount)
+        if skip_account_row:
+            return _SkippedRow(
+                row_num, "skipped_account", f"Skipped account '{csv_val}'", csv_val, parsed_date, amount)
+        return _ReadRow(row_num, csv_val, acc, parsed_date, amount)
+
+
+def _record_skipped_row(run: _ImportRun, skipped: _SkippedRow, row: dict, headers: list, col: ColumnMap) -> None:
+    """Count a skipped row and report it where its kind is reported."""
+    run.skipped += 1
+    if skipped.status == "currency":
+        run.currency_rows.append(_rejected_row_entry(
+            skipped.row_num, CURRENCY_REJECTION_KIND, skipped.reason, row, headers, col,
+            date=skipped.date, amount=skipped.amount,
+        ))
+    elif skipped.status == "zero_amount":
+        run.zero_amount_rows.append(_rejected_row_entry(
+            skipped.row_num, ZERO_AMOUNT_REJECTION_KIND, skipped.reason, row, headers, col,
+            date=skipped.date, amount=skipped.amount,
+        ))
+    elif skipped.status == "skipped_account":
+        # Counted toward the file's terminal date, as a transaction is and a refused row is not.
+        run.note_terminal_date(skipped.date)
+        run.skip_counts[skipped.csv_val] = run.skip_counts.get(skipped.csv_val, 0) + 1
+        # Captured only up to what can be stored: skipping an account in a large file drops
+        # thousands of rows, and building a cell dict for each one to discard it at the cap
+        # would be the one class of rejection able to cost real memory.
+        if len(run.account_skipped_rows) < MAX_STORED_REJECTED_ROWS:
+            run.account_skipped_rows.append(_rejected_row_entry(
+                skipped.row_num, ACCOUNT_SKIPPED_KIND, skipped.reason, row, headers, col,
+                date=skipped.date, amount=skipped.amount,
+            ))
+    run.row_results.append({"row": skipped.row_num, "status": skipped.status})
+
+
+def run_import_parsed(
+    parsed: ParsedFile, cfg: dict, *, filename: str = "upload.csv", conn=None, on_progress=None,
+) -> dict:
+    """Core import logic, independent of HTTP/multipart and of the file's format. Given what a front end
+    parsed and a config dict, it creates/resolves accounts, inserts + dedupes + categorizes
+    transactions, writes the batch and its account-coverage rows, runs the post-import suspect sweep,
+    and returns the result summary. A caller may pass its own `conn` to run inside an existing
+    transaction (the demo loader does, so its owners/accounts/profiles are visible to the import and
+    everything commits together); when omitted, the core opens and commits its own. `on_progress`, when
+    given, is called `(rows_done, rows_total)` as the row loop advances — the setup before it (the dedupe
+    context) and the passes after it are not counted."""
+    config = _read_import_config(parsed, cfg)
+    run = _ImportRun()
+    all_lines = parsed.lines
+    headers = parsed.headers
+    data_rows = parsed.rows[config.skip_rows:]
+    # Both are resolved inside the transaction: a PayPal import adopts or creates its data source, and a
+    # label mapped onto a category that no longer exists is dropped.
+    profile_id = config.profile_id
+    category_assignments_cfg = config.category_assignments
 
     # Run inside the caller's transaction when one is supplied (demo loader); otherwise own the connection.
     # Kept under its own name because `conn` is rebound below: the post-import sweep, which runs *after*
@@ -3231,22 +3694,29 @@ def run_import_parsed(
         ledger_currency = get_ledger_currency(conn)
         # A PayPal activity CSV records the conversion that paid a foreign payment as rows of its own; the
         # statement front end restates its payments itself, from the conversion it prints on them.
-        if is_paypal and parsed.source == SOURCE_CSV:
+        if config.is_paypal and parsed.source == SOURCE_CSV:
             folded = fold_activity_conversions(
-                parsed.rows, ledger_currency=ledger_currency, decimal_separator=decimal_separator)
+                parsed.rows, ledger_currency=ledger_currency, decimal_separator=config.decimal_separator)
             parsed = replace(
                 parsed, rows=folded.rows, currency_conversions=folded.conversions, absorbed_rows=folded.absorbed)
-            data_rows = parsed.rows[skip_rows:]
+            data_rows = parsed.rows[config.skip_rows:]
+
+        # Every refusal the setup makes comes before it writes anything, so a refused import leaves nothing
+        # behind, including inside a caller's transaction, which a raise here does not roll back.
+        chosen_account = _chosen_import_account(conn, config.account_id)
+        if not config.replace_batch_id:
+            _guard_already_imported(conn, config, parsed, data_rows)
+
         # A recognized PayPal import groups under the single system PayPal data source, so all PayPal
         # imports share one header + one money-movement review. With no source picked, get-or-create it;
         # with a source picked (a hand-created PayPal source), *adopt* it — tag it `source:paypal` so it
         # gets the same treatment (non-deletable, money-movement review) as an auto-created one.
-        if not replace_batch_id and is_paypal:
+        if not config.replace_batch_id and config.is_paypal:
             if profile_id is None:
                 profile_id = _get_or_create_paypal_profile(
-                    conn, header_fingerprint=parsed.fingerprint, column_map=cm_dict,
-                    date_format=date_format, amount_convention=amount_convention,
-                    decimal_separator=decimal_separator,
+                    conn, header_fingerprint=parsed.fingerprint, column_map=config.column_map,
+                    date_format=config.date_format, amount_convention=config.amount_convention,
+                    decimal_separator=config.decimal_separator,
                 )
             else:
                 conn.execute(
@@ -3262,134 +3732,15 @@ def run_import_parsed(
             if category_id in valid_category_ids
         }
 
-        created_account_ids = {}
-        # csv_value → the linked-group root its new account was attached to, so exact-hash matches
-        # resolve across the group. Populated only by a group attachment now: the "compare-only alias"
-        # mapping choice (keep a separate account, but hard-dedupe it against an existing one) was
-        # removed — it had no analogue anywhere else in the app and asserted two accounts were the same
-        # physical account while deliberately keeping them apart. Mapping onto the existing account
-        # expresses that properly; grouping expresses "related but distinct".
-        account_duplicate_compare_targets: dict[str, str] = {}
-        # An explicit alias is the strictly stronger assertion — "this IS that account in another
-        # system" — and is what unlocks the coverage rules. A CSV import can no longer make it (that
-        # was the compare choice); a data connection still can, by mapping a provider account onto an
-        # existing one. Kept as a set rather than inlined so the two ingestion paths keep one shape.
-        explicit_alias_csv_values: set[str] = set()
-        if single_account_new:
-            single_name = str(single_account_new.get("name", "")).strip()
-            single_type = single_account_new.get("type", "depository")
-            # A new account created by a recognized PayPal import is a PayPal wallet — mark its type so the
-            # account-type rule criterion (money movement, and any user rule) covers it. Only when the type
-            # is generic, so an explicit non-generic choice is respected; existing accounts are never touched.
-            if is_paypal and single_type in (None, "", "depository", "other"):
-                single_type = "paypal"
-            if single_name:
-                existing = conn.execute(
-                    "SELECT id FROM account WHERE LOWER(name) = LOWER(?)", (single_name,)
-                ).fetchone()
-                created_account_ids["__single_account__"] = (
-                    existing["id"] if existing
-                    else insert_csv_account(conn, single_name, single_type, default_owner_id)
-                )
-        created_from_values, group_roots = create_mapped_new_accounts(conn, new_accounts_cfg, default_owner_id)
-        created_account_ids.update(created_from_values)
-        account_duplicate_compare_targets.update(group_roots)
-
-        created_account_owner_map = {}
-        if created_account_ids:
-            placeholders = ",".join("?" * len(set(created_account_ids.values())))
-            owner_rows = conn.execute(
-                f"SELECT a.id, {group_owner_sql('a.id')} AS owner_id FROM account a WHERE a.id IN ({placeholders})",
-                list(set(created_account_ids.values())),
-            ).fetchall()
-            created_account_owner_map = {
-                row["id"]: row["owner_id"] for row in owner_rows
-            }
-
-        effective_map = {}
-        effective_map.update(account_map_cfg)
-        effective_map.update(created_account_ids)
-
-        # Each account with its group's owner, which owns the rows written to it.
-        account_sql = f"SELECT a.id, {group_owner_sql('a.id')} AS owner_id, a.name FROM account a WHERE a.id = ?"
-        fallback_acc = None
-        if account_id:
-            fallback_acc = conn.execute(account_sql, (account_id,)).fetchone()
-            if not fallback_acc:
-                raise HTTPException(status_code=400, detail="Account not found")
-        elif created_account_ids.get("__single_account__"):
-            fallback_acc = conn.execute(account_sql, (created_account_ids["__single_account__"],)).fetchone()
-
-        account_cache: dict = {}
-        def get_account(aid):
-            if aid not in account_cache:
-                r = conn.execute(account_sql, (aid,)).fetchone()
-                account_cache[aid] = dict(r) if r else None
-            return account_cache[aid]
-
-        previous_batch = None
-        previously_imported_values: set[str] = set()
-        if not replace_batch_id:
-            previous_batch = conn.execute(
-                """
-                SELECT id, filename
-                FROM   import_batch
-                WHERE  file_content_hash = ? AND status = 'completed'
-                ORDER  BY imported_at DESC LIMIT 1
-                """,
-                (file_content_hash,),
-            ).fetchone()
-            if previous_batch:
-                prior_rows = conn.execute(
-                    """
-                    SELECT csv_value
-                    FROM   import_batch_account
-                    WHERE  batch_id = ? AND was_skipped = 0
-                    """,
-                    (previous_batch["id"],),
-                ).fetchall()
-                previously_imported_values = {
-                    str(row["csv_value"] or "").strip()
-                    for row in prior_rows
-                    if str(row["csv_value"] or "").strip()
-                }
-
-        if previous_batch:
-            # Re-importing an identical file (same content hash) is blocked only when it would add
-            # *nothing*. For a plain single-scope file that means always. For an account-column file it
-            # means every account this run would import was already imported from the earlier run — the
-            # file can still be re-used for accounts that were skipped/not-imported before, so if any such
-            # new account is present we fall through and import it, and the already-imported accounts' rows
-            # are caught by ordinary row-level dedup (no special handling or warning needed).
-            nothing_new = True
-            if col.account:
-                present_csv_values = {
-                    str(row.get(col.account, "")).strip()
-                    for row in data_rows
-                    if str(row.get(col.account, "")).strip()
-                }
-                new_values = (present_csv_values - skip_set) - previously_imported_values
-                nothing_new = not new_values
-            if nothing_new:
-                # Structured so a multi-file import can skip this one file and carry on (naming the file
-                # it duplicates), while a single-file import still shows the readable message. `reason`
-                # is the stable code the frontend branches on.
-                raise HTTPException(
-                    status_code=409,
-                    detail={
-                        "message": "This file has already been imported. Undo the earlier import first.",
-                        "reason": "already_imported",
-                        "already_imported_filename": previous_batch["filename"],
-                    },
-                )
+        accounts = _resolve_import_accounts(conn, config, default_owner_id, chosen_account)
 
         # Pre-load pending rows so a posted transaction can replace the earlier pending version
         # instead of creating a second copy. Kept separate from the dedupe context: pending rows are
         # deliberately NOT dedupe candidates (a pending row is superseded in place when it posts, so
         # matching against it would reject the very row meant to replace it).
-        relevant_account_ids = {str(aid) for aid in effective_map.values() if aid}
-        if account_id:
-            relevant_account_ids.add(str(account_id))
+        relevant_account_ids = {str(aid) for aid in accounts.by_source_value.values() if aid}
+        if config.account_id:
+            relevant_account_ids.add(str(config.account_id))
         existing_pending_rows: dict = {}
         if relevant_account_ids:
             ph = ",".join("?" * len(relevant_account_ids))
@@ -3403,104 +3754,21 @@ def run_import_parsed(
 
         current_csv_values = (
             {
-                str(row.get(col.account, "")).strip()
+                str(row.get(config.col.account, "")).strip()
                 for row in data_rows
-                if str(row.get(col.account, "")).strip()
+                if str(row.get(config.col.account, "")).strip()
             }
-            if col.account
+            if config.col.account
             else {""}
         )
 
-        if replace_batch_id:
-            # The replaced batch's rows go away exactly as they would under Undo, so it takes the same
-            # path: reversing what they did to rows outside the batch, and restoring any row trashed as
-            # a confirmed duplicate of one of them (the twin's "duplicate of that" no longer has a that).
-            undo_batches(conn, [replace_batch_id])
-            conn.execute("UPDATE import_batch SET status = 'undone' WHERE id = ?", (replace_batch_id,))
+        config_snapshot = _open_batch(
+            conn, config, batch_id=run.batch_id, parsed=parsed, profile_id=profile_id,
+            category_assignments=category_assignments_cfg, filename=filename,
+        )
 
-        # Snapshot the import decisions up front so undo, review, and batch-resume flows
-        # can reopen the exact mapping context that produced these rows.
-        config_snapshot = {
-            "column_map":          cm_dict,
-            "category_assignments": category_assignments_cfg,
-            "account_map":         account_map_cfg,
-            "skip_accounts":       list(skip_set),
-            # Persist the header fingerprint (`ParsedFile.fingerprint`, the one definition the
-            # preview and the watched-folder scan also use) so a data source later created from this
-            # batch can auto-match future files by column structure, matching the "Save as data
-            # source" flow. Older batches imported before this was stored simply won't have it (the
-            # raw header isn't otherwise recoverable).
-            "header_fingerprint":  parsed.fingerprint,
-            "date_format":         date_format,
-            "amount_convention":   amount_convention,
-            "decimal_separator":   decimal_separator,
-            "skip_rows":           skip_rows,
-            "apply_categorization":apply_cat,
-            "enrich_from_source":  enrich_from_source,
-            "use_imported_categories": use_imported_categories,
-            IMPORTED_CATEGORY_SETTINGS_KEY: imported_category_settings,
-            "account_id":          account_id,
-            "single_account_new":  single_account_new,
-            "duplicate_strategies": {
-                COVERAGE_DUPLICATE_STRATEGY_KEY: True,
-                TEXT_DUPLICATE_STRATEGY_KEY: True,
-            },
-            UNKNOWN_SOURCE_FALLBACK_KEY: False,
-        }
-        # What a statement's front end read from the document's own header — the account it is for, the
-        # period it covers — kept so a later statement for the same account can be recognized.
-        if cfg.get(STATEMENT_SNAPSHOT_KEY):
-            config_snapshot[STATEMENT_SNAPSHOT_KEY] = cfg[STATEMENT_SNAPSHOT_KEY]
-        # `account_duplicate_compare` is deliberately no longer written into the snapshot. It existed so
-        # the client could restore the compare-only choice into a resumed draft; with that choice gone,
-        # the only thing left in the dict is a group root, which is already durable on the account
-        # (`parent_account_id`) and needs no snapshot to survive. Old batches keep the key harmlessly.
-        conn.execute("""
-            INSERT INTO import_batch
-              (id, profile_id, filename, file_content_hash, row_count, skipped_count, deduped_count, use_imported_categories, config_snapshot, source_kind)
-            VALUES (?, ?, ?, ?, 0, 0, 0, ?, ?, ?)
-        """, (batch_id, profile_id, filename, file_content_hash, 1 if use_imported_categories else 0, json.dumps(config_snapshot),
-              PAYPAL_SOURCE_KIND if is_paypal else None))
-
-        if profile_id:
-            # The batch keeps an immutable replay record, while the linked source learns the layout it
-            # was just shown — so a vendor adding a column costs one dismissed warning rather than
-            # orphaning every later file. Written at the import rather than when the warning was
-            # dismissed: only a completed import proves the source's mapping still reads this file.
-            # A recognized source (PayPal) is excluded because one such source serves two file shapes
-            # — the activity CSV and the PDF statement — and matches on the recognized kind, not on
-            # this value; letting each import claim it would flip the source between them.
-            conn.execute(
-                "UPDATE csv_import_profile SET header_fingerprint = ? WHERE id = ? AND source_kind IS NULL",
-                (parsed.fingerprint, profile_id),
-            )
-
-        if not profile_id:
-            previous_profileless_batches = conn.execute(
-                """
-                SELECT id, config_snapshot
-                FROM   import_batch
-                WHERE  profile_id IS NULL
-                  AND  id <> ?
-                  AND  status = 'completed'
-                """,
-                (batch_id,),
-            ).fetchall()
-            for prior_batch in previous_profileless_batches:
-                prior_snapshot = safe_json_dict(prior_batch["config_snapshot"])
-                if prior_snapshot.get(UNKNOWN_SOURCE_FALLBACK_KEY):
-                    continue
-                prior_snapshot[UNKNOWN_SOURCE_FALLBACK_KEY] = True
-                save_batch_snapshot(conn, prior_batch["id"], prior_snapshot)
-
-        use_account_col = bool(col.account)
-        batch_account_stats: dict[str, dict] = {}
-        skip_counts:    dict = {}
-        batch_terminal_date = None
-        consecutive_error_rows = 0
-        footer_error_start_index = None
-        footer_error_start_data_index = None
-        footer_error_start_row = None
+        use_account_col = bool(config.col.account)
+        footer = _FooterDetector(headers=headers, col=config.col, row_count=len(data_rows))
 
         # One shared ladder for every ingestion path: the CSV account-column values are this pass's
         # "source values", and the accounts they resolve to are the mapping. A data-source sync builds
@@ -3508,59 +3776,29 @@ def run_import_parsed(
         dedupe_context = build_dedupe_context(
             conn,
             source_values=current_csv_values,
-            account_by_source_value=effective_map,
-            fallback_account_id=account_id or (fallback_acc["id"] if fallback_acc else None),
-            compare_targets=account_duplicate_compare_targets,
-            alias_values=explicit_alias_csv_values,
-            exclude_batch_ids=[replace_batch_id] if replace_batch_id else None,
+            account_by_source_value=accounts.by_source_value,
+            fallback_account_id=config.account_id or (accounts.fallback["id"] if accounts.fallback else None),
+            compare_targets=accounts.compare_targets,
+            alias_values=accounts.alias_values,
+            exclude_batch_ids=[config.replace_batch_id] if config.replace_batch_id else None,
             source_id=profile_id,
-            coverage_strategy_enabled=coverage_strategy_enabled,
-            text_strategy_enabled=text_strategy_enabled,
+            coverage_strategy_enabled=config.coverage_strategy_enabled,
+            text_strategy_enabled=config.text_strategy_enabled,
         )
         # The data source's own transaction ids: the rung ahead of the ladder, and what withholds from the
         # ladder the rows an id says are other transactions. None without a data source to scope ids to.
         source_ids = SourceTransactionIds.load(conn, profile_id)
-        # Id matches that restate a held row, pruned from the report like the ladder's own restatements.
-        id_restatement_rows: set[int] = set()
-
-        def reset_footer_detection():
-            nonlocal consecutive_error_rows, footer_error_start_index, footer_error_start_data_index, footer_error_start_row
-            consecutive_error_rows = 0
-            footer_error_start_index = None
-            footer_error_start_data_index = None
-            footer_error_start_row = None
-
-        def record_footer_like_error(row_num: int, reason: str, row_index: int):
-            nonlocal consecutive_error_rows, footer_error_start_index, footer_error_start_data_index, footer_error_start_row, skipped
-            if consecutive_error_rows == 0:
-                footer_error_start_index = len(errors)
-                footer_error_start_data_index = row_index
-                footer_error_start_row = row_num
-            consecutive_error_rows += 1
-            errors.append({"row": row_num, "reason": reason})
-            validation_error_rows.append(
-                _rejected_row_entry(row_num, VALIDATION_ERROR_KIND, reason, row, headers, col)
-            )
-            row_results.append({"row": row_num, "status": "error", "reason": reason})
-            skipped += 1
-            if consecutive_error_rows >= 5:
-                # Treat the rest of the file as trailing documentation/footer text.
-                return True, len(data_rows) - row_index - 1
-            return False, 0
 
         # Rules are stable across an import; load once so the per-row matcher below doesn't re-query them.
         rules = load_categorization_rules(conn)
         prepared_rules = PreparedRules(rules)
         rule_tags_by_id = load_rule_tags_by_id(conn)
         unflagged_owner_ids = owners_not_flagging(conn)
-        # Accumulate the newest transaction date each rule supplies an effect for, flushed after the row
-        # loop so imports keep category_rule.last_effect_date current (drives the stale-rule cleanup).
         _rules_by_id = {r["id"]: r for r in rules}
-        _rule_effect_dates: dict = {}
         # Which columns to capture as evidence, and each one's role, is a file-level decision (roles come
         # from cardinality across the whole file) — compute once, then apply per row.
         evidence_plan = _build_evidence_column_plan(
-            data_rows, headers, col, is_paypal=is_paypal, declared_roles=parsed.evidence_roles)
+            data_rows, headers, config.col, is_paypal=config.is_paypal, declared_roles=parsed.evidence_roles)
         # Imported category labels repeat across a file, and resolving one reads the whole category table,
         # so each distinct label is resolved once per import (normalized name -> row, None included).
         imported_category_by_name: dict = {}
@@ -3570,152 +3808,58 @@ def run_import_parsed(
         # date or amount will not parse is absent here and cannot reach the tier either.
         incoming_amounts_by_group: dict = {}
         for pre_row in data_rows:
-            pre_date = parse_date(str(pre_row.get(col.date, "")).strip(), date_format)
-            pre_amount = parse_amount(pre_row, amount_convention, col, decimal_separator=decimal_separator)
+            pre_date = parse_date(str(pre_row.get(config.col.date, "")).strip(), config.date_format)
+            pre_amount = parse_amount(pre_row, config.amount_convention, config.col, decimal_separator=config.decimal_separator)
             if not pre_date or pre_amount is None:
                 continue
             incoming_amounts_by_group.setdefault((
-                str(pre_row.get(col.account, "")).strip() if use_account_col else "",
+                str(pre_row.get(config.col.account, "")).strip() if use_account_col else "",
                 pre_date,
-                str(pre_row.get(col.description, "")).strip().lower(),
+                str(pre_row.get(config.col.description, "")).strip().lower(),
             ), []).append(pre_amount)
-        type_header = next((header for header in headers if _clean_header_key(header) == "type"), None)
+        reader = _RowReader(
+            parsed=parsed, config=config, accounts=accounts, ledger_currency=ledger_currency,
+            type_header=next((header for header in headers if _clean_header_key(header) == "type"), None),
+        )
         for i, row in enumerate(data_rows):
             if on_progress:
                 on_progress(i, len(data_rows))
-            row_num = parsed.first_row_number + skip_rows + i
-            skip_account_row = False
-            if skip_rows + i in parsed.absorbed_rows:
-                skipped += 1
-                row_results.append({"row": row_num, "status": "absorbed"})
-                reset_footer_detection()
-                continue
-            # A PayPal hold is not a transaction: it changes no balance, and the payment it held for is a
-            # row of its own under another Transaction ID (`is_balance_hold_type`).
-            if is_paypal and type_header and is_balance_hold_type(row.get(type_header)):
-                skipped += 1
-                row_results.append({"row": row_num, "status": "hold"})
-                reset_footer_detection()
-                continue
-
-            if use_account_col:
-                csv_val = str(row.get(col.account, "")).strip()
-                skip_account_row = csv_val in skip_set
-                row_account_id = effective_map.get(csv_val)
-                if not skip_account_row and not row_account_id:
-                    should_stop, remaining = record_footer_like_error(
-                        row_num, f"No account mapped for '{csv_val}'", i
-                    )
-                    if should_stop:
-                        skipped += remaining
-                        break
-                    continue
-                acc = get_account(row_account_id) if row_account_id else None
-            elif fallback_acc:
-                csv_val = ""
-                acc     = dict(fallback_acc)
-            else:
-                should_stop, remaining = record_footer_like_error(row_num, "No account configured", i)
+            read = reader.read(i, row)
+            if isinstance(read, _UnreadableRow):
+                should_stop, remaining = footer.record_error(run, row, read.row_num, read.reason, i)
                 if should_stop:
-                    skipped += remaining
+                    run.skipped += remaining
                     break
                 continue
+            if isinstance(read, _SkippedRow):
+                _record_skipped_row(run, read, row, headers, config.col)
+                footer.reset()
+                continue
+            row_num, csv_val, acc, parsed_date, amount = read
+            run.note_terminal_date(parsed_date)
 
-            if not skip_account_row and not acc:
-                should_stop, remaining = record_footer_like_error(row_num, "Account not found", i)
-                if should_stop:
-                    skipped += remaining
-                    break
-                continue
-
-            raw_date = str(row.get(col.date, "")).strip()
-            parsed_date = parse_date(raw_date, date_format)
-            if not parsed_date:
-                should_stop, remaining = record_footer_like_error(
-                    row_num, f"Invalid date: {raw_date!r}", i
-                )
-                if should_stop:
-                    skipped += remaining
-                    break
-                continue
-
-            amount = parse_amount(row, amount_convention, col, decimal_separator=decimal_separator)
-            if amount is None:
-                should_stop, remaining = record_footer_like_error(row_num, "Invalid amount", i)
-                if should_stop:
-                    skipped += remaining
-                    break
-                continue
-            # The ledger holds one currency and stores a bare number, so a row the file says is in another
-            # is refused rather than added into every total at face value — the rule a sync applies too
-            # (see `services/ledger_currency.py`). A blank cell states nothing and reads as the ledger's.
-            row_currency = str(row.get(col.currency, "")).strip() if col.currency else ""
-            currency_refusal = parsed.currency_refusals.get(skip_rows + i)
-            if currency_refusal is None and row_currency and not currency_matches(ledger_currency, row_currency):
-                currency_refusal = f"In {row_currency} — every amount in {app_name()} is {ledger_currency}"
-            if currency_refusal:
-                skipped += 1
-                currency_rows.append(_rejected_row_entry(
-                    row_num, CURRENCY_REJECTION_KIND, currency_refusal, row, headers, col,
-                    date=parsed_date, amount=amount,
-                ))
-                row_results.append({"row": row_num, "status": "currency"})
-                reset_footer_detection()
-                continue
-            # Declared rather than decided here: a $0 row means different things from different sources,
-            # and the rule (plus what goes wrong either way) lives in `services/source_capabilities.py`.
-            # For a CSV it is a pending charge published before it settled, worth nothing for itself: the
-            # settled charge arrives in a later file as a row of its own, while a kept placeholder would
-            # linger as a permanent near-miss for duplicate detection. Refused, and reported on the card
-            # rather than silently discarded.
-            if reject_zero_amount_rows and amount == 0:
-                skipped += 1
-                zero_amount_rows.append(_rejected_row_entry(
-                    row_num, ZERO_AMOUNT_REJECTION_KIND, ZERO_AMOUNT_REJECTION_REASON, row, headers, col,
-                    date=parsed_date, amount=amount,
-                ))
-                row_results.append({"row": row_num, "status": "zero_amount"})
-                reset_footer_detection()
-                continue
-            if not batch_terminal_date or parsed_date > batch_terminal_date:
-                batch_terminal_date = parsed_date
-            if skip_account_row:
-                skipped += 1
-                skip_counts[csv_val] = skip_counts.get(csv_val, 0) + 1
-                # Captured only up to what can be stored: skipping an account in a large file drops
-                # thousands of rows, and building a cell dict for each one to discard it at the cap
-                # would be the one class of rejection able to cost real memory.
-                if len(account_skipped_rows) < MAX_STORED_REJECTED_ROWS:
-                    account_skipped_rows.append(_rejected_row_entry(
-                        row_num, ACCOUNT_SKIPPED_KIND, f"Skipped account '{csv_val}'", row, headers, col,
-                        date=parsed_date, amount=amount,
-                    ))
-                row_results.append({"row": row_num, "status": "skipped_account"})
-                reset_footer_detection()
-                continue
-
-            raw_desc     = str(row.get(col.description, "")).strip()
+            raw_desc     = str(row.get(config.col.description, "")).strip()
             # Enrich a bare check line with its number for the merchant/display fields only; raw_name
             # and content_hash stay literal so the raw source text and dedupe are untouched.
             check_number = _extract_check_number(raw_desc, row, headers)
             display_desc = f"{raw_desc} #{check_number}" if check_number else raw_desc
-            raw_imported_category = normalize_effective_imported_category(row.get(col.category, "")) if col.category else ""
-            notes_val    = str(row.get(col.notes, "")).strip() if col.notes else None
-            is_pending = parse_pending_flag(row, col)
+            raw_imported_category = normalize_effective_imported_category(row.get(config.col.category, "")) if config.col.category else ""
+            notes_val    = str(row.get(config.col.notes, "")).strip() if config.col.notes else None
+            is_pending = parse_pending_flag(row, config.col)
             # A pending row is in no source's balance, and its own cell, where it has one, is not a
             # closing figure.
-            if col.balance and not is_pending:
-                stated_balance = parse_balance_cell(row.get(col.balance), decimal_separator)
-                balance_unreadable += stated_balance is None
-                balance_rows.setdefault(acc["id"], []).append((parsed_date, amount, stated_balance))
+            if config.col.balance and not is_pending:
+                stated_balance = parse_balance_cell(row.get(config.col.balance), config.decimal_separator)
+                run.balance_unreadable += stated_balance is None
+                run.balance_rows.setdefault(acc["id"], []).append((parsed_date, amount, stated_balance))
             content_hash = make_hash(parsed_date, amount, raw_desc)
-            import_evidence = _build_import_evidence(row, col, csv_val, raw_desc, evidence_plan)
-            conversion = parsed.currency_conversions.get(skip_rows + i)
+            import_evidence = _build_import_evidence(row, config.col, csv_val, raw_desc, evidence_plan)
+            conversion = parsed.currency_conversions.get(config.skip_rows + i)
             if conversion:
                 import_evidence = import_evidence or {}
                 import_evidence.setdefault("extra_text_fields", []).append({
                     "header": CONVERSION_EVIDENCE_HEADER, "value": conversion, "role": EVIDENCE_ROLE_CATEGORICAL})
-            batch_account_stat = batch_account_stats.setdefault(
+            batch_account_stat = run.batch_account_stats.setdefault(
                 csv_val,
                 {"account_id": acc["id"], "count": 0, "coverage_dates": set()},
             )
@@ -3726,7 +3870,7 @@ def run_import_parsed(
                 raise RuntimeError(f"Import coverage entry for source value {csv_val!r} has no account")
             batch_account_stat["coverage_dates"].add(parsed_date)
 
-            source_txn_id = str(row.get(col.transaction_id, "")).strip() if col.transaction_id else ""
+            source_txn_id = str(row.get(config.col.transaction_id, "")).strip() if config.col.transaction_id else ""
             source_txn_id = source_txn_id or None
 
             def refuted(txn_id) -> bool:
@@ -3745,22 +3889,22 @@ def run_import_parsed(
                 if id_match.kind == "posted":
                     conn.execute(
                         "UPDATE txn SET is_pending = 0, amount = ?, content_hash = ?, import_batch_id = ? WHERE id = ?",
-                        (amount, make_hash(held["date"], amount, held["raw_name"] or ""), batch_id, held["id"]),
+                        (amount, make_hash(held["date"], amount, held["raw_name"] or ""), run.batch_id, held["id"]),
                     )
                     existing_pending_rows = {
                         key: value for key, value in existing_pending_rows.items() if value["id"] != held["id"]
                     }
-                    imported += 1
-                    row_results.append({"row": row_num, "status": "imported"})
+                    run.imported += 1
+                    run.row_results.append({"row": row_num, "status": "imported"})
                 elif id_match.kind == "revised":
                     conn.execute(
                         "UPDATE txn SET amount = ?, content_hash = ? WHERE id = ?",
                         (amount, make_hash(held["date"], amount, held["raw_name"] or ""), held["id"]),
                     )
-                    updated += 1
-                    row_results.append({"row": row_num, "status": "updated"})
+                    run.updated += 1
+                    run.row_results.append({"row": row_num, "status": "updated"})
                 if id_match.kind in ("posted", "revised"):
-                    reset_footer_detection()
+                    footer.reset()
                     continue
             # A restatement still needs the payload a duplicate report row carries (what "Import anyway"
             # inserts and enrichment reads), so it is recorded below, where that payload is built.
@@ -3782,14 +3926,14 @@ def run_import_parsed(
                 conn.execute(
                     "UPDATE txn SET is_pending = 0, amount = ?, content_hash = ?, import_batch_id = ?, "
                     "source_transaction_id = ? WHERE id = ?",
-                    (amount, content_hash, batch_id, kept_source_id, pending_match["id"]),
+                    (amount, content_hash, run.batch_id, kept_source_id, pending_match["id"]),
                 )
                 if source_ids:
                     source_ids.note_held(pending_match["id"], kept_source_id)
                 existing_pending_rows.pop(pending_match_key, None)
-                imported += 1
-                row_results.append({"row": row_num, "status": "imported"})
-                reset_footer_detection()
+                run.imported += 1
+                run.row_results.append({"row": row_num, "status": "imported"})
+                footer.reset()
                 continue
 
             # The same conversion for a row the source *revised* between exports rather than one that
@@ -3818,13 +3962,13 @@ def run_import_parsed(
                 )
                 if source_ids:
                     source_ids.stamp(conn, revision_match["id"], source_txn_id)
-                updated += 1
-                row_results.append({"row": row_num, "status": "updated"})
-                reset_footer_detection()
+                run.updated += 1
+                run.row_results.append({"row": row_num, "status": "updated"})
+                footer.reset()
                 continue
 
             if raw_imported_category:
-                imported_category_counts[raw_imported_category] = imported_category_counts.get(raw_imported_category, 0) + 1
+                run.imported_category_counts[raw_imported_category] = run.imported_category_counts.get(raw_imported_category, 0) + 1
 
             # Category precedence is intentional: mapping -> rule -> imported file label -> uncategorized.
             #   1. An explicit per-label mapping from the review screen always wins.
@@ -3850,7 +3994,7 @@ def run_import_parsed(
                     category_overridden = 1
             # A category the user mapped the file's label to is set by hand, so the rules keep off it
             # (`decide_rule_effects`) while their rename and tags still apply.
-            if apply_cat:
+            if config.apply_categorization:
                 rule_result = categorize_transaction(
                     raw_desc, raw_desc, amount, conn,
                     owner_id=acc["owner_id"],
@@ -3866,17 +4010,17 @@ def run_import_parsed(
                 cat_id = rule_effects.category_id
                 category_source = "rule"
             if raw_imported_category and not cat_id:
-                category_scope_token = _category_scope_token_for_import_row(csv_val, acc["id"], use_account_col, single_account_new)
+                category_scope_token = _category_scope_token_for_import_row(csv_val, acc["id"], use_account_col, config.single_account_new)
                 if _row_uses_imported_categories(
-                    use_imported_categories,
-                    imported_category_settings,
+                    config.use_imported_categories,
+                    config.imported_category_settings,
                     acc["owner_id"],
                     category_scope_token,
                 ):
                     label_key = normalize_import_category(raw_imported_category)
                     if label_key not in imported_category_by_name:
                         imported_category_by_name[label_key] = _ensure_imported_batch_category(
-                            conn, batch_id, raw_imported_category)
+                            conn, run.batch_id, raw_imported_category)
                     imported_category = imported_category_by_name[label_key]
                     if imported_category:
                         cat_id = imported_category["id"]
@@ -3905,10 +4049,10 @@ def run_import_parsed(
             }
 
             if id_duplicate is not None:
-                deduped += 1
+                run.deduped += 1
                 if id_duplicate.kind == "same":
-                    id_restatement_rows.add(row_num)
-                duplicate_rows.append({
+                    run.id_restatement_rows.add(row_num)
+                run.duplicate_rows.append({
                     "row": row_num,
                     "kind": "duplicate",
                     "reason": ID_MATCH_REASON if id_duplicate.kind == "same" else AMBIGUOUS_ID_MATCH_REASON,
@@ -3917,8 +4061,8 @@ def run_import_parsed(
                     "txn_payload": txn_payload,
                     "csv_value": csv_val,
                 })
-                row_results.append({"row": row_num, "status": "duplicate"})
-                reset_footer_detection()
+                run.row_results.append({"row": row_num, "status": "duplicate"})
+                footer.reset()
                 continue
 
             # Run the consolidated dedupe rule chain. The verdict carries either a hard-reject
@@ -3947,8 +4091,8 @@ def run_import_parsed(
                     adopted = source_ids.adoption_target(duplicate_existing)
                     if adopted:
                         source_ids.stamp(conn, adopted, source_txn_id)
-                deduped += 1
-                duplicate_rows.append({
+                run.deduped += 1
+                run.duplicate_rows.append({
                     "row": row_num,
                     "kind": "duplicate",
                     "reason": duplicate_reason,
@@ -3957,37 +4101,41 @@ def run_import_parsed(
                     "txn_payload": txn_payload,
                     "csv_value": csv_val,
                 })
-                row_results.append({"row": row_num, "status": "duplicate"})
-                reset_footer_detection()
+                run.row_results.append({"row": row_num, "status": "duplicate"})
+                footer.reset()
                 continue
 
             txn_id = _insert_imported_transaction(
-                conn, batch_id, txn_payload,
+                conn, run.batch_id, txn_payload,
                 flag_for_review=acc["owner_id"] not in unflagged_owner_ids,
             )
             sync_rule_tags_for_transaction(conn, txn_id, rule_tag_ids)
             if parsed_date:
                 for _rid in effect_rule_ids(rule_result, _rules_by_id, rule_tags_by_id):
-                    if _rid not in _rule_effect_dates or parsed_date > _rule_effect_dates[_rid]:
-                        _rule_effect_dates[_rid] = parsed_date
+                    if _rid not in run.rule_effect_dates or parsed_date > run.rule_effect_dates[_rid]:
+                        run.rule_effect_dates[_rid] = parsed_date
             if is_pending:
                 existing_pending_rows[pending_match_key] = {"id": txn_id, "content_hash": content_hash}
-            imported += 1
-            row_results.append({"row": row_num, "status": "imported"})
-            reset_footer_detection()
+            run.imported += 1
+            run.row_results.append({"row": row_num, "status": "imported"})
+            footer.reset()
 
-            batch_account_stats[csv_val]["count"] += 1
+            run.batch_account_stats[csv_val]["count"] += 1
 
         if on_progress:
             on_progress(len(data_rows), len(data_rows))
-        trailing_non_transaction_suspected = footer_error_start_row is not None
+        trailing_non_transaction_suspected = footer.start_row is not None
 
-        if footer_error_start_index is not None:
-            errors = errors[:footer_error_start_index]
-            validation_error_rows = validation_error_rows[:footer_error_start_index]
+        if footer.start_index is not None:
+            run.errors = run.errors[:footer.start_index]
+            run.validation_error_rows = run.validation_error_rows[:footer.start_index]
 
-        if errors:
-            first_error_row = min((err.get("row") for err in errors if err.get("row")), default=None)
+        invalid_row_context_lines = None
+        invalid_row_context_start_line = None
+        invalid_rows_suspected = False
+        invalid_rows_message = None
+        if run.errors:
+            first_error_row = min((err.get("row") for err in run.errors if err.get("row")), default=None)
             # A file with no text (a PDF) has nothing for the file viewer to show.
             if first_error_row is not None and all_lines:
                 invalid_rows_suspected = True
@@ -4002,35 +4150,35 @@ def run_import_parsed(
 
         # Before anything reads the matches: what is pruned, reported and enriched all follow from them.
         emptied_rows = pair_rows([
-            ReportRow(int(entry.get("row") or 0), entry["matched_transaction"]) for entry in duplicate_rows
+            ReportRow(int(entry.get("row") or 0), entry["matched_transaction"]) for entry in run.duplicate_rows
         ])
         # Which of the refusals are this source restating its own prior import. Classified here, from
         # the verdicts as they were made, rather than re-derived later from what was stored.
-        restatement_rows = id_restatement_rows | {
-            int(entry.get("row") or 0) for entry in duplicate_rows
+        restatement_rows = run.id_restatement_rows | {
+            int(entry.get("row") or 0) for entry in run.duplicate_rows
             if is_settled_source_restatement(
                 entry.get("matched_transaction"), csv_value=entry.get("csv_value") or "")
         }
 
-        balances_recorded, balance_refusals = _record_file_balances(conn, batch_id, balance_rows)
+        balances_recorded, balance_refusals = _record_file_balances(conn, run.batch_id, run.balance_rows)
 
-        bump_rule_effect_dates(conn, _rule_effect_dates)
+        bump_rule_effect_dates(conn, run.rule_effect_dates)
 
         conn.execute(
             "UPDATE import_batch SET row_count = ?, skipped_count = ?, deduped_count = ?, updated_count = ? WHERE id = ?",
-            (imported + skipped + deduped + updated, skipped, deduped, updated, batch_id)
+            (run.imported + run.skipped + run.deduped + run.updated, run.skipped, run.deduped, run.updated, run.batch_id)
         )
 
         trailing_non_transaction_count = (
-            len(data_rows) - footer_error_start_data_index
-            if footer_error_start_data_index is not None
+            len(data_rows) - footer.start_data_index
+            if footer.start_data_index is not None
             else 0
         )
-        zero_amount_count = len(zero_amount_rows)
-        currency_rejected_count = len(currency_rows)
-        validation_error_count = len(errors)
+        zero_amount_count = len(run.zero_amount_rows)
+        currency_rejected_count = len(run.currency_rows)
+        validation_error_count = len(run.errors)
         rejected_rows = sorted(
-            zero_amount_rows + currency_rows + validation_error_rows,
+            run.zero_amount_rows + run.currency_rows + run.validation_error_rows,
             key=lambda row: row.get("row") or 0,
         )[:20]
         # What the file's report shows under "Not imported", stored per row because the file itself is
@@ -4038,18 +4186,18 @@ def run_import_parsed(
         # tail: its rows were excluded as a block, on one judgement, and listing them individually would
         # bury the parse failures that are the reason to open the list at all.
         stored_rejected_entries = (
-            zero_amount_rows + currency_rows + validation_error_rows + account_skipped_rows
+            run.zero_amount_rows + run.currency_rows + run.validation_error_rows + run.account_skipped_rows
         )
-        if footer_error_start_row is not None and trailing_non_transaction_count > 0:
-            last_row = footer_error_start_row + trailing_non_transaction_count - 1
+        if footer.start_row is not None and trailing_non_transaction_count > 0:
+            last_row = footer.start_row + trailing_non_transaction_count - 1
             stored_rejected_entries.append({
-                "row": footer_error_start_row,
+                "row": footer.start_row,
                 "kind": TRAILING_TEXT_KIND,
                 "reason": (
-                    f"Rows {footer_error_start_row}–{last_row} read as trailing text rather than "
+                    f"Rows {footer.start_row}–{last_row} read as trailing text rather than "
                     "transactions, and the import stopped there"
-                    if last_row > footer_error_start_row
-                    else f"Row {footer_error_start_row} read as trailing text rather than a transaction"
+                    if last_row > footer.start_row
+                    else f"Row {footer.start_row} read as trailing text rather than a transaction"
                 ),
                 "values": {},
                 "date": None,
@@ -4057,13 +4205,13 @@ def run_import_parsed(
                 "amount": None,
             })
         import_summary = {
-            "total_rows": imported + skipped + deduped + updated,
-            "imported_count": imported,
-            "skipped_count": skipped,
-            "deduped_count": deduped,
-            "updated_count": updated,
-            "ignored_count": ignored,
-            "account_skipped_count": sum(skip_counts.values()),
+            "total_rows": run.imported + run.skipped + run.deduped + run.updated,
+            "imported_count": run.imported,
+            "skipped_count": run.skipped,
+            "deduped_count": run.deduped,
+            "updated_count": run.updated,
+            "ignored_count": run.ignored,
+            "account_skipped_count": sum(run.skip_counts.values()),
             "zero_amount_count": zero_amount_count,
             "currency_rejected_count": currency_rejected_count,
             "validation_error_count": validation_error_count,
@@ -4081,7 +4229,7 @@ def run_import_parsed(
             # Closing balances recorded from the file's balance column, cells that could not be read, and
             # the accounts whose column did not read as a running balance, by name.
             "balances_recorded": balances_recorded,
-            "balance_unreadable_count": balance_unreadable,
+            "balance_unreadable_count": run.balance_unreadable,
             "balance_refused_accounts": balance_refusals,
         }
 
@@ -4089,21 +4237,21 @@ def run_import_parsed(
         money_movement_suppressed_count = 0
         # If nothing was imported, remove the batch record entirely —
         # a zero-row import shouldn't appear in Recent imports
-        if imported == 0 and deduped == 0:
-            conn.execute("DELETE FROM import_batch WHERE id = ?", (batch_id,))
-            batch_id = None
+        if run.imported == 0 and run.deduped == 0:
+            conn.execute("DELETE FROM import_batch WHERE id = ?", (run.batch_id,))
+            run.batch_id = None
         else:
-            save_batch_duplicate_rows(conn, batch_id, duplicate_rows)
+            save_batch_duplicate_rows(conn, run.batch_id, run.duplicate_rows)
             if emptied_rows:
-                refresh_unexplained_coverage_candidates(conn, batch_id)
-            save_batch_rejected_rows(conn, batch_id, stored_rejected_entries)
-            refresh_batch_coverage(conn, [batch_id])
+                refresh_unexplained_coverage_candidates(conn, run.batch_id)
+            save_batch_rejected_rows(conn, run.batch_id, stored_rejected_entries)
+            refresh_batch_coverage(conn, [run.batch_id])
             # Per-source auto-enrich: for a trusted source, fold each hard-rejected duplicate's novel
             # detail into the existing row it matched — silently, but reported. Only unambiguous rows are
             # touched and only a non-empty delta counts (so a re-import of the same file is a no-op).
-            if enrich_from_source and duplicate_rows:
+            if config.enrich_from_source and run.duplicate_rows:
                 auto_enriched, _auto_skipped = _enrich_duplicate_rows(
-                    conn, batch_id, [int(entry.get("row") or 0) for entry in duplicate_rows]
+                    conn, run.batch_id, [int(entry.get("row") or 0) for entry in run.duplicate_rows]
                 )
                 enriched_count = len(auto_enriched)
             import_summary["enriched_count"] = enriched_count
@@ -4111,22 +4259,22 @@ def run_import_parsed(
             # enrichment (which reads them) has had its pass. `deduped` counted them until here on
             # purpose: it is what keeps a wholly-restated file from tripping the empty-batch delete
             # above and taking its re-import guard with it.
-            ignored = prune_source_restatements(conn, batch_id, restatement_rows)
-            if ignored:
-                deduped -= ignored
-                import_summary["deduped_count"] = deduped
-                import_summary["ignored_count"] = ignored
+            run.ignored = prune_source_restatements(conn, run.batch_id, restatement_rows)
+            if run.ignored:
+                run.deduped -= run.ignored
+                import_summary["deduped_count"] = run.deduped
+                import_summary["ignored_count"] = run.ignored
                 conn.execute(
                     "UPDATE import_batch SET deduped_count = ?, ignored_count = ? WHERE id = ?",
-                    (deduped, ignored, batch_id),
+                    (run.deduped, run.ignored, run.batch_id),
                 )
             # Suppress wallet funding legs: a nameless deposit paired with its equal-and-opposite same-day
             # purchase is money movement, not income — move the leg into the excluded "Money movement"
             # category and link it to the purchase, which is a row this batch imported or the one
             # transaction a rejected row restates. Always on; safe because only an unambiguous structural
             # 1:1 pair acts. See services/money_movement.py.
-            money_movement = suppress_batch_funding_legs(conn, batch_id, restated=[
-                (txn_id, entry["txn_payload"]) for entry in duplicate_rows
+            money_movement = suppress_batch_funding_legs(conn, run.batch_id, restated=[
+                (txn_id, entry["txn_payload"]) for entry in run.duplicate_rows
                 if entry.get("reason") != AMBIGUOUS_ID_MATCH_REASON
                 and (txn_id := restated_transaction(entry.get("matched_transaction"), reviewed=False))
             ])
@@ -4134,7 +4282,7 @@ def run_import_parsed(
             import_summary["money_movement_suppressed_count"] = money_movement_suppressed_count
             import_summary["money_movement_unrecognized_types"] = money_movement["unrecognized_types"]
             config_snapshot[IMPORT_SUMMARY_KEY] = import_summary
-            save_batch_snapshot(conn, batch_id, config_snapshot)
+            save_batch_snapshot(conn, run.batch_id, config_snapshot)
             # A saved data source declares how many trailing days it lags its bank; a one-off file
             # import has no source and takes `DEFAULT_TERMINAL_WINDOW_DAYS`. Normalized through the
             # shared rule rather than here, so a stated narrow window clamps to the minimum instead of
@@ -4146,31 +4294,31 @@ def run_import_parsed(
                 ).fetchone()
                 if profile_row:
                     source_terminal_window = terminal_window_days_for(profile_row)
-            for csv_val, info in batch_account_stats.items():
+            for csv_val, info in run.batch_account_stats.items():
                 coverage_start_date, coverage_end_date = compute_import_coverage_window(
                     info.get("coverage_dates"),
-                    batch_terminal_date,
+                    run.batch_terminal_date,
                     source_terminal_window,
                 )
-                terminal_date = batch_terminal_date
+                terminal_date = run.batch_terminal_date
                 conn.execute("""
                     INSERT OR REPLACE INTO import_batch_account
                       (batch_id, csv_value, account_id, row_count, was_skipped, coverage_start_date, coverage_end_date, terminal_date)
                     VALUES (?, ?, ?, ?, 0, ?, ?, ?)
-                """, (batch_id, csv_val, info.get("account_id"), info.get("count", 0), coverage_start_date, coverage_end_date, terminal_date))
-            for csv_val, row_ct in skip_counts.items():
-                mapped_id = effective_map.get(csv_val)
+                """, (run.batch_id, csv_val, info.get("account_id"), info.get("count", 0), coverage_start_date, coverage_end_date, terminal_date))
+            for csv_val, row_ct in run.skip_counts.items():
+                mapped_id = accounts.by_source_value.get(csv_val)
                 conn.execute("""
                     INSERT OR IGNORE INTO import_batch_account
                       (batch_id, csv_value, account_id, row_count, was_skipped, coverage_start_date, coverage_end_date, terminal_date)
                     VALUES (?, ?, ?, ?, 1, NULL, NULL, NULL)
-                """, (batch_id, csv_val, mapped_id or None, row_ct))
+                """, (run.batch_id, csv_val, mapped_id or None, row_ct))
 
         # New rows owe their payees a recurring rescan, recorded with the rows themselves; the caller settles
         # it once the import has committed (see `owe_recurring_rescan`).
-        if batch_id:
+        if run.batch_id:
             batch_txn_ids = [
-                r["id"] for r in conn.execute("SELECT id FROM txn WHERE import_batch_id = ?", (batch_id,)).fetchall()
+                r["id"] for r in conn.execute("SELECT id FROM txn WHERE import_batch_id = ?", (run.batch_id,)).fetchall()
             ]
             owe_recurring_rescan(conn, batch_txn_ids)
             rule_conflicts.record_for_txns(conn, batch_txn_ids)
@@ -4178,9 +4326,9 @@ def run_import_parsed(
 
         # The replaced file's rows are gone, so rows other files rejected against them are judged again —
         # after this file's rows are in, since those are what a replacement exists to supply.
-        restored = rejudge_orphaned_rejections(conn) if replace_batch_id else {}
+        restored = rejudge_orphaned_rejections(conn) if config.replace_batch_id else {}
 
-        account_skipped = sum(skip_counts.values())
+        account_skipped = sum(run.skip_counts.values())
 
     # Cross-account soft-flag sweep — catches matches between this batch's rows and existing rows on
     # different accounts that the exact-content-hash dedup didn't see, and promotes the ones whose accounts
@@ -4192,29 +4340,29 @@ def run_import_parsed(
     # there is nothing to sweep. A caller that supplied its own connection (the demo loader) is importing
     # inside a transaction of its own that only it can end, so the sweep necessarily stays within it —
     # a one-shot bulk load, not a path the user runs into repeatedly.
-    if batch_id:
+    if run.batch_id:
         with (nullcontext(caller_conn) if caller_conn is not None else get_db()) as sweep_conn:
-            sweep_import_suspects(sweep_conn, batch_id)
+            sweep_import_suspects(sweep_conn, run.batch_id)
         marketplaces.link_after_ingest(
-            lambda: nullcontext(caller_conn) if caller_conn is not None else get_db(), batch_id=batch_id)
+            lambda: nullcontext(caller_conn) if caller_conn is not None else get_db(), batch_id=run.batch_id)
         pair_refunds_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
         pair_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
     finish_restored_rejections(restored)
 
     trailing_non_transaction_message = None
     if trailing_non_transaction_suspected:
-        start_row = footer_error_start_row or (row_results[-1]["row"] if row_results else None)
+        start_row = footer.start_row or (run.row_results[-1]["row"] if run.row_results else None)
         trailing_non_transaction_message = (
             f"Rows {start_row} onward could be footer or other non-transaction text at the end of the file. Import stopped there."
         )
 
     return {
-        "batch_id":             batch_id,
-        "imported":             imported,
-        "skipped":              skipped,
-        "deduped":              deduped,
-        "updated":              updated,
-        "ignored":              ignored,
+        "batch_id":             run.batch_id,
+        "imported":             run.imported,
+        "skipped":              run.skipped,
+        "deduped":              run.deduped,
+        "updated":              run.updated,
+        "ignored":              run.ignored,
         "duplicate_sets":       [],
         "account_skipped":      account_skipped,
         "zero_amount_count":    zero_amount_count,
@@ -4222,28 +4370,28 @@ def run_import_parsed(
         "validation_error_count": validation_error_count,
         "rejected_count":       zero_amount_count + currency_rejected_count + validation_error_count,
         "rejected_rows":        rejected_rows,
-        "duplicate_count":      deduped,
+        "duplicate_count":      run.deduped,
         "enriched_count":       enriched_count,
         "money_movement_suppressed_count": money_movement_suppressed_count,
-        "is_paypal":            is_paypal,
+        "is_paypal":            config.is_paypal,
         "profile_id":           profile_id,
         "import_summary":       import_summary,
-        "new_accounts_created": len(created_account_ids),
+        "new_accounts_created": len(accounts.created_ids),
         "new_accounts_without_owner": sum(
-            1 for aid in set(created_account_ids.values())
-            if not created_account_owner_map.get(aid)
+            1 for aid in set(accounts.created_ids.values())
+            if not accounts.owner_by_created_id.get(aid)
         ),
-        "has_imported_categories": bool(imported_category_counts),
-        "imported_category_value_count": len(imported_category_counts),
+        "has_imported_categories": bool(run.imported_category_counts),
+        "imported_category_value_count": len(run.imported_category_counts),
         "trailing_non_transaction_suspected": trailing_non_transaction_suspected,
         "trailing_non_transaction_message": trailing_non_transaction_message,
-        "trailing_error_start_row": footer_error_start_row,
+        "trailing_error_start_row": footer.start_row,
         "trailing_error_count": trailing_non_transaction_count,
         "invalid_rows_suspected": invalid_rows_suspected,
         "invalid_rows_message": invalid_rows_message,
         "invalid_row_context_start_line": invalid_row_context_start_line,
         "invalid_row_context_lines": invalid_row_context_lines,
-        "errors":               errors[:20],
+        "errors":               run.errors[:20],
     }
 
 
