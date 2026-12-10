@@ -162,6 +162,24 @@ class ProofRequired(Exception):
     """
 
 
+class PasskeyOfAnotherUser(Exception):
+    """The passkey presented is registered to a different user than the one asking.
+
+    Raised before the slot is opened, so a refused request has changed nothing: not the owner's cached
+    unlock, not their proof window, and not the passphrase a passkey can replace. Its own type because
+    the endpoints answer it with 403 — the passkey is genuine, it just isn't the caller's to use."""
+
+
+def _own_passkey_slot(user_id: str, credential_id: str) -> dict:
+    """The caller's slot for this credential, refusing one registered to someone else."""
+    slot = cdb.get_vault_slot_by_credential(credential_id)
+    if not slot:
+        raise VaultLocked("that passkey is not registered with this vault")
+    if slot["user_id"] != user_id:
+        raise PasskeyOfAnotherUser("that passkey belongs to a different user")
+    return slot
+
+
 class IncorrectSecret(ValueError):
     """The secret presented does not open the slot: a wrong passphrase, recovery code or passkey output.
 
@@ -350,8 +368,8 @@ _proved_at: dict[tuple[str, str | None], float] = {}
 def _stamp_proof(user_id: str) -> None:
     """Record that this user has just presented an unlock secret.
 
-    Called only from the four places one is actually verified — `unlock`, `unlock_with_passkey`,
-    `change_passphrase`, `recover_with_code`. Never from a cache read, and never from an operation that
+    Called only from the five places one is actually verified — `unlock`, `unlock_with_passkey`,
+    `change_passphrase`, `recover_with_code`, `set_passphrase_with_passkey`. Never from a cache read, and never from an operation that
     merely *uses* the DEK.
     """
     with _unlock_lock:
@@ -1616,24 +1634,21 @@ def register_passkey_slot(user_id: str, *, credential_id: str, prf_output: str,
     return {"slot_id": slot_id, "pending": dek is None}
 
 
-def unlock_with_passkey(credential_id: str, prf_output: str, *, rp_id: str | None = None) -> tuple[str, bytes]:
-    """Open the vault from a passkey ceremony. Returns `(user_id, dek)` — the credential identifies the
-    slot, so the caller does not have to be told which user it belongs to.
+def unlock_with_passkey(user_id: str, credential_id: str, prf_output: str, *, rp_id: str | None = None) -> bytes:
+    """Open this user's vault access from a passkey ceremony and return the DEK.
 
     `rp_id` is the host this ceremony ran under. A passkey answers only at the name it was registered
     for, so a ceremony that opened the slot proves this is that name, and a slot registered before the
     name was recorded learns it here."""
-    slot = cdb.get_vault_slot_by_credential(credential_id)
-    if not slot:
-        raise VaultLocked("that passkey is not registered with this vault")
-    dek = _unlock_with_slot(slot, prf_output, user_id=slot["user_id"])
+    slot = _own_passkey_slot(user_id, credential_id)
+    dek = _unlock_with_slot(slot, prf_output, user_id=user_id)
     if rp_id and slot["rp_id"] != rp_id:
         cdb.set_vault_slot_rp_id(slot["id"], rp_id)
-    return slot["user_id"], dek
+    return dek
 
 
-def set_passphrase_with_passkey(credential_id: str, prf_output: str, new_passphrase: str) -> str:
-    """Prove with a passkey and write the passphrase slot in the same request. Returns the user id.
+def set_passphrase_with_passkey(user_id: str, credential_id: str, prf_output: str, new_passphrase: str) -> None:
+    """Prove with one of this user's passkeys and write their passphrase slot in the same request.
 
     The passkey counterpart of `recover_with_code`, and one request for the same reason: the proof and
     the replacement travel together, so there is no window in which a ceremony has been spent and no
@@ -1649,10 +1664,7 @@ def set_passphrase_with_passkey(credential_id: str, prf_output: str, new_passphr
     """
     if not new_passphrase:
         raise ValueError("a new passphrase is required")
-    slot = cdb.get_vault_slot_by_credential(credential_id)
-    if not slot:
-        raise VaultLocked("that passkey is not registered with this vault")
-    user_id = slot["user_id"]
+    slot = _own_passkey_slot(user_id, credential_id)
 
     _, deks = _open_slot(slot, prf_output, user_id=user_id)  # ValueError when the PRF output is wrong
     if not deks:
@@ -1667,7 +1679,6 @@ def set_passphrase_with_passkey(credential_id: str, prf_output: str, new_passphr
         slot_id=existing["id"] if existing else None,
     )
     _cache_put(user_id, deks)
-    return user_id
 
 
 def request_reenrolment(user_id: str, new_passphrase: str) -> dict:

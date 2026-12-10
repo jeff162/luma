@@ -767,16 +767,20 @@ class VaultSlotEndpointTests(unittest.TestCase):
             self.assertEqual(200, self._unlock_status(client, STRONG_PASSPHRASE))
 
     def test_a_passkey_belonging_to_another_user_is_refused_when_setting_a_passphrase(self):
-        # The same boundary as the passkey unlock: the credential opens its owner's slot, so honouring it
-        # would leave the signed-in user operating the vault as somebody else.
+        # Refused before anything is written: the owner's passphrase is the one they set, not one the
+        # caller chose.
         with api_client() as (client, _):
+            owner = client.get("/api/auth/status").json()["user"]["id"]
             self._vault_with_passkey(client)
             other = client.post("/api/auth/identities", json={"name": "Other"}).json()["identity"]["id"]
             client.post("/api/auth/select-identity", json={"user_id": other})
             r = self._set_passphrase_with_passkey(client)
             self.assertEqual(r.status_code, 403, r.text)
             self.assertFalse(client.get("/api/auth/status").json()["user"]["vault_unlocked"])
-            self.assertFalse(cs.is_unlocked(cdb.get_vault_slot_by_credential("c1")["user_id"]))
+
+            client.post("/api/auth/select-identity", json={"user_id": owner})
+            self.assertEqual(400, self._unlock_status(client, self.NEW_PASSPHRASE))
+            self.assertEqual(200, self._unlock_status(client, STRONG_PASSPHRASE))
 
     def test_re_enrolling_waits_for_another_member_to_approve(self):
         with api_client() as (client, _):

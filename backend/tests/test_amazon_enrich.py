@@ -548,9 +548,9 @@ class AmazonOrdersTests(unittest.TestCase):
         return [f["value"] for f in fields if f.get("header") == "Merged duplicate detail"]
 
     def test_merge_drops_a_near_duplicate_restating(self):
-        # The losing copy only restates the survivor's charge in different words — an abbreviation
-        # (AMAZON MARKETPLACE vs the survivor's AMAZON MKTPLACE …). It adds no new token, so the merge
-        # keeps the survivor and folds nothing in as "extra" detail.
+        # The losing copy only restates the survivor's charge in different words (AMAZON MARKETPLACE vs
+        # the survivor's AMAZON MKTPLACE …). It carries no identifier, so the merge keeps the survivor and
+        # folds nothing in as "extra" detail.
         survivor, loser = str(uuid.uuid4()), str(uuid.uuid4())
         self._insert_charge(survivor, "AMAZON MKTPLACE PMTSAMZN.COM/BILL WA SEATTLE")   # richest → kept
         self._insert_charge(loser, "AMAZON MARKETPLACE")

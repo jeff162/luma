@@ -315,9 +315,12 @@ def vault_passkey_set_passphrase(body: VaultPasskeyPassphraseRequest, request: R
     """
     user = require_current_user(request)
     try:
-        owner_id = crypto_service.set_passphrase_with_passkey(
-            body.credential_id, body.prf_output, body.new_passphrase,
+        crypto_service.set_passphrase_with_passkey(
+            user["id"], body.credential_id, body.prf_output, body.new_passphrase,
         )
+    except crypto_service.PasskeyOfAnotherUser:
+        # Refused before the slot is opened, so nothing about the owner's access has changed.
+        raise HTTPException(status_code=403, detail="That passkey belongs to a different user")
     except crypto_service.VaultAccessPending as exc:
         raise _access_pending_error(exc)
     except crypto_service.VaultLocked as exc:
@@ -332,11 +335,6 @@ def vault_passkey_set_passphrase(body: VaultPasskeyPassphraseRequest, request: R
             "code":    "bad_passkey",
             "message": "That passkey did not open the vault.",
         })
-    if owner_id != user["id"]:
-        # Same rule as the passkey unlock: the credential opened someone else's slot, and a signed-in
-        # user must not end up operating the vault as a different identity.
-        crypto_service.lock(owner_id)
-        raise HTTPException(status_code=403, detail="That passkey belongs to a different user")
     return {"user": session_payload(user)}
 
 
@@ -665,21 +663,18 @@ def vault_passkey_register(body: VaultPasskeyRegisterRequest, request: Request):
 def vault_passkey_unlock(body: VaultPasskeyUnlockRequest, request: Request):
     user = require_current_user(request)
     try:
-        owner_id, _ = crypto_service.unlock_with_passkey(
-            body.credential_id, body.prf_output, rp_id=transport.passkey_context(request)["rp_id"],
+        crypto_service.unlock_with_passkey(
+            user["id"], body.credential_id, body.prf_output, rp_id=transport.passkey_context(request)["rp_id"],
         )
+    except crypto_service.PasskeyOfAnotherUser:
+        # Refused before the slot is opened, so nothing about the owner's access has changed.
+        raise HTTPException(status_code=403, detail="That passkey belongs to a different user")
     except crypto_service.VaultAccessPending as exc:
         raise _access_pending_error(exc)
     except crypto_service.VaultLocked as exc:
         raise HTTPException(status_code=409, detail=str(exc) or "That passkey is not registered")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    if owner_id != user["id"]:
-        # The credential opened a slot belonging to someone else. Its DEK was cached against its owner,
-        # so nothing leaks to this session — but a signed-in user must not end up operating the vault as
-        # a different identity, so this is refused rather than quietly honoured.
-        crypto_service.lock(owner_id)
-        raise HTTPException(status_code=403, detail="That passkey belongs to a different user")
     return {"user": session_payload(user)}
 
 

@@ -517,19 +517,19 @@ class PasskeyPassphraseTests(_VaultCase):
                                  prf_salt="salt-pk", label="Laptop")
 
     def test_a_passkey_sets_a_new_passphrase_and_keeps_the_dek(self):
-        cs.set_passphrase_with_passkey("cred-pk", self.PRF, NEW_PASSPHRASE)
+        cs.set_passphrase_with_passkey(self.alice, "cred-pk", self.PRF, NEW_PASSPHRASE)
         cs.lock_all()
         self.assertEqual(cs.unlock(self.alice, NEW_PASSPHRASE), self.dek,
                          "the DEK is unchanged, so no credential is re-encrypted and nothing re-links")
 
     def test_the_old_passphrase_stops_working(self):
-        cs.set_passphrase_with_passkey("cred-pk", self.PRF, NEW_PASSPHRASE)
+        cs.set_passphrase_with_passkey(self.alice, "cred-pk", self.PRF, NEW_PASSPHRASE)
         cs.lock_all()
         with self.assertRaises(ValueError):
             cs.unlock(self.alice, ALICE_PASSPHRASE)
 
     def test_the_stored_credentials_still_open_afterwards(self):
-        cs.set_passphrase_with_passkey("cred-pk", self.PRF, NEW_PASSPHRASE)
+        cs.set_passphrase_with_passkey(self.alice, "cred-pk", self.PRF, NEW_PASSPHRASE)
         cs.lock_all()
         cs.unlock(self.alice, NEW_PASSPHRASE)
         with database.get_db() as conn:
@@ -541,7 +541,7 @@ class PasskeyPassphraseTests(_VaultCase):
 
     def test_a_wrong_prf_output_changes_nothing(self):
         with self.assertRaises(ValueError):
-            cs.set_passphrase_with_passkey("cred-pk", cs._b64e(b"\x44" * 32), NEW_PASSPHRASE)
+            cs.set_passphrase_with_passkey(self.alice, "cred-pk", cs._b64e(b"\x44" * 32), NEW_PASSPHRASE)
         cs.lock_all()
         self.assertEqual(cs.unlock(self.alice, ALICE_PASSPHRASE), self.dek)
 
@@ -549,7 +549,7 @@ class PasskeyPassphraseTests(_VaultCase):
         # The same ordering property that makes a single recovery code safe: a refusal on the way in
         # must leave the attempt repeatable rather than the user with neither secret.
         with self.assertRaises(cs.WeakPassphrase):
-            cs.set_passphrase_with_passkey("cred-pk", self.PRF, "short")
+            cs.set_passphrase_with_passkey(self.alice, "cred-pk", self.PRF, "short")
         cs.lock_all()
         self.assertEqual(cs.unlock(self.alice, ALICE_PASSPHRASE), self.dek)
 
@@ -562,7 +562,7 @@ class PasskeyPassphraseTests(_VaultCase):
         cs.grant_access(self.alice, cdb.get_vault_slot_by_credential("cred-bob")["id"])
         self.assertIsNone(cdb.get_vault_slot(self.bob, "passphrase"))
 
-        cs.set_passphrase_with_passkey("cred-bob", bob_prf, "bob's brand new long passphrase")
+        cs.set_passphrase_with_passkey(self.bob, "cred-bob", bob_prf, "bob's brand new long passphrase")
         cs.lock_all()
         self.assertEqual(cs.unlock(self.bob, "bob's brand new long passphrase"), self.dek)
 
