@@ -4258,6 +4258,79 @@ def _record_arrivals(conn, batch_id: str) -> None:
     rule_alerts.record_arrivals(conn, batch_txn_ids)
 
 
+def _after_import(caller_conn, batch_id: str | None, restored: dict) -> None:
+    """The passes that run once the import transaction has committed: the cross-account suspect sweep,
+    marketplace linking, refund pairing and wallet pairing, in that order, over this batch's rows and then
+    over the rejections that replacing a file restored."""
+    # Cross-account soft-flag sweep — catches matches between this batch's rows and existing rows on
+    # different accounts that the exact-content-hash dedup didn't see, and promotes the ones whose accounts
+    # the user has already merged (so merge-then-import settles identically to import-then-merge).
+    #
+    # **After the import transaction, never inside it**: it is analysis across the whole ledger rather than
+    # part of writing the rows, and reading that much inside the write transaction blocks every other writer
+    # for as long as it takes (see `sweep_import_suspects`). No batch id means nothing was imported and
+    # there is nothing to sweep. A caller that supplied its own connection (the demo loader) is importing
+    # inside a transaction of its own that only it can end, so the sweep necessarily stays within it —
+    # a one-shot bulk load, not a path the user runs into repeatedly.
+    if batch_id:
+        with (nullcontext(caller_conn) if caller_conn is not None else get_db()) as sweep_conn:
+            sweep_import_suspects(sweep_conn, batch_id)
+        marketplaces.link_after_ingest(
+            lambda: nullcontext(caller_conn) if caller_conn is not None else get_db(), batch_id=batch_id)
+        pair_refunds_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
+        pair_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
+    finish_restored_rejections(restored)
+
+
+def _import_response(
+    config: _ImportConfig, run: _ImportRun, footer: _FooterDetector, *, accounts: _ImportAccounts, profile_id,
+    rejected: _RejectedReport, import_summary: dict, error_context: dict,
+) -> dict:
+    """The result an import returns: counts, the rows it refused, and what it suspects about the file's end."""
+    trailing_non_transaction_suspected = footer.start_row is not None
+    trailing_non_transaction_message = None
+    if trailing_non_transaction_suspected:
+        start_row = footer.start_row or (run.row_results[-1]["row"] if run.row_results else None)
+        trailing_non_transaction_message = (
+            f"Rows {start_row} onward could be footer or other non-transaction text at the end of the file. Import stopped there."
+        )
+
+    return {
+        "batch_id":             run.batch_id,
+        "imported":             run.imported,
+        "skipped":              run.skipped,
+        "deduped":              run.deduped,
+        "updated":              run.updated,
+        "ignored":              run.ignored,
+        "duplicate_sets":       [],
+        "account_skipped":      sum(run.skip_counts.values()),
+        "zero_amount_count":    rejected.zero_amount_count,
+        "currency_rejected_count": rejected.currency_rejected_count,
+        "validation_error_count": rejected.validation_error_count,
+        "rejected_count":       rejected.rejected_count,
+        "rejected_rows":        rejected.rows,
+        "duplicate_count":      run.deduped,
+        "enriched_count":       import_summary["enriched_count"],
+        "money_movement_suppressed_count": import_summary["money_movement_suppressed_count"],
+        "is_paypal":            config.is_paypal,
+        "profile_id":           profile_id,
+        "import_summary":       import_summary,
+        "new_accounts_created": len(accounts.created_ids),
+        "new_accounts_without_owner": sum(
+            1 for aid in set(accounts.created_ids.values())
+            if not accounts.owner_by_created_id.get(aid)
+        ),
+        "has_imported_categories": bool(run.imported_category_counts),
+        "imported_category_value_count": len(run.imported_category_counts),
+        "trailing_non_transaction_suspected": trailing_non_transaction_suspected,
+        "trailing_non_transaction_message": trailing_non_transaction_message,
+        "trailing_error_start_row": footer.start_row,
+        "trailing_error_count": rejected.trailing_count,
+        **error_context,
+        "errors":               run.errors[:20],
+    }
+
+
 def run_import_parsed(
     parsed: ParsedFile, cfg: dict, *, filename: str = "upload.csv", conn=None, on_progress=None,
 ) -> dict:
@@ -4452,67 +4525,11 @@ def run_import_parsed(
         # after this file's rows are in, since those are what a replacement exists to supply.
         restored = rejudge_orphaned_rejections(conn) if config.replace_batch_id else {}
 
-    # Cross-account soft-flag sweep — catches matches between this batch's rows and existing rows on
-    # different accounts that the exact-content-hash dedup didn't see, and promotes the ones whose accounts
-    # the user has already merged (so merge-then-import settles identically to import-then-merge).
-    #
-    # **After the import transaction, never inside it**: it is analysis across the whole ledger rather than
-    # part of writing the rows, and reading that much inside the write transaction blocks every other writer
-    # for as long as it takes (see `sweep_import_suspects`). No batch id means nothing was imported and
-    # there is nothing to sweep. A caller that supplied its own connection (the demo loader) is importing
-    # inside a transaction of its own that only it can end, so the sweep necessarily stays within it —
-    # a one-shot bulk load, not a path the user runs into repeatedly.
-    if run.batch_id:
-        with (nullcontext(caller_conn) if caller_conn is not None else get_db()) as sweep_conn:
-            sweep_import_suspects(sweep_conn, run.batch_id)
-        marketplaces.link_after_ingest(
-            lambda: nullcontext(caller_conn) if caller_conn is not None else get_db(), batch_id=run.batch_id)
-        pair_refunds_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
-        pair_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
-    finish_restored_rejections(restored)
-
-    trailing_non_transaction_suspected = footer.start_row is not None
-    trailing_non_transaction_message = None
-    if trailing_non_transaction_suspected:
-        start_row = footer.start_row or (run.row_results[-1]["row"] if run.row_results else None)
-        trailing_non_transaction_message = (
-            f"Rows {start_row} onward could be footer or other non-transaction text at the end of the file. Import stopped there."
-        )
-
-    return {
-        "batch_id":             run.batch_id,
-        "imported":             run.imported,
-        "skipped":              run.skipped,
-        "deduped":              run.deduped,
-        "updated":              run.updated,
-        "ignored":              run.ignored,
-        "duplicate_sets":       [],
-        "account_skipped":      sum(run.skip_counts.values()),
-        "zero_amount_count":    rejected.zero_amount_count,
-        "currency_rejected_count": rejected.currency_rejected_count,
-        "validation_error_count": rejected.validation_error_count,
-        "rejected_count":       rejected.rejected_count,
-        "rejected_rows":        rejected.rows,
-        "duplicate_count":      run.deduped,
-        "enriched_count":       import_summary["enriched_count"],
-        "money_movement_suppressed_count": import_summary["money_movement_suppressed_count"],
-        "is_paypal":            config.is_paypal,
-        "profile_id":           profile_id,
-        "import_summary":       import_summary,
-        "new_accounts_created": len(accounts.created_ids),
-        "new_accounts_without_owner": sum(
-            1 for aid in set(accounts.created_ids.values())
-            if not accounts.owner_by_created_id.get(aid)
-        ),
-        "has_imported_categories": bool(run.imported_category_counts),
-        "imported_category_value_count": len(run.imported_category_counts),
-        "trailing_non_transaction_suspected": trailing_non_transaction_suspected,
-        "trailing_non_transaction_message": trailing_non_transaction_message,
-        "trailing_error_start_row": footer.start_row,
-        "trailing_error_count": rejected.trailing_count,
-        **error_context,
-        "errors":               run.errors[:20],
-    }
+    _after_import(caller_conn, run.batch_id, restored)
+    return _import_response(
+        config, run, footer, accounts=accounts, profile_id=profile_id, rejected=rejected,
+        import_summary=import_summary, error_context=error_context,
+    )
 
 
 class MoneyMovementRulesRequest(BaseModel):

@@ -15,7 +15,7 @@ Three passes to repeat every so often. None changes what users see:
 
 | Audit | Next scope |
 | --- | --- |
-| [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | the **frontend**, a second pass; the backend has had one, which left only size, in [backend-restructuring.md](backend-restructuring.md) |
+| [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | the **frontend**, a second pass; the backend has had one, and its oversized import function has since been split into phases |
 | [Doc conformance](#doc-conformance) (does the code do what a doc says) | **`security-model.md`**, whose defenses are claims about code paths; `data-model.md` is fully covered, and `architecture.md` has had every name checked but its concurrency rules, sync paging and document ordering only by name |
 | [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | never run; the **page-load reads** first |
 
@@ -43,14 +43,18 @@ Preferences*). The output is "do it" or "leave it" for each candidate, not raw h
 
 From the first backend pass. Literal copy-paste was low (81 runs of five or more identical lines in about
 79,000), and the repeated decisions it found are merged. The splits of oversized functions and modules
-are their own project, [backend-restructuring.md](backend-restructuring.md). Each of these was judged
-not worth a helper:
+were a separate pass: `run_import_parsed` is now split into phases, as the sync path was. Each of these
+was judged not worth a helper or a split:
 
 - **`RuleCreate` repeats `RulePreview`'s 13 fields.** It could inherit from it; do that when the file is
   open anyway.
 - **One-line repeats that differ slightly at each site:** "Transaction not found" lookups, loads of a
   batch's saved import settings, the refusal-message extraction in `watch.py`, the duplicate-candidate
   dicts, and the Tasks link dicts.
+- **`init_db` (about 1,300 lines) and `load_demo_data` (about 540).** Long, but one is a schema script and
+  the other a straight-line demo builder. Splitting them buys little.
+- **`routers/import_export/core.py` as a whole.** `architecture.md` → *Module layout* explains why the
+  import logic stays together. Batch history and account grouping could leave it.
 
 ### Frontend: candidates left open, each with its trigger
 
