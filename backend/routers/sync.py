@@ -414,7 +414,7 @@ def record_sync_duplicate(conn, *, batch_id: str, txn: dict, merchant_name, cont
     `held` is the record an earlier sync already wrote for this transaction, which is updated instead.
     Returns the (card, row number) the row is held at.
     """
-    # Lazy, like `make_hash` above: core.py pulls in many services, so it is imported only when a sync
+    # Lazy, like `make_hash` in `_insert_added`: core.py pulls in many services, so it is imported only when a sync
     # actually has a duplicate to record.
     from backend.routers.import_export.core import save_batch_duplicate_rows
 
@@ -1010,6 +1010,26 @@ class _SyncRun:
     card_added: dict[str, int] = field(default_factory=dict)  # card_id -> rows added this call
     # Per-connection diagnostic rows (`_record`), persisted at the end of the run.
     diagnostics: list[dict] = field(default_factory=list)
+    # Cards that received added rows (for the post-sync dedup sweep).
+    cards_touched: set[str] = field(default_factory=set)
+    # card_id -> the ids of the rows added this call. The duplicate sweep is told exactly these, because a
+    # connection's first backfill files every call into ONE card: swept by card, each resumption
+    # re-examines everything imported so far to check what this call added, and the cost climbs with the
+    # card.
+    card_added_ids: dict[str, list[str]] = field(default_factory=dict)
+    # card_id -> rows hard-rejected as duplicates this call.
+    card_dupes: dict[str, int] = field(default_factory=dict)
+    # (card_id, csv_value) -> {account_id, count, skipped}. `count` is rows that landed, `skipped` is rows
+    # dropped for having no local account to land in; a source value is one or the other within a sync,
+    # but a card outlives a sync and can see both once an account is mapped after the fact.
+    card_accounts: dict[tuple[str, str], dict] = field(default_factory=dict)
+    # card_id -> Counter of the skip buckets attributable to that card, for its headline totals. Only the
+    # skips a card can *report* are here: a dropped row is nowhere else, and a refused zero-amount row is
+    # on the card's rejected report, but an already-held row is in the ledger already and the card would
+    # only be restating the transaction list (see `_insert_added`).
+    card_skipped: dict[str, Counter] = field(default_factory=dict)
+    # Cards whose duplicate report changed, to be paired again whole.
+    reports_changed: set[str] = field(default_factory=set)
 
 
 def _owe_touched(conn, run: _SyncRun) -> None:
@@ -1084,7 +1104,7 @@ def _refresh_provider_fields(conn, txn_id: str, t: dict) -> None:
     superseded. A provider with no pending→posted pointer reaches here rather than through the in-place
     conversion in `_insert_added`, since for it the settled charge is the same transaction id, not a new
     one pointing back."""
-    # Lazy, as in `_run_sync`: core.py pulls in many services.
+    # Lazy, as in `_insert_added`: core.py pulls in many services.
     from backend.routers.import_export.core import make_hash
 
     conn.execute(
@@ -1173,6 +1193,16 @@ class _ConnectionPull:
     # sync, so it can answer "where is this account now" and never "what did that pull achieve". A
     # per-call record needs its own copy.
     account_reach: dict[str, dict] = field(default_factory=dict)
+    cards: _SyncCards | None = None
+    # Provider accounts with no local account, accumulated across pages, not per page: it feeds account
+    # discovery after the drain, and an unknown account seen on page 1 must still be discovered if page 3
+    # is where the drain ends.
+    seen_unknown: set[str] = field(default_factory=set)
+    # Resolved once the pull starts, and read by `_insert_added` for every row.
+    adapter: Any = None
+    dedupe: Any = None
+    provider_accounts: dict = field(default_factory=dict)
+    held_rows: dict = field(default_factory=dict)
 
 
 def _record(conn, run: _SyncRun, pull: _ConnectionPull, *, error=None, became_complete=False,
@@ -1230,8 +1260,8 @@ def _record(conn, run: _SyncRun, pull: _ConnectionPull, *, error=None, became_co
         # The rows this connection added or revised, for the connection card's "review what
         # just arrived" report. `touched_ids` is exactly added + advanced-pending + modified,
         # and deliberately excludes `removed`, which trashes rows: a report cannot show them, and
-        # offering to categorize a row that has left the ledger would be nonsense. Consumed only by the connection summary; the log
-        # does not store it (see `_record_connection_last_sync`).
+        # offering to categorize a row that has left the ledger would be nonsense. Consumed only by
+        # the connection summary; the log does not store it (see `_record_connection_last_sync`).
         "row_ids":          run.touched_ids[pull.touched0:],
     }
     run.diagnostics.append(entry)
@@ -1239,6 +1269,313 @@ def _record(conn, run: _SyncRun, pull: _ConnectionPull, *, error=None, became_co
     # best-effort and its write is swallowed on failure, while this is what the connection card
     # reads. Both are built from `entry`, so one call can only ever be described one way.
     _record_connection_last_sync(conn, entry)
+
+
+@dataclass(frozen=True)
+class _SyncRules:
+    """The categorization inputs every inserted row is matched against. Rules are stable across a sync, so
+    they are loaded once (`_load_sync_rules`)."""
+    prepared: PreparedRules
+    tags_by_rule: dict
+    # A sync captures the same evidence shape an import does (`capture_fields`), so a `match_source_text`
+    # rule has to see it here too — otherwise such a rule reaches synced rows only on a later recategorize
+    # pass, and the same rule behaves differently by how the row arrived. The parse is gated on a
+    # source-text rule actually existing, matching `recategorize_all`, so a ledger with none pays nothing.
+    needs_source_text: bool
+    unflagged_owner_ids: set
+
+
+def _load_sync_rules(conn) -> _SyncRules:
+    rules = load_categorization_rules(conn)
+    return _SyncRules(
+        prepared=PreparedRules(rules),
+        tags_by_rule=load_rule_tags_by_id(conn),
+        needs_source_text=any(rule["match_source_text"] for rule in rules),
+        unflagged_owner_ids=owners_not_flagging(conn),
+    )
+
+
+def _insert_added(conn, run: _SyncRun, rules: _SyncRules, pull: _ConnectionPull, t: dict) -> bool:
+    """Insert one `added` transaction. The pull's cards resolve (and create) the connection's card
+    only when a row is actually inserted, so a no-op sync leaves no empty card. Idempotent on
+    provider id: a row we already have advances pending state instead of duplicating.
+
+    The pull's `account_tally` is this connection's per-account bookkeeping (see `_bump`). It is what
+    lets the card distinguish the one skip that means data was lost from the two that are routine."""
+    # Lazy import: content_hash uses the same helper CSV import does, kept as the single source of
+    # truth. core.py is heavy and imports many services, so pull it in only when a sync actually runs.
+    from backend.routers.import_export.core import make_hash
+
+    acc = _account_for(conn, t["external_account_id"])
+    if not acc:
+        run.skipped += 1
+        known = pull.provider_accounts.get(t["external_account_id"]) or {}
+        # Split where it is counted, because the two carry opposite meanings and only one is worth
+        # a reader's attention. `skip` is a decision the user made and the sync is honouring; every
+        # other case — a row awaiting a mapping decision, or an account the provider added since —
+        # is a gap, and one the "N to map" badge already reports from `connection_account`. Folding
+        # them into a single count is what made a correctly-configured connection report a problem
+        # on every sync, permanently, with nothing the user could do to clear it.
+        _bump(pull.account_tally, t["external_account_id"],
+              "skipped_by_choice" if known.get("mapping_mode") == "skip"
+              else "skipped_unknown_account")
+        # Noted rather than merely counted: an id with no local account is either an account the
+        # user skipped or one the provider has added since — and only the second is worth acting
+        # on. `_discover_new_provider_accounts` tells them apart after the page is applied.
+        pull.seen_unknown.add(t["external_account_id"])
+        # Recorded on the card as a skipped source account, in exactly the shape a CSV import
+        # writes for a source value the user chose not to map (`was_skipped = 1` plus the row
+        # count it dropped). Without this the card lists only the accounts that contributed rows,
+        # so a connection's card cannot answer "what arrived and where did it go" the way a file's
+        # card already does — the accounts with nothing to show are the ones the question is about.
+        #
+        # The card is resolved here, which means a pull whose only content is skipped rows still
+        # creates one. Same call the zero-amount refusal above makes, for the same reason: a sync
+        # that received data and imported none of it has something to tell the user, and a card is
+        # the only surface that says so per account.
+        #
+        # The label falls back to the opaque provider id for an account this connection has never
+        # recorded — a provider-side addition, discovered only after the page is applied. That is
+        # the honest name: at the moment these rows were dropped, nothing here knew any other.
+        card_id = pull.cards.card_for(t["date"])
+        entry = run.card_accounts.setdefault(
+            (card_id, known.get("label") or t["external_account_id"]),
+            {"account_id": None, "count": 0, "skipped": 0},
+        )
+        entry["skipped"] += 1
+        # The card's own headline count, in the CSV vocabulary: `account_skipped_count` already
+        # means "rows dropped because their account had no destination" on a file card, and this
+        # is the same fact. Both kinds of no-destination row land in it — the card reports what
+        # arrived and where it went, and on that question the reason is the per-account chip's
+        # business, not the headline's.
+        _bump(run.card_skipped, card_id, "account_skipped")
+        return False
+    # Refused before any lookup or write, so a $0 row from a rejecting provider never touches
+    # ledger state. See the zero-amount invariant in this module's docstring for why the answer
+    # differs by provider, and `services/source_capabilities.py` for the rule that decides it.
+    # Reported on the card exactly as a rejected CSV row is, rather than silently dropped — which
+    # is also why the card is resolved here: a sync whose only content is refusals still has
+    # something to tell the user. (Tentative: if an otherwise-empty card proves more noise than
+    # signal in practice, suppressing it is the intended alternative — see the doc.)
+    if rejects_zero_amount(pull.adapter.zero_amount_rows) and t["amount"] == 0:
+        run.skipped += 1
+        # Its own bucket, never folded into the no-destination ones: those are about an account
+        # with nowhere to put rows, and a refusal we chose is routine. Rides in `account_counts`.
+        _bump(pull.account_tally, t["external_account_id"], "skipped_zero_amount")
+        card_id = pull.cards.card_for(t["date"])
+        record_sync_zero_amount_rejection(
+            conn, batch_id=card_id, txn=t,
+            source_label=pull.dedupe.label_by_external.get(
+                t["external_account_id"], t["external_account_id"]),
+        )
+        # Counted toward the card's `skipped_count` but NOT its `account_skipped_count`: the row's
+        # account had a destination, so this is a rejected row, and the card already reports it as
+        # one. `record_sync_zero_amount_rejection` keeps the rejected-row half of the summary.
+        _bump(run.card_skipped, card_id, "rejected")
+        # Deliberately not added to `cards_touched`: that drives the post-sync duplicate sweep,
+        # and nothing was inserted for it to examine.
+        return False
+    # Pending → posted: this posted transaction supersedes a pending row we already hold. Convert
+    # that row in place (new posted id + refreshed provider fields), preserving its category/name
+    # edits, tags, card, and identity — rather than trashing the pending (via the matching `removed`)
+    # and inserting a fresh posted row. Processing all `added` before all `removed` (below) makes the
+    # subsequent removed of the pending id a no-op, since its provider id has changed to the posted one.
+    pending_id = t.get("pending_external_transaction_id")
+    if pending_id:
+        pend = conn.execute(
+            "SELECT id FROM txn WHERE external_transaction_id = ? AND trashed_at IS NULL",
+            (pending_id,),
+        ).fetchone()
+        if pend:
+            content_hash = make_hash(t["date"], t["amount"], t["raw_name"] or t["merchant_name"] or "")
+            conn.execute(
+                """
+                UPDATE txn SET external_transaction_id = ?, amount = ?, date = ?, posted_date = ?,
+                               is_pending = ?, merchant_name = ?, raw_name = ?, content_hash = ?
+                WHERE  id = ?
+                """,
+                (t["external_transaction_id"], t["amount"], t["date"], t.get("posted_date"),
+                 1 if t["is_pending"] else 0, t["merchant_name"], t["raw_name"], content_hash,
+                 pend["id"]),
+            )
+            run.updated += 1
+            _bump(pull.account_tally, t["external_account_id"], "updated")
+            run.touched_ids.append(pend["id"])
+            return False
+    existing = conn.execute(
+        """
+        SELECT t.id, t.is_pending, b.connection_id AS source_connection_id
+        FROM   txn t LEFT JOIN import_batch b ON b.id = t.import_batch_id
+        WHERE  t.external_transaction_id = ?
+        """,
+        (t["external_transaction_id"],),
+    ).fetchone()
+    if existing:
+        if existing["is_pending"] and not t["is_pending"]:
+            _refresh_provider_fields(conn, existing["id"], t)
+            run.updated += 1
+            _bump(pull.account_tally, t["external_account_id"], "updated")
+            run.touched_ids.append(existing["id"])
+        else:
+            run.skipped += 1
+            # Routine — the incremental overlap re-asks for days already held, a resumed backfill
+            # re-covers its windows, and a restore puts this connection's own rows back before its
+            # next pull. Only a row another connection brought in is a contradiction, and that is
+            # the signal `sync_outcome` reads (see `unexplained_already_held`).
+            #
+            # Deliberately not attributed to a card, and deliberately not allowed to create one.
+            # The other two skips are reported on a card because a card is the only place they
+            # appear at all — a dropped row is nowhere, a refused row is in no ledger. This row IS
+            # in the ledger; a card entry would restate what the transaction list already shows.
+            # It is also the single most routine event a sync has (every top-up re-asks for recent
+            # days on purpose), so resolving a card here would mint an empty one every month.
+            _bump(pull.account_tally, t["external_account_id"], "skipped_already_held")
+            # Counted apart, not derived by subtraction: a row whose card belongs to a different
+            # connection is the only kind that can mean a transaction-id collision. A card with no
+            # connection is this account's data from a connection since removed, which a reconnect
+            # re-offers innocently. Storing it directly is the same rule the skip breakdown already
+            # follows — a bucket recovered by subtracting the others is silently corrupted by the
+            # next bucket anyone adds.
+            source = existing["source_connection_id"]
+            if source is not None and source != pull.connection["id"]:
+                _bump(pull.account_tally, t["external_account_id"], "skipped_held_by_other_connection")
+        return False
+
+    # A check number folded into the merchant as "Check #<n>", matching the CSV convention, so
+    # the check discriminator can tell two same-amount checks apart on synced rows too.
+    merchant_name = t.get("merchant_name")
+    if t.get("check_number"):
+        merchant_name = f"Check #{t['check_number']}"
+    # The fallback is the provider's opaque account id, and it reaching a card means two lookups
+    # disagreed: `_account_for` resolved this row to a local account through the durable
+    # `account.external_account_id`, while `label_by_external` — built from `connection_account`,
+    # per connection — had no entry for it. The row imports correctly either way; only its source
+    # label is unreadable, which is why this records rather than refuses.
+    #
+    # Recorded as an **advisory**, not a warning: advisories are log-only, and this is a developer
+    # diagnostic about Luma's own bookkeeping that the user cannot act on — `last_sync_warnings`
+    # is shown on the card and must stay for things they can. Observed once on a connection whose
+    # `connection_account` rows were missing for reasons that could not be recovered afterwards
+    # (the connection was deleted, cascading them away), so this exists to make a recurrence
+    # diagnosable rather than to assert a cause.
+    source_label = pull.dedupe.label_by_external.get(t["external_account_id"])
+    if source_label is None:
+        source_label = t["external_account_id"]
+        _add_advisory(
+            pull.connection_advisories,
+            "A transaction was imported for a provider account this connection has no record of, "
+            "so its import card shows the raw provider id as the source. The row itself landed in "
+            "the right account.",
+            context=f"external_account_id={t['external_account_id']} account_id={acc['id']}",
+        )
+    evidence_json = build_sync_evidence(
+        t, source_label=source_label, captured_fields=pull.dedupe.captured_fields,
+    )
+    content_hash = make_hash(t["date"], t["amount"], t["raw_name"] or t["merchant_name"] or "")
+    txn_payload = {
+        "merchant_name": merchant_name,
+        "display_name": merchant_name or t["raw_name"],
+        "raw_name": t["raw_name"],
+        "import_evidence": json.loads(evidence_json) if evidence_json else None,
+    }
+
+    # The same ladder a CSV import runs. Before this, a sync only checked provider-transaction-id
+    # idempotence, which by construction can never see a row that arrived from another source —
+    # so a charge already imported from a CSV came back as a second copy on a different account.
+    verdict = evaluate_duplicate(
+        context=pull.dedupe.context,
+        receiving_account_id=acc["id"],
+        csv_value=source_label,
+        content_hash=content_hash,
+        parsed_date=t["date"],
+        amount=t["amount"],
+        scope_id=pull.dedupe.context.scope_id_for(acc["id"], source_label),
+        txn_payload=txn_payload,
+        posted_date=t.get("posted_date"),
+    )
+    held = pull.held_rows.get(t["external_transaction_id"])
+    if verdict.hard_reject and held:
+        # Refused by an earlier sync and refused again: one transaction, so one record, and nothing
+        # new received. No card is resolved, for the reason the already-held branch above gives.
+        record_sync_duplicate(
+            conn, batch_id=held[0], txn=t, merchant_name=merchant_name,
+            content_hash=content_hash, evidence_json=evidence_json, verdict=verdict,
+            account_id=acc["id"], source_label=source_label, held=held,
+        )
+        run.reports_changed.add(held[0])
+        run.skipped += 1
+        _bump(pull.account_tally, t["external_account_id"], "skipped_already_held")
+        return False
+    card_id = pull.cards.card_for(t["date"])
+    if verdict.hard_reject:
+        # Recorded, not discarded: the payload lands in the card's duplicate report where the
+        # existing "Import anyway" and Restore actions govern it, exactly as for a CSV.
+        pull.held_rows[t["external_transaction_id"]] = record_sync_duplicate(
+            conn, batch_id=card_id, txn=t, merchant_name=merchant_name,
+            content_hash=content_hash, evidence_json=evidence_json, verdict=verdict,
+            account_id=acc["id"], source_label=source_label,
+        )
+        run.deduped += 1
+        run.cards_touched.add(card_id)
+        run.reports_changed.add(card_id)
+        run.card_dupes[card_id] = run.card_dupes.get(card_id, 0) + 1
+        return False
+
+    if held:
+        # What it was refused for is gone, so it comes in and the record of its refusal goes. The
+        # card's counts move with the rest of this sync's, when they are written.
+        remove_held_row(conn, held)
+        run.reports_changed.add(held[0])
+        del pull.held_rows[t["external_transaction_id"]]
+        run.card_dupes[held[0]] = run.card_dupes.get(held[0], 0) - 1
+
+    result = categorize_transaction(
+        t["merchant_name"], t["raw_name"], t["amount"], conn,
+        owner_id=acc["owner_id"], account_id=acc["id"], rules=rules.prepared,
+        rule_tags_by_id=rules.tags_by_rule,
+        source_text=source_match_text_from_json(evidence_json) if rules.needs_source_text else None,
+    )
+    effects      = decide_rule_effects(result, NOTHING_PROTECTED)    # a new row: nothing set by hand
+    cat_id       = effects.category_id
+    rule_tag_ids = result.get("tag_ids", []) if isinstance(result, dict) else []
+    name_effects = rule_scalar_effects(effects, fallback_name=merchant_name or t["raw_name"])
+    display_name = name_effects["display_name"]
+    display_name_source = "rule" if name_effects["renamed_by_rule"] else "import"
+    txn_id = str(uuid.uuid4())
+    conn.execute(
+        """
+        INSERT INTO txn
+            (id, external_transaction_id, account_id, category_id, category_source,
+             amount, merchant_name, display_name, raw_name, date, posted_date, is_pending,
+             display_name_source, content_hash, import_evidence_json, import_batch_id,
+             suspect_duplicate_of, suspect_duplicate_reason, needs_review)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        # A rule is the only thing that can categorize a synced row, so its provenance is `rule`
+        # whenever a category was set — the same stamp the CSV import writes, which is what the
+        # row's "Categorized by" line reads.
+        (txn_id, t["external_transaction_id"], acc["id"], cat_id,
+         "rule" if cat_id else None, t["amount"],
+         merchant_name, display_name, t["raw_name"], t["date"], t.get("posted_date"),
+         1 if t["is_pending"] else 0, display_name_source, content_hash, evidence_json, card_id,
+         verdict.suspect_of if verdict.soft_flag else None,
+         verdict.reason_key if verdict.soft_flag else None,
+         0 if acc["owner_id"] in rules.unflagged_owner_ids else 1),
+    )
+    sync_rule_tags_for_transaction(conn, txn_id, rule_tag_ids)
+    run.added += 1
+    _bump(pull.account_tally, t["external_account_id"], "added")
+    run.touched_ids.append(txn_id)
+    run.added_ids.add(txn_id)
+    run.cards_touched.add(card_id)
+    run.card_added[card_id] = run.card_added.get(card_id, 0) + 1
+    run.card_added_ids.setdefault(card_id, []).append(txn_id)
+    entry = run.card_accounts.setdefault(
+        (card_id, source_label), {"account_id": acc["id"], "count": 0, "skipped": 0})
+    entry["account_id"] = acc["id"]
+    entry["count"] += 1
+    entry.setdefault("dates", set()).add(t["date"])
+    return True
 
 
 def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
@@ -1255,22 +1592,6 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
     # really does span that range, but for a range-pull provider it is both a false coverage claim and a
     # re-fetch of the whole history on every sync.
     run = _SyncRun()
-    cards_touched: set[str] = set()          # cards that received added rows (for the post-sync dedup sweep)
-    # card_id -> the ids of the rows added this call. The duplicate sweep is told exactly these, because a
-    # connection's first backfill files every call into ONE card: swept by card, each resumption re-examines
-    # everything imported so far to check what this call added, and the cost climbs with the card.
-    card_added_ids: dict[str, list[str]] = {}
-    card_dupes: dict[str, int] = {}          # card_id -> rows hard-rejected as duplicates this call
-    # (card_id, csv_value) -> {account_id, count, skipped}. `count` is rows that landed, `skipped` is rows
-    # dropped for having no local account to land in; a source value is one or the other within a sync,
-    # but a card outlives a sync and can see both once an account is mapped after the fact.
-    card_accounts: dict[tuple[str, str], dict] = {}
-    # card_id -> Counter of the skip buckets attributable to that card, for its headline totals. Only the
-    # skips a card can *report* are here: a dropped row is nowhere else, and a refused zero-amount row is
-    # on the card's rejected report, but an already-held row is in the ledger already and the card would
-    # only be restating the transaction list (see `_insert_added`).
-    card_skipped: dict[str, Counter] = {}
-    reports_changed: set[str] = set()        # cards whose duplicate report changed, to be paired again whole
     synced_statuses: list = []               # each synced connection's final update_status
     more_to_poll: list[bool] = []            # per connection: is there more to deliver by polling now?
     paused: list[dict] = []                  # connections that stopped early and will resume on a later sync
@@ -1298,301 +1619,9 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 "message": "Unlock the vault to sync.",
             })
 
-        # Lazy import: content_hash uses the same helper CSV import does, kept as the single source of truth.
-        # core.py is heavy and imports many services, so pull it in only when a sync actually runs.
-        from backend.routers.import_export.core import make_hash
-
-        # Rules are stable across a sync; load once for the per-transaction matcher below.
-        rules = load_categorization_rules(conn)
-        prepared_rules = PreparedRules(rules)
-        rule_tags_by_id = load_rule_tags_by_id(conn)
-        # A sync captures the same evidence shape an import does (`capture_fields`), so a
-        # `match_source_text` rule has to see it here too — otherwise such a rule reaches synced rows only
-        # on a later recategorize pass, and the same rule behaves differently by how the row arrived. The
-        # parse is gated on a source-text rule actually existing, matching `recategorize_all`, so a ledger
-        # with none pays nothing.
-        needs_source_text = any(rule["match_source_text"] for rule in rules)
-        unflagged_owner_ids = owners_not_flagging(conn)
+        sync_rules = _load_sync_rules(conn)
 
         account_for = functools.partial(_account_for, conn)
-
-        def _insert_added(t, get_card, dedupe, seen_unknown=None, tally=None) -> bool:
-            """Insert one `added` transaction. `get_card` lazily resolves (and creates) the connection's
-            card only when a row is actually inserted, so a no-op sync leaves no empty card. Idempotent on
-            provider id: a row we already have advances pending state instead of duplicating.
-
-            `tally` is this connection's per-account bookkeeping (see `_bump`). It is what lets the card
-            distinguish the one skip that means data was lost from the two that are routine."""
-            acc = account_for(t["external_account_id"])
-            if not acc:
-                run.skipped += 1
-                known = provider_accounts.get(t["external_account_id"]) or {}
-                # Split where it is counted, because the two carry opposite meanings and only one is worth
-                # a reader's attention. `skip` is a decision the user made and the sync is honouring; every
-                # other case — a row awaiting a mapping decision, or an account the provider added since —
-                # is a gap, and one the "N to map" badge already reports from `connection_account`. Folding
-                # them into a single count is what made a correctly-configured connection report a problem
-                # on every sync, permanently, with nothing the user could do to clear it.
-                _bump(tally, t["external_account_id"],
-                      "skipped_by_choice" if known.get("mapping_mode") == "skip"
-                      else "skipped_unknown_account")
-                # Noted rather than merely counted: an id with no local account is either an account the
-                # user skipped or one the provider has added since — and only the second is worth acting
-                # on. `_discover_new_provider_accounts` tells them apart after the page is applied.
-                if seen_unknown is not None:
-                    seen_unknown.add(t["external_account_id"])
-                # Recorded on the card as a skipped source account, in exactly the shape a CSV import
-                # writes for a source value the user chose not to map (`was_skipped = 1` plus the row
-                # count it dropped). Without this the card lists only the accounts that contributed rows,
-                # so a connection's card cannot answer "what arrived and where did it go" the way a file's
-                # card already does — the accounts with nothing to show are the ones the question is about.
-                #
-                # The card is resolved here, which means a pull whose only content is skipped rows still
-                # creates one. Same call the zero-amount refusal above makes, for the same reason: a sync
-                # that received data and imported none of it has something to tell the user, and a card is
-                # the only surface that says so per account.
-                #
-                # The label falls back to the opaque provider id for an account this connection has never
-                # recorded — a provider-side addition, discovered only after the page is applied. That is
-                # the honest name: at the moment these rows were dropped, nothing here knew any other.
-                card_id = get_card(t["date"])
-                entry = card_accounts.setdefault(
-                    (card_id, known.get("label") or t["external_account_id"]),
-                    {"account_id": None, "count": 0, "skipped": 0},
-                )
-                entry["skipped"] += 1
-                # The card's own headline count, in the CSV vocabulary: `account_skipped_count` already
-                # means "rows dropped because their account had no destination" on a file card, and this
-                # is the same fact. Both kinds of no-destination row land in it — the card reports what
-                # arrived and where it went, and on that question the reason is the per-account chip's
-                # business, not the headline's.
-                _bump(card_skipped, card_id, "account_skipped")
-                return False
-            # Refused before any lookup or write, so a $0 row from a rejecting provider never touches
-            # ledger state. See the zero-amount invariant in this module's docstring for why the answer
-            # differs by provider, and `services/source_capabilities.py` for the rule that decides it.
-            # Reported on the card exactly as a rejected CSV row is, rather than silently dropped — which
-            # is also why the card is resolved here: a sync whose only content is refusals still has
-            # something to tell the user. (Tentative: if an otherwise-empty card proves more noise than
-            # signal in practice, suppressing it is the intended alternative — see the doc.)
-            if rejects_zero_amount(adapter.zero_amount_rows) and t["amount"] == 0:
-                run.skipped += 1
-                # Its own bucket, never folded into the no-destination ones: those are about an account
-                # with nowhere to put rows, and a refusal we chose is routine. Rides in `account_counts`.
-                _bump(tally, t["external_account_id"], "skipped_zero_amount")
-                card_id = get_card(t["date"])
-                record_sync_zero_amount_rejection(
-                    conn, batch_id=card_id, txn=t,
-                    source_label=dedupe.label_by_external.get(
-                        t["external_account_id"], t["external_account_id"]),
-                )
-                # Counted toward the card's `skipped_count` but NOT its `account_skipped_count`: the row's
-                # account had a destination, so this is a rejected row, and the card already reports it as
-                # one. `record_sync_zero_amount_rejection` keeps the rejected-row half of the summary.
-                _bump(card_skipped, card_id, "rejected")
-                # Deliberately not added to `cards_touched`: that drives the post-sync duplicate sweep,
-                # and nothing was inserted for it to examine.
-                return False
-            # Pending → posted: this posted transaction supersedes a pending row we already hold. Convert
-            # that row in place (new posted id + refreshed provider fields), preserving its category/name
-            # edits, tags, card, and identity — rather than trashing the pending (via the matching `removed`)
-            # and inserting a fresh posted row. Processing all `added` before all `removed` (below) makes the
-            # subsequent removed of the pending id a no-op, since its provider id has changed to the posted one.
-            pending_id = t.get("pending_external_transaction_id")
-            if pending_id:
-                pend = conn.execute(
-                    "SELECT id FROM txn WHERE external_transaction_id = ? AND trashed_at IS NULL",
-                    (pending_id,),
-                ).fetchone()
-                if pend:
-                    content_hash = make_hash(t["date"], t["amount"], t["raw_name"] or t["merchant_name"] or "")
-                    conn.execute(
-                        """
-                        UPDATE txn SET external_transaction_id = ?, amount = ?, date = ?, posted_date = ?,
-                                       is_pending = ?, merchant_name = ?, raw_name = ?, content_hash = ?
-                        WHERE  id = ?
-                        """,
-                        (t["external_transaction_id"], t["amount"], t["date"], t.get("posted_date"),
-                         1 if t["is_pending"] else 0, t["merchant_name"], t["raw_name"], content_hash,
-                         pend["id"]),
-                    )
-                    run.updated += 1
-                    _bump(tally, t["external_account_id"], "updated")
-                    run.touched_ids.append(pend["id"])
-                    return False
-            existing = conn.execute(
-                """
-                SELECT t.id, t.is_pending, b.connection_id AS source_connection_id
-                FROM   txn t LEFT JOIN import_batch b ON b.id = t.import_batch_id
-                WHERE  t.external_transaction_id = ?
-                """,
-                (t["external_transaction_id"],),
-            ).fetchone()
-            if existing:
-                if existing["is_pending"] and not t["is_pending"]:
-                    _refresh_provider_fields(conn, existing["id"], t)
-                    run.updated += 1
-                    _bump(tally, t["external_account_id"], "updated")
-                    run.touched_ids.append(existing["id"])
-                else:
-                    run.skipped += 1
-                    # Routine — the incremental overlap re-asks for days already held, a resumed backfill
-                    # re-covers its windows, and a restore puts this connection's own rows back before its
-                    # next pull. Only a row another connection brought in is a contradiction, and that is
-                    # the signal `sync_outcome` reads (see `unexplained_already_held`).
-                    #
-                    # Deliberately not attributed to a card, and deliberately not allowed to create one.
-                    # The other two skips are reported on a card because a card is the only place they
-                    # appear at all — a dropped row is nowhere, a refused row is in no ledger. This row IS
-                    # in the ledger; a card entry would restate what the transaction list already shows.
-                    # It is also the single most routine event a sync has (every top-up re-asks for recent
-                    # days on purpose), so resolving a card here would mint an empty one every month.
-                    _bump(tally, t["external_account_id"], "skipped_already_held")
-                    # Counted apart, not derived by subtraction: a row whose card belongs to a different
-                    # connection is the only kind that can mean a transaction-id collision. A card with no
-                    # connection is this account's data from a connection since removed, which a reconnect
-                    # re-offers innocently. Storing it directly is the same rule the skip breakdown already
-                    # follows — a bucket recovered by subtracting the others is silently corrupted by the
-                    # next bucket anyone adds.
-                    source = existing["source_connection_id"]
-                    if source is not None and source != connection["id"]:
-                        _bump(tally, t["external_account_id"], "skipped_held_by_other_connection")
-                return False
-
-            # A check number folded into the merchant as "Check #<n>", matching the CSV convention, so
-            # the check discriminator can tell two same-amount checks apart on synced rows too.
-            merchant_name = t.get("merchant_name")
-            if t.get("check_number"):
-                merchant_name = f"Check #{t['check_number']}"
-            # The fallback is the provider's opaque account id, and it reaching a card means two lookups
-            # disagreed: `_account_for` resolved this row to a local account through the durable
-            # `account.external_account_id`, while `label_by_external` — built from `connection_account`,
-            # per connection — had no entry for it. The row imports correctly either way; only its source
-            # label is unreadable, which is why this records rather than refuses.
-            #
-            # Recorded as an **advisory**, not a warning: advisories are log-only, and this is a developer
-            # diagnostic about Luma's own bookkeeping that the user cannot act on — `last_sync_warnings`
-            # is shown on the card and must stay for things they can. Observed once on a connection whose
-            # `connection_account` rows were missing for reasons that could not be recovered afterwards
-            # (the connection was deleted, cascading them away), so this exists to make a recurrence
-            # diagnosable rather than to assert a cause.
-            source_label = dedupe.label_by_external.get(t["external_account_id"])
-            if source_label is None:
-                source_label = t["external_account_id"]
-                _add_advisory(
-                    pull.connection_advisories,
-                    "A transaction was imported for a provider account this connection has no record of, "
-                    "so its import card shows the raw provider id as the source. The row itself landed in "
-                    "the right account.",
-                    context=f"external_account_id={t['external_account_id']} account_id={acc['id']}",
-                )
-            evidence_json = build_sync_evidence(
-                t, source_label=source_label, captured_fields=dedupe.captured_fields,
-            )
-            content_hash = make_hash(t["date"], t["amount"], t["raw_name"] or t["merchant_name"] or "")
-            txn_payload = {
-                "merchant_name": merchant_name,
-                "display_name": merchant_name or t["raw_name"],
-                "raw_name": t["raw_name"],
-                "import_evidence": json.loads(evidence_json) if evidence_json else None,
-            }
-
-            # The same ladder a CSV import runs. Before this, a sync only checked provider-transaction-id
-            # idempotence, which by construction can never see a row that arrived from another source —
-            # so a charge already imported from a CSV came back as a second copy on a different account.
-            verdict = evaluate_duplicate(
-                context=dedupe.context,
-                receiving_account_id=acc["id"],
-                csv_value=source_label,
-                content_hash=content_hash,
-                parsed_date=t["date"],
-                amount=t["amount"],
-                scope_id=dedupe.context.scope_id_for(acc["id"], source_label),
-                txn_payload=txn_payload,
-                posted_date=t.get("posted_date"),
-            )
-            held = held_rows.get(t["external_transaction_id"])
-            if verdict.hard_reject and held:
-                # Refused by an earlier sync and refused again: one transaction, so one record, and nothing
-                # new received. No card is resolved, for the reason the already-held branch above gives.
-                record_sync_duplicate(
-                    conn, batch_id=held[0], txn=t, merchant_name=merchant_name,
-                    content_hash=content_hash, evidence_json=evidence_json, verdict=verdict,
-                    account_id=acc["id"], source_label=source_label, held=held,
-                )
-                reports_changed.add(held[0])
-                run.skipped += 1
-                _bump(tally, t["external_account_id"], "skipped_already_held")
-                return False
-            card_id = get_card(t["date"])
-            if verdict.hard_reject:
-                # Recorded, not discarded: the payload lands in the card's duplicate report where the
-                # existing "Import anyway" and Restore actions govern it, exactly as for a CSV.
-                held_rows[t["external_transaction_id"]] = record_sync_duplicate(
-                    conn, batch_id=card_id, txn=t, merchant_name=merchant_name,
-                    content_hash=content_hash, evidence_json=evidence_json, verdict=verdict,
-                    account_id=acc["id"], source_label=source_label,
-                )
-                run.deduped += 1
-                cards_touched.add(card_id)
-                reports_changed.add(card_id)
-                card_dupes[card_id] = card_dupes.get(card_id, 0) + 1
-                return False
-
-            if held:
-                # What it was refused for is gone, so it comes in and the record of its refusal goes. The
-                # card's counts move with the rest of this sync's, when they are written.
-                remove_held_row(conn, held)
-                reports_changed.add(held[0])
-                del held_rows[t["external_transaction_id"]]
-                card_dupes[held[0]] = card_dupes.get(held[0], 0) - 1
-
-            result = categorize_transaction(
-                t["merchant_name"], t["raw_name"], t["amount"], conn,
-                owner_id=acc["owner_id"], account_id=acc["id"], rules=prepared_rules, rule_tags_by_id=rule_tags_by_id,
-                source_text=source_match_text_from_json(evidence_json) if needs_source_text else None,
-            )
-            effects      = decide_rule_effects(result, NOTHING_PROTECTED)    # a new row: nothing set by hand
-            cat_id       = effects.category_id
-            rule_tag_ids = result.get("tag_ids", []) if isinstance(result, dict) else []
-            name_effects = rule_scalar_effects(effects, fallback_name=merchant_name or t["raw_name"])
-            display_name = name_effects["display_name"]
-            display_name_source = "rule" if name_effects["renamed_by_rule"] else "import"
-            txn_id = str(uuid.uuid4())
-            conn.execute(
-                """
-                INSERT INTO txn
-                    (id, external_transaction_id, account_id, category_id, category_source,
-                     amount, merchant_name, display_name, raw_name, date, posted_date, is_pending,
-                     display_name_source, content_hash, import_evidence_json, import_batch_id,
-                     suspect_duplicate_of, suspect_duplicate_reason, needs_review)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                # A rule is the only thing that can categorize a synced row, so its provenance is `rule`
-                # whenever a category was set — the same stamp the CSV import writes, which is what the
-                # row's "Categorized by" line reads.
-                (txn_id, t["external_transaction_id"], acc["id"], cat_id,
-                 "rule" if cat_id else None, t["amount"],
-                 merchant_name, display_name, t["raw_name"], t["date"], t.get("posted_date"),
-                 1 if t["is_pending"] else 0, display_name_source, content_hash, evidence_json, card_id,
-                 verdict.suspect_of if verdict.soft_flag else None,
-                 verdict.reason_key if verdict.soft_flag else None,
-                 0 if acc["owner_id"] in unflagged_owner_ids else 1),
-            )
-            sync_rule_tags_for_transaction(conn, txn_id, rule_tag_ids)
-            run.added += 1
-            _bump(tally, t["external_account_id"], "added")
-            run.touched_ids.append(txn_id)
-            run.added_ids.add(txn_id)
-            cards_touched.add(card_id)
-            run.card_added[card_id] = run.card_added.get(card_id, 0) + 1
-            card_added_ids.setdefault(card_id, []).append(txn_id)
-            entry = card_accounts.setdefault(
-                (card_id, source_label), {"account_id": acc["id"], "count": 0, "skipped": 0})
-            entry["account_id"] = acc["id"]
-            entry["count"] += 1
-            entry.setdefault("dates", set()).add(t["date"])
-            return True
 
         for connection in connections:
             initial = not connection["initial_sync_complete"]
@@ -1609,6 +1638,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 added0=run.added, updated0=run.updated, removed0=run.removed, skipped0=run.skipped,
                 card_added0=dict(run.card_added),
                 touched0=len(run.touched_ids),
+                cards=_SyncCards(conn, connection, initial),
             )
             # A metered adapter's spend record, handed down mutable and written back in the `finally` below
             # whatever happens to the pull. Unreadable JSON resets to empty rather than failing the sync —
@@ -1624,30 +1654,28 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             resume_later = False
             account_coverage: dict | None = None
             days_requested = ALL_HISTORY_DAYS
-
-            cards = _SyncCards(conn, connection, pull.initial)
             try:
-                adapter = get_adapter(connection["provider"])
+                pull.adapter = get_adapter(connection["provider"])
                 # Resolved per connection rather than hoisted out of the loop: a sync is a long operation
                 # and re-reading is one indexed lookup, whereas a stale value would silently judge later
                 # connections against the currency the ledger had when the run started.
                 ledger_currency = get_ledger_currency(conn)
-                days_requested = _resolve_fetch_depth(adapter, days=days, is_range_pull=pull.is_range_pull)
+                days_requested = _resolve_fetch_depth(pull.adapter, days=days, is_range_pull=pull.is_range_pull)
                 # A cursor provider's routine top-up asks for what changed since the cursor; the depth it
                 # sends sets the window the provider maintains, not how far this pull looked, so the log
                 # leaves it out rather than state a depth nothing was fetched to.
-                if pull.is_range_pull or not adapter.has_cursor:
+                if pull.is_range_pull or not pull.adapter.has_cursor:
                     pull.logged_depth = days_requested
-                dedupe = build_connection_dedupe(conn, connection, adapter)
+                pull.dedupe = build_connection_dedupe(conn, connection, pull.adapter)
                 # Every provider account's label and mapping decision, including the ones `dedupe` drops.
                 # Read alongside it because both are per-connection and both describe source accounts;
                 # kept separate because they answer opposite questions — dedupe needs the accounts that
                 # have a destination, reporting needs the ones that do not.
-                provider_accounts = provider_account_index(conn, connection["id"])
-                held_rows = held_rows_by_provider_id(conn, connection["id"])
+                pull.provider_accounts = provider_account_index(conn, connection["id"])
+                pull.held_rows = held_rows_by_provider_id(conn, connection["id"])
                 # A provider with no app-level credential resolves to an empty config rather than a missing
                 # one — "unconfigured" is its permanent normal state, not a setup step left undone.
-                app_config = {} if not adapter.requires_app_config else resolve_app_config(
+                app_config = {} if not pull.adapter.requires_app_config else resolve_app_config(
                     request.state.user, connection["provider"]
                 )
                 if app_config is None:
@@ -1681,9 +1709,6 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 # removals accumulate across the drain and are applied once it finishes. They are rare and
                 # tiny next to `added`, so deferring them costs nothing that matters.
                 page_removed: list = []
-                # Accumulated across pages, not per page: it feeds account discovery after the drain, and an
-                # unknown account seen on page 1 must still be discovered if page 3 is where the drain ends.
-                seen_unknown: set[str] = set()
                 # Accounts whose rows are being discarded for being in another currency, remembered for the
                 # whole drain. The adapter keeps them out of the coverage *it* reports, but it can only
                 # speak for the page it just fetched — an account whose rows were dropped on page 1 appears
@@ -1706,7 +1731,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                         conn, connection, target_start=date.today() - timedelta(days=days_requested),
                         ledger_currency=ledger_currency,
                     ) if pull.is_range_pull else None
-                    page = adapter.fetch_transactions_sync(
+                    page = pull.adapter.fetch_transactions_sync(
                         app_config, credential, cursor=pull.cursor, days_requested=days_requested,
                         account_targets=account_targets, ledger_currency=ledger_currency,
                         request_budget=request_budget,
@@ -1761,7 +1786,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     unsupported_accounts.update(page.get("unsupported_currency") or {})
                     for w in _currency_warnings(
                         conn, connection["id"], page.get("unsupported_currency") or {}, ledger_currency,
-                        pull.connection_advisories, currency_scope=adapter.currency_scope,
+                        pull.connection_advisories, currency_scope=pull.adapter.currency_scope,
                     ):
                         if w not in pull.connection_warnings:
                             pull.connection_warnings.append(w)
@@ -1772,7 +1797,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     pull.status_sequence.append(page["update_status"])
 
                     for t in page["added"]:
-                        _insert_added(t, cards.card_for, dedupe, seen_unknown, pull.account_tally)
+                        _insert_added(conn, run, sync_rules, pull, t)
                     for t in page["modified"]:
                         _apply_modified(conn, run, t, pull.account_tally)
                     # This page's rows and the claims that describe them land together, so what the ledger
@@ -1794,7 +1819,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                         is_range_pull=pull.is_range_pull,
                         requested_start=(date.today() - timedelta(days=days_requested)
                                          if pull.is_range_pull else None),
-                        synced_accounts=dedupe.label_by_external,
+                        synced_accounts=pull.dedupe.label_by_external,
                         account_coverage=(
                             {a: c for a, c in account_coverage.items() if a not in unsupported_accounts}
                             if account_coverage is not None else None
@@ -1811,7 +1836,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 _owe_touched(conn, run)
                 conn.commit()
                 run.discovered += _discover_new_provider_accounts(
-                    conn, connection, adapter, app_config, credential, seen_unknown, pull.connection_advisories,
+                    conn, connection, pull.adapter, app_config, credential, pull.seen_unknown, pull.connection_advisories,
                 )
                 # Once per pull and after the drain, for a provider whose pages carry no balances. A
                 # failure here leaves the pull's rows standing: balances are reported, not lost, so the
@@ -1819,9 +1844,9 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 # be held open across a provider call.
                 conn.commit()
                 try:
-                    balances = adapter.fetch_balances(
+                    balances = pull.adapter.fetch_balances(
                         app_config, credential, ledger_currency=ledger_currency,
-                        realtime=adapter.offers_realtime_balances and bool(connection["realtime_balances"]),
+                        realtime=pull.adapter.offers_realtime_balances and bool(connection["realtime_balances"]),
                     )
                     record_provider_balances(conn, balances, account_for)
                 except Exception as e:
@@ -1946,9 +1971,9 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
         # history had been loaded since: "83 rows" beside chips and a duplicates pill that summed to 67.
         # `skipped_count` likewise: a sync once never wrote it, so a card reported 0 skipped however much it
         # had turned away.
-        for card_id in {*run.card_added, *card_dupes, *card_skipped}:
-            counts = card_skipped.get(card_id) or Counter()
-            added_n, dupes_n, skipped_n = run.card_added.get(card_id, 0), card_dupes.get(card_id, 0), sum(counts.values())
+        for card_id in {*run.card_added, *run.card_dupes, *run.card_skipped}:
+            counts = run.card_skipped.get(card_id) or Counter()
+            added_n, dupes_n, skipped_n = run.card_added.get(card_id, 0), run.card_dupes.get(card_id, 0), sum(counts.values())
             conn.execute(
                 "UPDATE import_batch SET row_count = row_count + ?, deduped_count = deduped_count + ?, "
                 "skipped_count = skipped_count + ? WHERE id = ?",
@@ -1957,13 +1982,13 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             # The headline summary, in the CSV card's own vocabulary.
             record_sync_card_totals(
                 conn, batch_id=card_id,
-                imported=run.card_added.get(card_id, 0), deduped=card_dupes.get(card_id, 0),
+                imported=run.card_added.get(card_id, 0), deduped=run.card_dupes.get(card_id, 0),
                 account_skipped=counts.get("account_skipped", 0), rejected=counts.get("rejected", 0),
             )
-        for card_id in reports_changed:
+        for card_id in run.reports_changed:
             pair_report(conn, card_id)
-        refresh_batch_coverage(conn, {*run.card_added, *card_dupes, *card_skipped})
-        for (card_id, csv_value), info in card_accounts.items():
+        refresh_batch_coverage(conn, {*run.card_added, *run.card_dupes, *run.card_skipped})
+        for (card_id, csv_value), info in run.card_accounts.items():
             # `csv_value` is the provider account's LABEL (e.g. "CREDIT CARD ···6612"), not its opaque
             # provider id: it is the connection's "source value", it reads like a CSV card's account
             # column, and it is what a row's evidence records so the terminal-window matcher can identify
@@ -2022,11 +2047,11 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
     # on one real backfill was 109 seconds — no other writer could proceed, the sync's own request could not
     # return, and the progress panel sat frozen behind it because the sync marker is only cleared once the
     # response is on its way.
-    if cards_touched:
+    if run.cards_touched:
         try:
             with get_db() as conn:
-                for card_id in cards_touched:
-                    sweep_import_suspects(conn, card_id, txn_ids=card_added_ids.get(card_id, []))
+                for card_id in run.cards_touched:
+                    sweep_import_suspects(conn, card_id, txn_ids=run.card_added_ids.get(card_id, []))
         except Exception as e:
             log_error(f"[sync] duplicate sweep failed: {e}", exc_info=e)
 
@@ -2037,7 +2062,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
 
     # Wallet pairing: either side of a pair can arrive by sync, and a pending row that just posted becomes
     # pairable, so rows advanced count as well as rows added (services/wallet_pairs.py).
-    if cards_touched or run.touched_ids:
+    if run.cards_touched or run.touched_ids:
         pair_after_ingest(get_db())
 
     # New, advanced and removed rows change the recurring picture, so settle the rescan they are owed now

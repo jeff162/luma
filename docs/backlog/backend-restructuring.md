@@ -3,12 +3,11 @@
 ## What it is
 
 No change users can see. The backend survey (`code-health-audits.md` → *Refactor smells*) cleared the
-duplication; what remains is size. Two functions of over a thousand lines hold the two ingest paths, and
-a few modules have grown past one subject. Each makes a change in that area slower and riskier than it
-should be. The items:
+duplication; what remains is size. The two ingest paths were each one function of over a thousand
+lines; the sync path is now mostly split, and the import path is not. Each makes a change in that area
+slower and riskier than it should be. The items:
 
-- **Lift `_run_sync`'s nested helpers out** (`routers/sync.py`, about 860 lines). Its last nested
-  helper, `_insert_added`, shares its local state.
+- **Split `_insert_added`** (`routers/sync.py`, about 280 lines), the last long piece of the sync path.
 - **Split `run_import_parsed` into phases** (`routers/import_export/core.py`, about 1,120 lines, almost
   all one body).
 
@@ -28,12 +27,14 @@ deleted from this file, so the next one to do is always the first listed.
 
 ### 1. `_run_sync`
 
-Lift the nested helpers to module level, one or two per change, passing the shared state explicitly.
-The per-run state lives in `_SyncRun` and each connection's in `_ConnectionPull`; both grow as helpers
-move out. Only `_insert_added` (about 280 lines) is left, and once lifted it is split itself. The
+Its helpers are module-level now, with the per-run state in `_SyncRun`, each connection's in
+`_ConnectionPull` and the categorization inputs in `_SyncRules`; `_run_sync` is about 540 lines. What is
+left is splitting `_insert_added`, along the outcomes it already returns early on: no local account,
+refused zero amount, pending advanced in place, already held, duplicate refused, inserted. The
 after-sync passes at the end of the function (duplicate sweep, marketplace linking, wallet pairing,
 recurring rescan) are already separate calls, and their order is a contract: marketplace linking runs
-ahead of the PayPal and wallet pairings (`routers/import_export/marketplaces.py`). The sync tests run against `tests/_fake_adapter.py`.
+ahead of the PayPal and wallet pairings (`routers/import_export/marketplaces.py`). The sync tests run
+against `tests/_fake_adapter.py`.
 
 ### 2. `run_import_parsed`
 
