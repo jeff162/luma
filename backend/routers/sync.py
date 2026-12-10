@@ -81,7 +81,7 @@ from backend.services.connection_mapping import (
 )
 from backend.services.duplicate_detection import (
     evaluate_duplicate,
-    sweep_import_suspects,
+    sweep_after_ingest,
 )
 from backend.services.recurring_detection import owe_full_recurring_scan, owe_recurring_rescan, settle_owed_rescans
 from backend.services.review_flagging import owners_not_flagging
@@ -2105,13 +2105,8 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
     # on one real backfill was 109 seconds — no other writer could proceed, the sync's own request could not
     # return, and the progress panel sat frozen behind it because the sync marker is only cleared once the
     # response is on its way.
-    if run.cards_touched:
-        try:
-            with get_db() as conn:
-                for card_id in run.cards_touched:
-                    sweep_import_suspects(conn, card_id, txn_ids=run.card_added_ids.get(card_id, []))
-        except Exception as e:
-            log_error(f"[sync] duplicate sweep failed: {e}", exc_info=e)
+    for card_id in run.cards_touched:
+        sweep_after_ingest(get_db(), card_id, txn_ids=run.card_added_ids.get(card_id, []))
 
     # Marketplace orders imported before their card charge synced: link the ones the new rows settle
     # (routers/import_export/marketplaces.py). Ahead of PayPal pairing, which would otherwise claim the charge.

@@ -59,10 +59,9 @@ from backend.services.categorizer import (
     recategorize_all,
 )
 from backend.services.documents import (
-    INGEST_GRACE_SECONDS,
     document_match_excerpts,
     documents_map_for,
-    sweep_unreferenced_files,
+    reclaim_unreferenced_files,
 )
 from backend.services.purchase_links import purchase_for_txn, purchase_map_for
 from backend.services.refund_links import following_refund_ids, refund_map_for
@@ -2357,8 +2356,7 @@ def empty_transaction_trash(scope: str = "all", older_than: str = "all"):
         # them. The rows go with their transaction (ON DELETE CASCADE), but files sit outside that
         # transaction, so the stored bytes are reclaimed here — after the commit, against the ledger as
         # it now stands, sparing anything an in-flight ingest has written but not yet committed.
-        with get_db() as conn:
-            sweep_unreferenced_files(conn, min_age_seconds=INGEST_GRACE_SECONDS)
+        reclaim_unreferenced_files()
         compact_if_worthwhile(reason="emptied the transaction trash")
     return {"removed": removed}
 

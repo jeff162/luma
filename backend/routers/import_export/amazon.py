@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from backend.app_logging import log_error
@@ -74,7 +75,10 @@ from backend.services.amazon_import import (
     read_export,
 )
 
-from .core import IMPORT_SUMMARY_KEY, _insert_imported_transaction, make_hash, make_import_file_hash, read_import_upload
+from .core import (
+    IMPORT_SUMMARY_KEY, _insert_imported_transaction, decode_import_text, make_hash, make_import_file_hash,
+    read_import_upload,
+)
 
 router = APIRouter()
 
@@ -1672,7 +1676,7 @@ def reconciliation_attention_count(conn: sqlite3.Connection, batch_id: str) -> i
 
 
 @router.get("/amazon/reconciliation/{batch_id}")
-async def amazon_reconciliation_endpoint(batch_id: str):
+def amazon_reconciliation_endpoint(batch_id: str):
     """The reconciliation report for one Amazon import batch (matched / unmatched / reverse-scan)."""
     with get_db() as conn:
         if not conn.execute("SELECT 1 FROM import_batch WHERE id = ?", (batch_id,)).fetchone():
@@ -1776,7 +1780,7 @@ def amazon_import_detail(conn: sqlite3.Connection, batch_id: str) -> dict:
 
 
 @router.get("/amazon/import-detail/{batch_id}")
-async def amazon_import_detail_endpoint(batch_id: str):
+def amazon_import_detail_endpoint(batch_id: str):
     """The import-detail report for one Amazon batch (orders / items matched / discarded / duplicates / payments)."""
     with get_db() as conn:
         if not conn.execute("SELECT 1 FROM import_batch WHERE id = ?", (batch_id,)).fetchone():
@@ -1852,7 +1856,7 @@ class ManualLinkRequest(BaseModel):
 
 
 @router.post("/amazon/link-charge")
-async def amazon_link_charge_endpoint(body: ManualLinkRequest):
+def amazon_link_charge_endpoint(body: ManualLinkRequest):
     """Manually link an unmatched Amazon order (from the reconciliation report) to a card charge."""
     with get_db() as conn:
         try:
@@ -1867,7 +1871,7 @@ class LinkChargesRequest(BaseModel):
 
 
 @router.post("/amazon/link-charges")
-async def amazon_link_charges_endpoint(body: LinkChargesRequest):
+def amazon_link_charges_endpoint(body: LinkChargesRequest):
     """Link an unmatched Amazon order to several card charges at once (a split order's shipment charges)."""
     with get_db() as conn:
         try:
@@ -1946,7 +1950,7 @@ def remove_order_charge(conn: sqlite3.Connection, link_id: str, charge_txn_id: s
 
 
 @router.post("/amazon/add-order-charge")
-async def amazon_add_order_charge_endpoint(body: ManualLinkRequest):
+def amazon_add_order_charge_endpoint(body: ManualLinkRequest):
     """Add a charge paid with card rewards to a matched order (the reconciliation's Add to order…)."""
     with get_db() as conn:
         try:
@@ -1956,7 +1960,7 @@ async def amazon_add_order_charge_endpoint(body: ManualLinkRequest):
 
 
 @router.post("/amazon/remove-order-charge")
-async def amazon_remove_order_charge_endpoint(body: ManualLinkRequest):
+def amazon_remove_order_charge_endpoint(body: ManualLinkRequest):
     """Take an added charge back off its order."""
     with get_db() as conn:
         try:
@@ -1982,7 +1986,7 @@ class DismissSplitSuggestionRequest(BaseModel):
 
 
 @router.post("/amazon/dismiss-split-suggestion")
-async def amazon_dismiss_split_suggestion_endpoint(body: DismissSplitSuggestionRequest):
+def amazon_dismiss_split_suggestion_endpoint(body: DismissSplitSuggestionRequest):
     """Dismiss a Matched·review split-charge suggestion for an order so it stops re-appearing."""
     with get_db() as conn:
         try:
@@ -2018,7 +2022,7 @@ class MarkNoChargeReviewedRequest(BaseModel):
 
 
 @router.post("/amazon/mark-no-charge-reviewed")
-async def amazon_mark_no_charge_reviewed_endpoint(body: MarkNoChargeReviewedRequest):
+def amazon_mark_no_charge_reviewed_endpoint(body: MarkNoChargeReviewedRequest):
     """Acknowledge (or un-acknowledge) a set of 'No charge found' orders so they drop out of (or rejoin) the
     reconciliation attention count. Bulk by `link_ids`; `reviewed=false` un-acknowledges."""
     with get_db() as conn:
@@ -2388,7 +2392,7 @@ class UnlinkOrderChargesRequest(BaseModel):
 
 
 @router.post("/amazon/unlink-charges")
-async def amazon_unlink_charges_endpoint(body: UnlinkOrderChargesRequest):
+def amazon_unlink_charges_endpoint(body: UnlinkOrderChargesRequest):
     """Detach every card charge from an Amazon order (restoring their categories) so a wrong pairing
     can be corrected — the order goes back to needing a charge."""
     with get_db() as conn:
@@ -2407,7 +2411,7 @@ class TrashDuplicateChargeRequest(BaseModel):
 
 
 @router.post("/amazon/trash-duplicate-charge")
-async def amazon_trash_duplicate_charge_endpoint(body: TrashDuplicateChargeRequest):
+def amazon_trash_duplicate_charge_endpoint(body: TrashDuplicateChargeRequest):
     """Trash one card charge from the reconciliation report, re-matching the order if it's now
     unambiguous. ``as_duplicate`` decides whether it files as a dedupe resolution or an ordinary delete."""
     with get_db() as conn:
@@ -2652,7 +2656,7 @@ class MarkChargesDistinctRequest(BaseModel):
 
 
 @router.post("/amazon/charges-not-duplicates")
-async def amazon_charges_not_duplicates_endpoint(body: MarkChargesDistinctRequest):
+def amazon_charges_not_duplicates_endpoint(body: MarkChargesDistinctRequest):
     """Declare a duplicate-charge group 'not duplicates' — never re-flag these pairs."""
     with get_db() as conn:
         try:
@@ -2689,7 +2693,7 @@ class MarkUnaccountedReviewedRequest(BaseModel):
 
 
 @router.post("/amazon/mark-unaccounted-reviewed")
-async def amazon_mark_unaccounted_reviewed_endpoint(body: MarkUnaccountedReviewedRequest):
+def amazon_mark_unaccounted_reviewed_endpoint(body: MarkUnaccountedReviewedRequest):
     """Acknowledge (or un-acknowledge) a set of 'Unaccounted charge' reverse-scan charges so they drop out
     of (or rejoin) the reconciliation attention count. Bulk by `txn_ids`; `reviewed=false` un-acknowledges."""
     with get_db() as conn:
@@ -2701,7 +2705,7 @@ class MergeUnaccountedChargesRequest(BaseModel):
 
 
 @router.post("/amazon/merge-unaccounted-charges")
-async def amazon_merge_unaccounted_charges_endpoint(body: MergeUnaccountedChargesRequest):
+def amazon_merge_unaccounted_charges_endpoint(body: MergeUnaccountedChargesRequest):
     """Merge an unaccounted duplicate-charge group into its richest copy (trashing the rest)."""
     with get_db() as conn:
         try:
@@ -2720,7 +2724,7 @@ class MergeDuplicateChargesRequest(BaseModel):
 
 
 @router.post("/amazon/merge-duplicate-charges")
-async def amazon_merge_duplicate_charges_endpoint(body: MergeDuplicateChargesRequest):
+def amazon_merge_duplicate_charges_endpoint(body: MergeDuplicateChargesRequest):
     """Merge an order's duplicate charges into one composite survivor (trashing the rest) and link it."""
     with get_db() as conn:
         try:
@@ -2853,28 +2857,20 @@ class AmazonDrop:
         return not self.orders and not self.items_by_order
 
 
-async def _read_amazon_uploads(files, known_files: "dict | None" = None) -> AmazonDrop:
-    """Decode + parse the uploaded AZAD files into an :class:`AmazonDrop`. Shared by the scan and import
-    endpoints; files are sniffed by header, so upload order and file names don't matter.
-
-    Each file is content-hashed and one whose hash has been seen already is **skipped** rather than
-    re-processed into a confusing all-duplicates batch. ``known_files`` maps a hash a *completed* import
-    already took to its ``{filename, batch_id}`` (see :func:`_imported_amazon_file_hashes`)."""
-    named_texts = []
-    for upload in files:
-        content = await read_import_upload(upload)
-        try:
-            text = content.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = content.decode("latin-1")
-        named_texts.append((upload.filename, text))
-    return read_amazon_exports(named_texts, known_files)
+async def _read_amazon_uploads(files) -> list[tuple]:
+    """The uploaded files as `(filename, text)` pairs, for :func:`read_amazon_exports` to parse on a worker
+    thread. Shared by the scan and import endpoints."""
+    return [(upload.filename, decode_import_text(await read_import_upload(upload))) for upload in files]
 
 
 def read_amazon_exports(named_texts, known_files: "dict | None" = None) -> AmazonDrop:
-    """The decoding-free half of `_read_amazon_uploads`: `(filename, text)` pairs in, the same
-    :class:`AmazonDrop` out. Kept separate so an in-process caller (the demo loader) parses files exactly
-    as an upload is.
+    """Parse AZAD files, as `(filename, text)` pairs, into an :class:`AmazonDrop`. Files are sniffed by
+    header, so upload order and file names don't matter. The upload endpoints and in-process callers (the
+    demo loader) parse through this alike.
+
+    Each file is content-hashed and one whose hash has been seen already is **skipped** rather than
+    re-processed into a confusing all-duplicates batch. ``known_files`` maps a hash a *completed* import
+    already took to its ``{filename, batch_id}`` (see :func:`_imported_amazon_file_hashes`).
 
     A skipped file is reported as ``{filename, reason, matched_filename, matched_batch_id}``, because the
     two ways a hash repeats need different sentences and only one of them is about a past import: a file
@@ -3003,9 +2999,13 @@ async def amazon_scan_endpoint(
     current funding-map state), so the UI can get any unmapped card mapped up front. No ledger changes.
     Already-imported files (matched by content hash) are skipped here too, so the scan reflects exactly
     what an import would take."""
+    return await run_in_threadpool(_scan_amazon_files, await _read_amazon_uploads(files), account_id)
+
+
+def _scan_amazon_files(named_texts: list[tuple], account_id: Optional[str]) -> dict:
     with get_db() as conn:
         known = _imported_amazon_file_hashes(conn)
-    drop = await _read_amazon_uploads(files, known)
+    drop = read_amazon_exports(named_texts, known)
     with get_db() as conn:
         instruments = _scan_instruments(conn, drop.orders, account_id)
     return {
@@ -3030,12 +3030,18 @@ async def amazon_import_endpoint(
     sniffed by header, so upload order doesn't matter and either file alone is accepted (degrading as
     documented). This endpoint owns only the HTTP/multipart envelope and the demo and restore guards; the
     work is :func:`run_amazon_import`, kept callable in-process."""
+    return await run_in_threadpool(
+        _import_amazon_files, await _read_amazon_uploads(files), account_id, apply_categorization,
+    )
+
+
+def _import_amazon_files(named_texts: list[tuple], account_id: str, apply_categorization: bool) -> dict:
     with get_db() as conn:
         require_no_demo_data(conn, "importing your own data")
         require_no_pending_restore(conn, "importing")
         known = _imported_amazon_file_hashes(conn)
 
-    drop = await _read_amazon_uploads(files, known)
+    drop = read_amazon_exports(named_texts, known)
     if drop.is_empty:
         if drop.skipped:
             # Every usable file was skipped — nothing to do, and deliberately *no new batch* (the files
@@ -3080,7 +3086,7 @@ class FundingSourceUpsert(BaseModel):
 
 
 @router.get("/amazon/funding-sources")
-async def list_funding_sources_endpoint():
+def list_funding_sources_endpoint():
     """All funding-source mappings (see :mod:`backend.services.amazon_funding`), for the persistent
     "Amazon funding sources" section under the Amazon upload form."""
     with get_db() as conn:
@@ -3088,7 +3094,7 @@ async def list_funding_sources_endpoint():
 
 
 @router.put("/amazon/funding-sources")
-async def upsert_funding_source_endpoint(body: FundingSourceUpsert):
+def upsert_funding_source_endpoint(body: FundingSourceUpsert):
     """Create or update one instrument's mapping (idempotent per instrument + scope)."""
     last4 = (body.last4 or "").strip()
     if not last4:
@@ -3115,7 +3121,7 @@ async def upsert_funding_source_endpoint(body: FundingSourceUpsert):
 
 
 @router.delete("/amazon/funding-sources/{mapping_id}")
-async def delete_funding_source_endpoint(mapping_id: str):
+def delete_funding_source_endpoint(mapping_id: str):
     """Remove a mapping (returning that instrument to the unmapped state). Backs the section's Undo."""
     with get_db() as conn:
         deleted = amazon_funding.delete_funding_source(conn, mapping_id)
@@ -3145,14 +3151,14 @@ class FundingCategoryRequest(BaseModel):
 
 
 @router.get("/amazon/funding-category")
-async def get_funding_category_endpoint():
+def get_funding_category_endpoint():
     """The category the matched card charge is recategorized into (global setting; see the Amazon import form)."""
     with get_db() as conn:
         return _funding_category_info(conn)
 
 
 @router.put("/amazon/funding-category")
-async def set_funding_category_endpoint(body: FundingCategoryRequest):
+def set_funding_category_endpoint(body: FundingCategoryRequest):
     """Set (or reset to default) the global category used for the excluded Amazon card charge. Applies to
     future imports only."""
     with get_db() as conn:
@@ -3285,13 +3291,13 @@ def _assert_amazon_profile_name(conn: sqlite3.Connection, name: str, *, profile_
 
 
 @router.get("/amazon/profiles")
-async def list_amazon_profiles_endpoint():
+def list_amazon_profiles_endpoint():
     with get_db() as conn:
         return {"profiles": _list_amazon_profiles(conn)}
 
 
 @router.post("/amazon/profiles")
-async def create_amazon_profile_endpoint(body: AmazonProfileBody):
+def create_amazon_profile_endpoint(body: AmazonProfileBody):
     profile_id = str(uuid.uuid4())
     with get_db() as conn:
         name = _assert_amazon_profile_name(conn, body.name)
@@ -3310,7 +3316,7 @@ async def create_amazon_profile_endpoint(body: AmazonProfileBody):
 
 
 @router.patch("/amazon/profiles/{profile_id}")
-async def update_amazon_profile_endpoint(profile_id: str, body: AmazonProfileBody):
+def update_amazon_profile_endpoint(profile_id: str, body: AmazonProfileBody):
     with get_db() as conn:
         if not conn.execute(
             "SELECT 1 FROM csv_import_profile WHERE id = ? AND source_kind = ?", (profile_id, BATCH_SOURCE_KIND)
@@ -3332,7 +3338,7 @@ async def update_amazon_profile_endpoint(profile_id: str, body: AmazonProfileBod
 
 
 @router.delete("/amazon/profiles/{profile_id}")
-async def delete_amazon_profile_endpoint(profile_id: str):
+def delete_amazon_profile_endpoint(profile_id: str):
     """Delete the source. Its cards stay: `import_batch.profile_id` is ON DELETE SET NULL, and a card is
     the provenance of transactions still in the ledger, so it outlives the setting that produced it."""
     with get_db() as conn:

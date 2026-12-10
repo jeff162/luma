@@ -779,13 +779,12 @@ class AmazonWatchedFolderTests(unittest.TestCase):
 
     def test_deleting_the_source_keeps_the_cards_it_imported(self):
         # The card is the provenance of transactions still in the ledger, so it outlives the setting.
-        import asyncio
         from backend.routers.import_export.amazon import delete_amazon_profile_endpoint
         self._map_card()
         self._drop("2024-orders.csv")
         self._scan_twice()
         with self._use_db_path():
-            asyncio.run(delete_amazon_profile_endpoint("amz-1"))
+            delete_amazon_profile_endpoint("amz-1")
         with get_db(str(self.db_path)) as conn:
             rows = conn.execute(
                 "SELECT profile_id, row_count FROM import_batch WHERE source_kind = 'marketplace:amazon'"

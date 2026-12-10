@@ -3264,6 +3264,12 @@ already means a tag attachment in this codebase.
 - **Nothing cascades a stored document away.** Every wipe of the ledger names `document` explicitly.
 - **Detaching** returns a document to the stored set. **Deleting** removes the row and then the file.
   Moving a document directly between transactions is refused.
+- **A document outlives every removal of its transaction but the purge.** Undoing or replacing an
+  import, removing a connection's synced transactions and deleting an account with its transactions
+  return its documents to the stored set first (`return_documents_to_stored`), folding into an identical
+  stored copy, so a re-import can have them attached again. A returned document keeps its `created_at`,
+  the date it was added, so it sorts among the stored set by that and not by when it came back. Only
+  purging the trash, deleting the document or wiping the ledger deletes one.
 - **Arriving where an identical file already is keeps the one already there.** The duplicate check on
   upload applies to the stored set as its own scope.
 - **Several documents may hang off one transaction.**

@@ -601,8 +601,9 @@ def pair_wallet_rows(conn: sqlite3.Connection) -> dict:
     return {"paired": len(analysis["auto"]), "healed": healed}
 
 
-def pair_after_decision(conn: sqlite3.Connection) -> int:
-    """Run the pass again once a decision in the review has changed what is there to pair.
+def pair_after_decision(connection) -> int:
+    """Run the pass again, in the connection context manager given, once a decision in the review has
+    changed what is there to pair and has committed. Returns how many rows it paired.
 
     A decision is never only about its own row: taking a transaction settles what every row cornered on it
     could have been, and declining one releases it. The pass otherwise runs only after an import, a sync or
@@ -612,11 +613,14 @@ def pair_after_decision(conn: sqlite3.Connection) -> int:
     reachable from more decisions than it used to be, since settling one row can now cascade through the
     rows it was cornered against.
 
-    Best-effort and deliberately *after* the decision's own write: the decision is what the user asked for
-    and stands whatever this finds, so a failure here is logged rather than allowed to undo it.
+    Best-effort and in a transaction of its own, after the decision's has committed: the decision is what
+    the user asked for and stands whatever this finds, so a failure here is logged rather than allowed to
+    undo it, and a pass that fails partway leaves nothing half-applied. Run inside the decision's
+    transaction it would also hold the write lock across an analysis of every wallet.
     """
     try:
-        return pair_wallet_rows(conn)["paired"]
+        with connection as conn:
+            return pair_wallet_rows(conn)["paired"]
     except Exception as e:
         log_error(f"[wallet-funding] pairing after a review decision failed: {e}", exc_info=e)
         return 0

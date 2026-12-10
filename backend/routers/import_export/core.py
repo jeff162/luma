@@ -96,14 +96,13 @@ from backend.services.duplicate_detection import (
     orphaned_rejections,
     is_settled_source_restatement,
     list_unified_batch_duplicates,
-    mark_import_suspects,
     match_terminal_amount_revision,
     record_account_pair_distinct,
     restated_transaction,
     terminal_window_days_for,
     unresolved_account_pairs,
     MIN_TERMINAL_WINDOW_DAYS,
-    sweep_import_suspects,
+    sweep_after_ingest,
     refresh_unexplained_coverage_candidates,
 )
 from backend.text_utils import sanitize_rule_merchant_text
@@ -147,6 +146,7 @@ from backend.services.paypal_conversions import CONVERSION_EVIDENCE_HEADER, fold
 from backend.services.account_settings_followups import settle_account_change
 from backend.services.wallet_accounts import fill_wallet_match_text
 from backend.services.wallet_pairs import pair_after_ingest, reverse_batch_wallet_pairs
+from backend.services.documents import reclaim_unreferenced_files, return_documents_to_stored
 from backend.services.refund_links import pair_refunds_after_ingest, reverse_batch_refund_links
 from backend.services.review_flagging import owners_not_flagging
 from backend.services.rule_suggestion_review import (
@@ -191,6 +191,16 @@ async def read_import_upload(upload: UploadFile) -> bytes:
     if len(content) > MAX_IMPORT_FILE_BYTES:
         raise HTTPException(status_code=413, detail=import_file_too_large(upload.filename))
     return content
+
+
+def decode_import_text(content: bytes) -> str:
+    """An import file's text: UTF-8 (a byte-order mark dropped), else Latin-1, which decodes any bytes.
+    Every path that reads an import file decodes through this, so the same file hashes the same however
+    it arrived — uploaded, or dropped in a watched folder."""
+    try:
+        return content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return content.decode("latin-1")
 
 
 MAX_DISTINCT_VALUES_PER_COLUMN = 500
@@ -3086,11 +3096,7 @@ async def run_import(
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid config JSON")
 
-    content = await read_import_upload(file)
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = content.decode("latin-1")
+    text = decode_import_text(await read_import_upload(file))
     filename = file.filename or cfg.get("filename", "upload.csv")
     return await run_in_threadpool(_run_uploaded_import, text, cfg, filename, progress_id)
 
@@ -4261,10 +4267,11 @@ def _record_arrivals(conn, batch_id: str) -> None:
     rule_alerts.record_arrivals(conn, batch_txn_ids)
 
 
-def _after_import(caller_conn, batch_id: str | None, restored: dict) -> None:
+def _after_import(caller_conn, batch_id: str | None, restored: dict, *, replaced: bool) -> None:
     """The passes that run once the import transaction has committed: the cross-account suspect sweep,
     marketplace linking, refund pairing and wallet pairing, in that order, over this batch's rows and then
-    over the rejections that replacing a file restored."""
+    over the rejections that replacing a file restored; and, for a replacement, reclaiming the files of
+    documents the replaced rows returned to the stored set that folded into a copy already there."""
     # Cross-account soft-flag sweep — catches matches between this batch's rows and existing rows on
     # different accounts that the exact-content-hash dedup didn't see, and promotes the ones whose accounts
     # the user has already merged (so merge-then-import settles identically to import-then-merge).
@@ -4276,13 +4283,14 @@ def _after_import(caller_conn, batch_id: str | None, restored: dict) -> None:
     # inside a transaction of its own that only it can end, so the sweep necessarily stays within it —
     # a one-shot bulk load, not a path the user runs into repeatedly.
     if batch_id:
-        with (nullcontext(caller_conn) if caller_conn is not None else get_db()) as sweep_conn:
-            sweep_import_suspects(sweep_conn, batch_id)
+        sweep_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db(), batch_id)
         marketplaces.link_after_ingest(
             lambda: nullcontext(caller_conn) if caller_conn is not None else get_db(), batch_id=batch_id)
         pair_refunds_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
         pair_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
     finish_restored_rejections(restored)
+    if replaced:
+        reclaim_unreferenced_files()
 
 
 def _import_response(
@@ -4528,7 +4536,7 @@ def run_import_parsed(
         # after this file's rows are in, since those are what a replacement exists to supply.
         restored = rejudge_orphaned_rejections(conn) if config.replace_batch_id else {}
 
-    _after_import(caller_conn, run.batch_id, restored)
+    _after_import(caller_conn, run.batch_id, restored, replaced=bool(config.replace_batch_id))
     return _import_response(
         config, run, footer, accounts=accounts, profile_id=profile_id, rejected=rejected,
         import_summary=import_summary, error_context=error_context,
@@ -5254,7 +5262,7 @@ def import_batch_duplicates(batch_id: str, body: BatchDuplicateImportRequest):
     #
     # Two deliberate narrowings, both about not re-litigating what the user just decided.
     #
-    # `mark_import_suspects` rather than the full `sweep_import_suspects`, because the promotion half
+    # Flagging without promotion (`promote=False`), because the promotion half
     # **trashes** what it promotes (`trashed_at` + `rejection_reason='duplicate_confirmed'`) and promotes
     # same-account pairs as readily as cross-account ones. A forced row is byte-identical to the row it was
     # rejected against and lands on the same account from a different batch — precisely the shape it
@@ -5264,8 +5272,8 @@ def import_batch_duplicates(batch_id: str, body: BatchDuplicateImportRequest):
     # And `exclude_pairs`, so the sweep does not hand back the very pair "import anyway" answered. The
     # pair, not the row: a forced row is an ordinary transaction that may duplicate something *else*, and
     # this is its only backward look at what already existed.
-    with get_db() as conn:
-        mark_import_suspects(conn, batch_id, txn_ids=imported_ids, exclude_pairs=result["settled_pairs"])
+    sweep_after_ingest(get_db(), batch_id, txn_ids=imported_ids, exclude_pairs=result["settled_pairs"],
+                       promote=False)
     marketplaces.link_after_ingest(get_db, txn_ids=imported_ids)
     pair_refunds_after_ingest(get_db())
     pair_after_ingest(get_db())
@@ -5445,8 +5453,7 @@ def finish_restored_rejections(restored: dict[str, list[str]]) -> None:
     if not restored:
         return
     for batch_id, txn_ids in restored.items():
-        with get_db() as conn:
-            sweep_import_suspects(conn, batch_id, txn_ids=txn_ids)
+        sweep_after_ingest(get_db(), batch_id, txn_ids=txn_ids)
     marketplaces.link_after_ingest(get_db, txn_ids=[txn_id for ids in restored.values() for txn_id in ids])
     pair_refunds_after_ingest(get_db())
     pair_after_ingest(get_db())
@@ -5456,8 +5463,8 @@ def finish_restored_rejections(restored: dict[str, list[str]]) -> None:
 def list_batches():
     with get_db() as conn:
         # Recent window feeding the best-effort reconcile below ONLY — deliberately capped. The reconcile
-        # writes per batch on every load, so running it over all history would rewrite every batch on each
-        # call and worsen lock contention; the newest imports are where stale batch-account rows actually
+        # re-derives every batch it is given on every load, so running it over all history would re-read
+        # every card's rows on each call; the newest imports are where stale batch-account rows actually
         # arise. This cap does NOT bound the returned history (that query is unbounded, see below).
         batch_rows = conn.execute("""
             SELECT b.id
@@ -6240,6 +6247,8 @@ def undo_batches(conn, batch_ids) -> dict:
     release_rule_suggestion_rows(conn, batch_row_ids)
     # Owed while the rows still exist, since a payee is read off the row.
     owe_recurring_rescan(conn, batch_row_ids)
+    # The caller reclaims the files of any that fold into a stored copy, once it has committed.
+    return_documents_to_stored(conn, batch_row_ids)
     deleted = conn.execute(
         f"DELETE FROM txn WHERE import_batch_id IN ({placeholders})", ids
     ).rowcount or 0
@@ -6302,6 +6311,7 @@ def undo_batch(batch_id: str, force: bool = Query(False)):
             _remove_imported_batch_categories(conn, batch_id)
         restored = rejudge_orphaned_rejections(conn)
     finish_restored_rejections(restored)
+    reclaim_unreferenced_files()
     settle_owed_rescans()
     compact_if_worthwhile(reason="undid an import")
 

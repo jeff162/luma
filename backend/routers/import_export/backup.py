@@ -60,6 +60,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -2868,7 +2869,7 @@ async def inspect_backup_file(file: UploadFile = File(...)):
     asking the user to classify their own backup."""
     with backup_temp_file() as staged:
         await _spool_upload(file, staged)
-        return identify_backup_file(staged)
+        return await run_in_threadpool(identify_backup_file, staged)
 
 
 def _read_bare_json(fileobj) -> dict:
@@ -3134,40 +3135,49 @@ async def restore_backup_file(
     staged, staged_path = restore_staging_file()
     try:
         await _spool_upload(file, staged)
-        # Identify before anything else: a credentials backup reaching this endpoint should be told what
-        # it is, not met with a complaint about the names of the members inside it.
-        identification = identify_backup_file(staged)
-        _require_kind(identification, BACKUP_KIND_DATA, BACKUP_KIND_FULL)
-        source = {
-            "filename": file.filename, "total_bytes": staged.seek(0, os.SEEK_END),
-            "encrypted": identification.get("encrypted", False),
-            "key_labels": [r["label"] for r in identification.get("recipients") or []] or None,
-        }
-        staged.seek(0)
-        if not zipfile.is_zipfile(staged):
-            staged.seek(0)
-            return restore_payload(_read_bare_json(staged), force, source)
-        staged.seek(0)
-        with zipfile.ZipFile(staged) as zf:
-            if not _is_encrypted_archive(zf):
-                return _restore_from_zip(zf, force, artifact_path=staged_path, source=source, **accounts_options)
-            plaintext = decrypt_archive_to_temp(zf, private_key_bytes, private_key_passphrase)
-            try:
-                with zipfile.ZipFile(plaintext) as inner:
-                    # **No artifact path on the encrypted path, deliberately.** Resuming would mean
-                    # keeping the *decrypted* archive on disk after the request, which is the one thing
-                    # an encrypted backup exists to avoid — the staged file beside it is ciphertext and
-                    # cannot be reopened without the private key. An interrupted documents phase here is
-                    # finished by restoring the same backup again, which the marker's recorded identity
-                    # lets the app confirm.
-                    return _restore_from_zip(inner, force, source=source, **accounts_options)
-            finally:
-                plaintext.close()
+        return await run_in_threadpool(
+            _restore_staged_file, staged, staged_path, file.filename, force, private_key_bytes,
+            private_key_passphrase, accounts_options,
+        )
     finally:
         # Closed *then* deleted, and that order is the requirement rather than tidiness: Windows refuses
         # to unlink a file this process still holds open.
         staged.close()
         _discard_unclaimed_staging(staged_path)
+
+
+def _restore_staged_file(staged, staged_path, filename: str | None, force: bool, private_key_bytes,
+                         private_key_passphrase: str | None, accounts_options: dict) -> dict:
+    """The restore of an uploaded data or full backup, once spooled to `staged`."""
+    # Identify before anything else: a credentials backup reaching this endpoint should be told what
+    # it is, not met with a complaint about the names of the members inside it.
+    identification = identify_backup_file(staged)
+    _require_kind(identification, BACKUP_KIND_DATA, BACKUP_KIND_FULL)
+    source = {
+        "filename": filename, "total_bytes": staged.seek(0, os.SEEK_END),
+        "encrypted": identification.get("encrypted", False),
+        "key_labels": [r["label"] for r in identification.get("recipients") or []] or None,
+    }
+    staged.seek(0)
+    if not zipfile.is_zipfile(staged):
+        staged.seek(0)
+        return restore_payload(_read_bare_json(staged), force, source)
+    staged.seek(0)
+    with zipfile.ZipFile(staged) as zf:
+        if not _is_encrypted_archive(zf):
+            return _restore_from_zip(zf, force, artifact_path=staged_path, source=source, **accounts_options)
+        plaintext = decrypt_archive_to_temp(zf, private_key_bytes, private_key_passphrase)
+        try:
+            with zipfile.ZipFile(plaintext) as inner:
+                # **No artifact path on the encrypted path, deliberately.** Resuming would mean
+                # keeping the *decrypted* archive on disk after the request, which is the one thing
+                # an encrypted backup exists to avoid — the staged file beside it is ciphertext and
+                # cannot be reopened without the private key. An interrupted documents phase here is
+                # finished by restoring the same backup again, which the marker's recorded identity
+                # lets the app confirm.
+                return _restore_from_zip(inner, force, source=source, **accounts_options)
+        finally:
+            plaintext.close()
 
 
 @router.post("/restore/credentials-file", dependencies=[Depends(require_admin_or_local)])
@@ -3178,16 +3188,19 @@ async def restore_credentials_file(request: Request, file: UploadFile = File(...
                                    passkey_prf_output: str | None = Form(None)):
     with backup_temp_file() as staged:
         await _spool_upload(file, staged)
-        _require_kind(identify_backup_file(staged), BACKUP_KIND_CREDENTIALS)
-        staged.seek(0)
-        if zipfile.is_zipfile(staged):
-            staged.seek(0)
-            with zipfile.ZipFile(staged) as zf:
-                payload = _read_single_json_member(zf)
-        else:
-            staged.seek(0)
-            payload = _read_bare_json(staged)
-    return restore_credentials(CredentialsRestoreRequest(
+        payload = await run_in_threadpool(_read_credentials_file, staged)
+    return await run_in_threadpool(restore_credentials, CredentialsRestoreRequest(
         data=payload, passphrase=passphrase, recovery_code=recovery_code,
         passkey_credential_id=passkey_credential_id, passkey_prf_output=passkey_prf_output,
     ), request)
+
+
+def _read_credentials_file(staged) -> dict:
+    _require_kind(identify_backup_file(staged), BACKUP_KIND_CREDENTIALS)
+    staged.seek(0)
+    if zipfile.is_zipfile(staged):
+        staged.seek(0)
+        with zipfile.ZipFile(staged) as zf:
+            return _read_single_json_member(zf)
+    staged.seek(0)
+    return _read_bare_json(staged)

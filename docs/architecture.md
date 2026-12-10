@@ -386,8 +386,10 @@ preferences. `lib/savedFilters.js` holds the rules:
 
 - **The bytes are files, not rows**, so file and row cannot share a transaction. The ordering is the
   contract — file first on the way in, row first on the way out — and removal is derived: every
-  destructive path deletes rows and then sweeps files the ledger no longer references. Invariants:
-  `data-model.md` → *Attached documents*.
+  destructive path deletes rows and then, once committed, sweeps files the ledger no longer references
+  (`reclaim_unreferenced_files`). A transaction removed other than by the trash's purge hands its
+  documents to the stored set first (`return_documents_to_stored`). Invariants: `data-model.md` →
+  *Attached documents*.
 
 - **Serving returns bytes a user supplied**, so it sends the media type recorded at ingest,
   `X-Content-Type-Options: nosniff`, and a sandbox CSP, because a PDF viewer is a scripting host.
@@ -1148,9 +1150,11 @@ import card. The full rule is in `data-model.md`.
   pull resumes from each account's recorded reach. A cursor provider reports no `account_coverage` and
   ignores `account_targets`, since a cursor is a checkpoint in a change feed.
 
-- **A range pull fetches unfiltered when two or more accounts want a window**, because one request
-  advances all of them, and narrows to an account only when one wants it. Rows already held are skipped
-  on `external_transaction_id`.
+- **A walk filters by account while few accounts are walking, to spare the shared allowance.** SimpleFIN
+  charges an unfiltered request to an allowance shared with the top-up and an account-filtered one to
+  that account's own, so up to `FILTERED_WALK_MAX_ACCOUNTS` walking accounts are each fetched on their
+  own, and a wider walking set shares one unfiltered window rather than multiplying round trips. Rows
+  already held are skipped on `external_transaction_id`.
 
 - **A pull that walks history spends its first request on the recent window**, so new transactions
   keep arriving while history fills. Only a connection's first pull skips it, since then every account is
@@ -1267,12 +1271,15 @@ import card. The full rule is in `data-model.md`.
 ### Database concurrency
 
 **The backend is multi-threaded.** FastAPI runs plain `def` endpoints in a worker threadpool, so several
-requests execute at once.
+requests execute at once. An `async def` endpoint runs on the event loop instead, where anything
+synchronous holds every other request until it returns, so an endpoint is `async def` only to await its
+upload and hands everything after that to `run_in_threadpool`. `backend/tests/test_async_routes.py`
+checks every route.
 
 **Nothing is shared between those threads.** `get_db()` opens a fresh `sqlite3` connection per call and
 closes it at the end of the block; there is no pool. The concurrency that matters is SQLite's.
 
-**WAL: readers never block, writers serialize.** A blocked writer waits out `_BUSY_TIMEOUT_SECONDS` and
+**WAL: readers never block, writers serialize.** A blocked writer waits out `BUSY_TIMEOUT_SECONDS` and
 then fails with `database is locked`.
 
 **A write transaction takes the lock when it opens** (`WRITE_TRANSACTION_ISOLATION`, on both databases'
@@ -1290,10 +1297,10 @@ wait or fail for its duration. In particular:
 - **No provider call inside a write transaction.** Sync fetches with nothing open, applies, commits, and
   repeats per page.
 - **A write and the analysis after it are separate stages, divided at the commit.** The duplicate
-  sweep, the recurring rescan and the wallet funding pairing each run after the ingest commit, in their
-  own connections, guarded so a failure cannot fail the ingest. A transaction edit or rule apply and its
-  recurring rescan are divided the same way, with the debt recorded inside the write so a failed rescan
-  is not lost. A long read inside a write transaction blocks writers too, because the lock is held from
+  sweep (`sweep_after_ingest`), the recurring rescan and the wallet pairing each run after the ingest
+  commit, in their own connections, guarded so a failure cannot fail the ingest. A transaction edit or
+  rule apply and its recurring rescan are divided the same way, with the debt recorded inside the write
+  so a failed rescan is not lost, and so are a wallet-review decision and the pairing pass it triggers. A long read inside a write transaction blocks writers too, because the lock is held from
   the first write to the commit.
 - **A read endpoint never holds the write lock past its own write.** SQLite takes the lock for a DELETE
   or UPDATE even when it matches nothing, and the caller's transaction then holds it until the block
@@ -1306,8 +1313,7 @@ wait or fail for its duration. In particular:
 between rows, and a failed import leaves nothing behind. Its progress therefore cannot be read from the
 database, so the run reports into an in-memory registry (`services/import_progress.py`), keyed by a name
 the browser sends with the upload and by tenant, which the browser polls at `GET
-/import-export/run-progress/{id}`. The endpoint does its work via `run_in_threadpool`, because work in
-an `async def` body would hold the event loop and the poll could not be answered.
+/import-export/run-progress/{id}`.
 
 **A request-driven catch-up claims itself before its long work** (`single_runner`,
 `backend/db/database.py`). The background catch-up, a second tab and a page mount can each ask for the

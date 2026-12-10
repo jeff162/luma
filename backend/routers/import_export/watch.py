@@ -88,6 +88,7 @@ from .core import (
     IMPORTED_CATEGORY_SETTINGS_KEY,
     MAX_IMPORT_FILE_BYTES,
     PAYPAL_SOURCE_KIND,
+    decode_import_text,
     import_file_too_large,
     latest_date_by_value,
     make_import_file_hash,
@@ -282,11 +283,7 @@ def _read_file_bytes(path: str) -> bytes:
 def _read_file_text(path: str) -> str:
     """Decode a watched file exactly as the upload path decodes a posted one, so the content hash of a
     file dropped in a folder equals the hash of the same file uploaded by hand."""
-    content = _read_file_bytes(path)
-    try:
-        return content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return content.decode("latin-1")
+    return decode_import_text(_read_file_bytes(path))
 
 
 def _live_account_ids(conn) -> set[str]:

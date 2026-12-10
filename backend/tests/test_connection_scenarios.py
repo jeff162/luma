@@ -27,7 +27,7 @@ from unittest import mock
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
 from backend.routers import sync as sync_module
-from backend.services import crypto_service
+from backend.services import crypto_service, duplicate_detection
 from backend.services.ledger_currency import set_ledger_currency
 from backend.services.providers.simplefin import (
     REQUEST_BUDGET_CAPACITY,
@@ -637,7 +637,7 @@ class ConnectionScenarioTests(unittest.TestCase):
         """
         blocked = []
         db_path = str(self.db_path)
-        real_sweep = sync_module.sweep_import_suspects
+        real_sweep = duplicate_detection.sweep_import_suspects
 
         def probing_sweep(conn, batch_id, **kwargs):
             probe = sqlite3.connect(db_path, timeout=0.25)
@@ -652,7 +652,7 @@ class ConnectionScenarioTests(unittest.TestCase):
 
         self._offer(CHECKING)
         self._offer(SAVINGS)
-        with mock.patch.object(sync_module, "sweep_import_suspects", probing_sweep):
+        with mock.patch.object(duplicate_detection, "sweep_import_suspects", probing_sweep):
             self._sync(days=90, full_history=True)
         self.assertEqual(blocked, [],
                          "the sync's write transaction was still open while the duplicate sweep ran")
@@ -663,14 +663,14 @@ class ConnectionScenarioTests(unittest.TestCase):
         this call added, and every resumption costs more than the last. It is told the new rows instead.
         """
         swept: list[dict] = []
-        real_sweep = sync_module.sweep_import_suspects
+        real_sweep = duplicate_detection.sweep_import_suspects
 
-        def recording_sweep(conn, batch_id, *, txn_ids=None):
+        def recording_sweep(conn, batch_id, *, txn_ids=None, **kwargs):
             swept.append({"batch_id": batch_id, "txn_ids": list(txn_ids or [])})
-            return real_sweep(conn, batch_id, txn_ids=txn_ids)
+            return real_sweep(conn, batch_id, txn_ids=txn_ids, **kwargs)
 
         self._offer(CHECKING)
-        with mock.patch.object(sync_module, "sweep_import_suspects", recording_sweep):
+        with mock.patch.object(duplicate_detection, "sweep_import_suspects", recording_sweep):
             self._sync(days=90, full_history=True)
             first = sum(len(s["txn_ids"]) for s in swept)
             self.assertEqual(first, self._row_count(), "the first call sweeps the rows it imported")

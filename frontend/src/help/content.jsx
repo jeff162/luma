@@ -1371,6 +1371,11 @@ export const HELP_TOPICS = [
           stay until they are attached or deleted.
         </p>
         <p>
+          A transaction removed any other way &mdash; undoing or replacing the import it came from, removing
+          a connection&apos;s synced transactions, or deleting its account along with its transactions
+          &mdash; leaves its documents in the stored documents, ready to attach again.
+        </p>
+        <p>
           Attached files are stored as individual files in a directory next to the database file rather
           than inside the database. Attachments are included in backups along with the transactions that
           reference them -- so a backup taken after attaching a receipt contains the receipt. See{' '}

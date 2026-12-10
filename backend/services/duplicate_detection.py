@@ -142,6 +142,7 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Callable, Iterable, NamedTuple, Optional
 
+from backend.app_logging import log_error
 from backend.json_utils import safe_json_dict
 from backend.services.account_groups import group_accounts_sql
 from backend.services.categorizer import source_match_text_from_json
@@ -3229,7 +3230,9 @@ _CROSS_ACCOUNT_CANDIDATE_SQL = """
 
 
 def sweep_import_suspects(conn: sqlite3.Connection, batch_id: str, *,
-                          txn_ids: list[str] | None = None) -> None:
+                          txn_ids: list[str] | None = None,
+                          exclude_pairs: set[tuple[str, str]] | None = None,
+                          promote: bool = True) -> None:
     """The post-ingest duplicate sweep, as its two halves are always run together: soft-flag this batch's
     cross-account matches, then promote the ones whose accounts the user has already merged.
 
@@ -3239,9 +3242,14 @@ def sweep_import_suspects(conn: sqlite3.Connection, batch_id: str, *,
     can proceed: one 109-second sweep took a sync's request with it, froze the progress panel behind it
     (the sync marker is cleared after the response), and failed every unrelated preference write for the
     duration. Nothing in any caller's response depends on the result — it feeds the card's pills, read
-    later — so every caller commits its ingest first and calls this after.
+    later — so every caller commits its ingest first and calls this after, through `sweep_after_ingest`.
+
+    `promote=False` flags without promoting, and `exclude_pairs` keeps pairs out of the flagging, for a
+    caller adding rows the user has just insisted on (`mark_import_suspects`).
     """
-    mark_import_suspects(conn, batch_id, txn_ids=txn_ids)
+    mark_import_suspects(conn, batch_id, txn_ids=txn_ids, exclude_pairs=exclude_pairs)
+    if not promote:
+        return
     # Scoped to the accounts this batch touched: promotion asks "has the user already merged these two
     # accounts", which can only be true for accounts the batch actually landed rows on.
     account_ids = [
@@ -3252,6 +3260,20 @@ def sweep_import_suspects(conn: sqlite3.Connection, batch_id: str, *,
     ]
     if account_ids:
         promote_in_group_suspects_to_confirmed(conn, account_ids)
+
+
+def sweep_after_ingest(connection, batch_id: str, *, txn_ids: list[str] | None = None,
+                       exclude_pairs: set[tuple[str, str]] | None = None, promote: bool = True) -> None:
+    """Run `sweep_import_suspects` in the connection context manager given, once the rows it judges have
+    committed. A failure is logged rather than raised: the rows have landed, the response does not depend
+    on the sweep, and the passes after it (marketplace, refund and wallet pairing) still have to run."""
+    try:
+        with connection as conn:
+            sweep_import_suspects(
+                conn, batch_id, txn_ids=txn_ids, exclude_pairs=exclude_pairs, promote=promote,
+            )
+    except Exception as e:
+        log_error(f"[duplicates] sweep after ingest failed for batch {batch_id}: {e}", exc_info=e)
 
 
 def list_suspects(conn: sqlite3.Connection, *, batch_id: str | None = None, limit: int = 500) -> list[dict]:

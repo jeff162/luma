@@ -43,7 +43,7 @@ export default defineConfig({
   // opaque "test timeout exceeded". Move the two together.
   timeout: 60_000,
   expect: {
-    // Longer than the backend's own `_BUSY_TIMEOUT_SECONDS` (15s, backend/db/database.py), and that
+    // Longer than the backend's own `BUSY_TIMEOUT_SECONDS` (15s, backend/db/database.py), and that
     // relationship is the whole point rather than a round number. SQLite's WAL serializes writers, so
     // the app is *designed* to wait up to fifteen seconds for a write lock and then succeed. An expect
     // budget of ten therefore called a deliberately-absorbed wait a failure — the test was less patient

@@ -504,7 +504,7 @@ class WalletPairTests(unittest.IsolatedAsyncioTestCase):
             pf.pair_rows(conn, payments[0], charge)
         self.assertEqual((self._report()["choice"], self._pass()["paired"]), ([], 0))
 
-    async def test_a_decision_pairs_what_it_leaves_unambiguous(self):
+    def test_a_decision_pairs_what_it_leaves_unambiguous(self):
         # Two payments cornered on one charge — the shortage the pass will not settle — beside a third that
         # could take that charge or a later one. Picking for the first leaves the third with one candidate
         # nothing else wants, and the decision pairs it rather than waiting for the next import.
@@ -518,7 +518,7 @@ class WalletPairTests(unittest.IsolatedAsyncioTestCase):
 
         token = set_current_db_path(str(self.db_path))
         try:
-            answer = await wallet_pair_endpoint(
+            answer = wallet_pair_endpoint(
                 PairRequest(wallet_txn_id=first, counterpart_txn_id=near))
         finally:
             reset_current_db_path(token)

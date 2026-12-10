@@ -65,7 +65,7 @@ from backend.db.database import (_seed_default_categories, compact_if_worthwhile
                                  get_db_instance_id, refresh_planner_statistics)
 from backend.db.demo_data import load_demo_data, is_demo_data_loaded, is_demo_loadable
 from backend.routers.import_export.backup import _wipe_user_data_tables
-from backend.services.documents import INGEST_GRACE_SECONDS, sweep_unreferenced_files
+from backend.services.documents import reclaim_unreferenced_files
 from backend.services import app_passkey, attempt_limiter, crypto_service, sign_in_sessions
 from backend import password_strength, transport
 from backend.authorization import require_admin, require_admin_or_local
@@ -525,8 +525,7 @@ def clear_demo_data_endpoint():
     # failed wipe never costs a file: the ledger is the authority on what exists, and this derives the
     # store from it. The grace period spares a file whose ingest has written it but not yet committed
     # its row.
-    with get_db() as conn:
-        sweep_unreferenced_files(conn, min_age_seconds=INGEST_GRACE_SECONDS)
+    reclaim_unreferenced_files()
     compact_if_worthwhile(reason="cleared the demo data")
     return {"ok": True}
 

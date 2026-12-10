@@ -803,21 +803,12 @@ class AmazonOrdersTests(unittest.TestCase):
         '111-000,,Air Widget; ,J,2024-11-19,37.32,0,,,2.19,,"Test Card ending in 4321: 2024-11-19: $37.32; "\n'
     )
 
-    class _Upload:
-        def __init__(self, filename, text):
-            self.filename = filename
-            self._data = text.encode("utf-8")
-
-        async def read(self, size: int = -1):
-            return self._data
-
     def test_reimported_file_is_skipped_by_hash(self):
         # A file a completed import already took is recognized by content hash on a later upload — skipped
         # (no re-parse, no new all-duplicates card) and reported as already imported, whatever its name.
         # The skip names the card that covers it, which is what the notice tells the reader to look at.
-        import asyncio
-        from backend.routers.import_export.amazon import _imported_amazon_file_hashes, _read_amazon_uploads
-        drop = asyncio.run(_read_amazon_uploads([self._Upload("2016-orders.csv", self._ORDERS_CSV)]))
+        from backend.routers.import_export.amazon import _imported_amazon_file_hashes, read_amazon_exports
+        drop = read_amazon_exports([("2016-orders.csv", self._ORDERS_CSV)])
         orders, names, skipped, hashes = drop.orders, drop.names, drop.skipped, drop.file_hashes
         self.assertEqual((names, skipped, len(hashes)), (["2016-orders.csv"], [], 1))
         with self._use_db_path(), get_db() as conn:
@@ -825,7 +816,7 @@ class AmazonOrdersTests(unittest.TestCase):
                                         file_hashes=hashes)
             known = _imported_amazon_file_hashes(conn)
         self.assertEqual(set(known), {hashes[0]["hash"]})
-        drop2 = asyncio.run(_read_amazon_uploads([self._Upload("2016-orders copy.csv", self._ORDERS_CSV)], known))
+        drop2 = read_amazon_exports([("2016-orders copy.csv", self._ORDERS_CSV)], known)
         self.assertEqual((drop2.orders, drop2.names, drop2.file_hashes), ([], [], []))
         self.assertEqual(drop2.skipped, [{"filename": "2016-orders copy.csv", "reason": "already_imported",
                                      "matched_filename": "2016-orders.csv",
@@ -836,10 +827,8 @@ class AmazonOrdersTests(unittest.TestCase):
         # is reported as a duplicate *within this drop*, not as "already imported" — nothing was imported
         # before, so there is no card to look at and no rows to go looking for in the ledger. This is what
         # an export saved twice under two names (an items file holding the orders export) looks like.
-        import asyncio
-        from backend.routers.import_export.amazon import _read_amazon_uploads
-        drop = asyncio.run(
-            _read_amazon_uploads([self._Upload("a.csv", self._ORDERS_CSV), self._Upload("a (1).csv", self._ORDERS_CSV)]))
+        from backend.routers.import_export.amazon import read_amazon_exports
+        drop = read_amazon_exports([("a.csv", self._ORDERS_CSV), ("a (1).csv", self._ORDERS_CSV)])
         self.assertEqual(drop.names, ["a.csv"])
         self.assertEqual(drop.skipped, [{"filename": "a (1).csv", "reason": "duplicate_in_drop",
                                     "matched_filename": "a.csv", "matched_batch_id": None}])

@@ -75,7 +75,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pypdf import PdfReader
 
 from backend.app_logging import log_warning
-from backend.db.database import current_db_path
+from backend.db.database import current_db_path, get_db
 from backend.time_utils import utcnow_iso
 
 # The directory documents live in, relative to the data database. Named once here because the backup
@@ -736,6 +736,13 @@ def sweep_unreferenced_files(conn: sqlite3.Connection, min_age_seconds: float = 
     return removed
 
 
+def reclaim_unreferenced_files() -> list[str]:
+    """`sweep_unreferenced_files` in a connection of its own, sparing files an ingest may not have committed
+    yet: what a removal that can overlap an ingest runs once its own transaction has committed."""
+    with get_db() as conn:
+        return sweep_unreferenced_files(conn, min_age_seconds=INGEST_GRACE_SECONDS)
+
+
 DOCUMENT_ROW_COLUMNS = "id, txn_id, filename, mime_type, byte_size, sha256, created_at, text_source"
 
 
@@ -896,6 +903,31 @@ def move_document(conn: sqlite3.Connection, document_id: str, txn_id: Optional[s
         return DocumentMove(existing, merged_id=document_id)
     conn.execute("UPDATE document SET txn_id = ? WHERE id = ?", (txn_id, document_id))
     return DocumentMove(get_document(conn, document_id))
+
+
+def return_documents_to_stored(conn: sqlite3.Connection, txn_ids) -> int:
+    """Move the documents of transactions about to be deleted back to the stored set, returning how many.
+
+    For every removal of a transaction other than purging it from the trash: an import's Undo or
+    replacement, removing a connection's synced rows, deleting an account with its transactions. The
+    paperwork is the user's and outlives the row it was filed against, as it does a detach, so a re-import
+    can have it attached again; only purging the trash, deleting the document or wiping the ledger deletes
+    one. Without this the rows would go with their transaction through `ON DELETE CASCADE`.
+
+    Each goes through `move_document`, so one identical to a document already stored folds into it. A folded
+    copy's file is left for the caller's sweep after its transaction commits (`reclaim_unreferenced_files`).
+    """
+    ids = sorted({str(i) for i in txn_ids if i})
+    document_ids: list[str] = []
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        document_ids += [r["id"] for r in conn.execute(
+            f"SELECT id FROM document WHERE txn_id IN ({','.join('?' * len(chunk))}) ORDER BY created_at, id",
+            chunk,
+        )]
+    for document_id in document_ids:
+        move_document(conn, document_id, None)
+    return len(document_ids)
 
 
 def rename_document(conn: sqlite3.Connection, document_id: str, filename: str) -> Optional[dict]:

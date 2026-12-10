@@ -76,6 +76,7 @@ from backend.services.balance_reconciliation import (
 from backend.services.closed_accounts import CLOSED_BALANCE_KIND, closed_balance_flags, closed_balance_key
 from backend.services.signal_dismissals import dismiss as dismiss_signal
 from backend.services.group_root_change import move_group_root, move_series_keys
+from backend.services.documents import reclaim_unreferenced_files, return_documents_to_stored
 from backend.services.import_batch_totals import delete_transactions
 from backend.services.account_settings_followups import settle_account_change
 from backend.services.wallet_accounts import (
@@ -288,7 +289,11 @@ def _list_group_member_ids(conn, account_id: str) -> list[str]:
 def _delete_account_and_import_history(conn, source_account_id: str):
     # Through the shared delete so each card these rows came from is kept true: the rows come off the
     # per-account entries that counted them (which may name another account, for a row moved since it
-    # arrived) and the cards' totals are re-derived, dropping a sync card left with nothing.
+    # arrived) and the cards' totals are re-derived, dropping a sync card left with nothing. Their documents
+    # outlive them, back in the stored set.
+    return_documents_to_stored(conn, [
+        r["id"] for r in conn.execute("SELECT id FROM txn WHERE account_id = ?", (source_account_id,))
+    ])
     delete_transactions(conn, "account_id = ?", (source_account_id,))
     conn.execute(
         "DELETE FROM import_batch_account WHERE account_id = ? AND was_skipped = 0",
@@ -1047,6 +1052,8 @@ def delete_account(account_id: str, transactions: Optional[str] = None,
             _reassign_account_and_delete(conn, account_id, target_id)
         else:
             _delete_account_and_import_history(conn, account_id)
+    if disposition == "delete":
+        reclaim_unreferenced_files()
     settle_owed_rescans()
     if disposition == "reassign":
         return {"ok": True, "reassigned": transaction_count, "target_account_id": target_id}

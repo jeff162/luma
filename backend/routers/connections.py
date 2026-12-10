@@ -24,6 +24,7 @@ from backend.db.database import compact_if_worthwhile, get_db
 from backend.routers.accounts import resolve_default_owner_id
 from backend.routers.sync import SYNC_SOURCE_KIND
 from backend.services.connection_dedupe import rescan_connection_duplicates
+from backend.services.documents import reclaim_unreferenced_files
 from backend.services.recurring_detection import settle_owed_rescans
 from backend.services.connection_names import connection_display_name, normalize_nickname
 from backend.services.connection_mapping import (
@@ -324,6 +325,7 @@ def remove_synced_transactions(connection_id: str, force: bool = Query(False)):
         # against the ledger without them.
         restored = rejudge_orphaned_rejections(conn)
     finish_restored_rejections(restored)
+    reclaim_unreferenced_files()
     settle_owed_rescans()
     compact_if_worthwhile(reason="removed a connection's synced transactions")
 
