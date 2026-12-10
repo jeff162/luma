@@ -3663,6 +3663,365 @@ def _record_skipped_row(run: _ImportRun, skipped: _SkippedRow, row: dict, header
     run.row_results.append({"row": skipped.row_num, "status": skipped.status})
 
 
+class _IncomingRow(NamedTuple):
+    """A read row described as the transaction it would become (`_describe_row`)."""
+    row_num: int
+    csv_val: str
+    account: dict
+    date: str
+    amount: float
+    raw_desc: str
+    display_desc: str
+    imported_category: str
+    notes: str | None
+    is_pending: bool
+    content_hash: str
+    import_evidence: dict | None
+    source_txn_id: str | None
+
+
+def _describe_row(read: _ReadRow, row: dict, index: int, *, config: _ImportConfig, parsed: ParsedFile,
+                  headers: list, evidence_plan) -> _IncomingRow:
+    """What a read row would store, worked out from its cells. Reads only."""
+    col = config.col
+    raw_desc = str(row.get(col.description, "")).strip()
+    # Enrich a bare check line with its number for the merchant/display fields only; raw_name
+    # and content_hash stay literal so the raw source text and dedupe are untouched.
+    check_number = _extract_check_number(raw_desc, row, headers)
+    import_evidence = _build_import_evidence(row, col, read.csv_val, raw_desc, evidence_plan)
+    conversion = parsed.currency_conversions.get(config.skip_rows + index)
+    if conversion:
+        import_evidence = import_evidence or {}
+        import_evidence.setdefault("extra_text_fields", []).append({
+            "header": CONVERSION_EVIDENCE_HEADER, "value": conversion, "role": EVIDENCE_ROLE_CATEGORICAL})
+    source_txn_id = str(row.get(col.transaction_id, "")).strip() if col.transaction_id else ""
+    return _IncomingRow(
+        row_num=read.row_num,
+        csv_val=read.csv_val,
+        account=read.account,
+        date=read.date,
+        amount=read.amount,
+        raw_desc=raw_desc,
+        display_desc=f"{raw_desc} #{check_number}" if check_number else raw_desc,
+        imported_category=(
+            normalize_effective_imported_category(row.get(col.category, "")) if col.category else ""),
+        notes=str(row.get(col.notes, "")).strip() if col.notes else None,
+        is_pending=parse_pending_flag(row, col),
+        content_hash=make_hash(read.date, read.amount, raw_desc),
+        import_evidence=import_evidence,
+        source_txn_id=source_txn_id or None,
+    )
+
+
+def _tally_row(run: _ImportRun, incoming: _IncomingRow, row: dict, config: _ImportConfig) -> None:
+    """Count a read row toward its account's coverage and, where the file states one, its balance —
+    whatever matching then makes of the row, since both describe the account rather than the row."""
+    account_stat = run.batch_account_stats.setdefault(
+        incoming.csv_val,
+        {"account_id": incoming.account["id"], "count": 0, "coverage_dates": set()},
+    )
+    if not account_stat.get("account_id"):
+        # Considered to be unreachable: the entry is created just above from the account's primary key,
+        # and a source value resolves to one account for the whole file. Raised rather than patched over
+        # so that reaching it leaves a stack trace to explain how.
+        raise RuntimeError(f"Import coverage entry for source value {incoming.csv_val!r} has no account")
+    account_stat["coverage_dates"].add(incoming.date)
+    # A pending row is in no source's balance, and its own cell, where it has one, is not a
+    # closing figure.
+    if config.col.balance and not incoming.is_pending:
+        stated_balance = parse_balance_cell(row.get(config.col.balance), config.decimal_separator)
+        run.balance_unreadable += stated_balance is None
+        run.balance_rows.setdefault(incoming.account["id"], []).append(
+            (incoming.date, incoming.amount, stated_balance))
+
+
+@dataclass
+class _RowImporter:
+    """Settles each read row against the ledger. `import_row` is the precedence ladder; each step it
+    calls decides from what it reads, and writes only once it has decided the row is its own."""
+    conn: Any
+    config: _ImportConfig
+    run: _ImportRun
+    dedupe_context: Any
+    source_ids: SourceTransactionIds | None
+    # (account id, date, lowercased source text) -> a held pending row a posted one may settle.
+    pending_rows: dict
+    # Every amount the file carries per (source, date, descriptor), for the amount-revision tier.
+    incoming_amounts_by_group: dict
+    category_assignments: dict
+    rules: PreparedRules
+    rules_by_id: dict
+    rule_tags_by_id: dict
+    unflagged_owner_ids: set
+    use_account_col: bool
+    headers: list
+    # Imported category labels repeat across a file, and resolving one reads the whole category table,
+    # so each distinct label is resolved once per import (normalized name -> row, None included).
+    imported_category_by_name: dict = field(default_factory=dict)
+
+    def import_row(self, incoming: _IncomingRow, row: dict) -> None:
+        """Match, categorize and store one row, the first step to claim it settling it."""
+        # The id rung, ahead of everything else: a row this source already gave this id is this
+        # transaction, whatever else about it changed. A restatement is filed as a duplicate (and
+        # pruned with the other restatements), a settled pending row converts in place, and a changed
+        # amount corrects the held row as the revision tier does — without needing the descriptor to
+        # have survived, or the row to sit in the trailing window.
+        id_match = (
+            self.source_ids.claim(incoming.source_txn_id, amount=incoming.amount, is_pending=incoming.is_pending)
+            if self.source_ids else None
+        )
+        if id_match is not None and id_match.kind in ("posted", "revised"):
+            self._apply_id_match(incoming, id_match)
+            return
+        if id_match is None and self._settle_pending(incoming):
+            return
+        if id_match is None and self._apply_revision(incoming):
+            return
+
+        payload, rule_result, rule_tag_ids = self._categorize(incoming)
+        if id_match is not None:
+            # A restatement still needs the payload a duplicate report row carries (what "Import anyway"
+            # inserts and enrichment reads), which is why it is recorded only now.
+            if id_match.kind == "same":
+                self.run.id_restatement_rows.add(incoming.row_num)
+            self._record_duplicate(
+                incoming, row, payload,
+                reason=ID_MATCH_REASON if id_match.kind == "same" else AMBIGUOUS_ID_MATCH_REASON,
+                matched=held_row_summary(id_match.row),
+            )
+            return
+        # The consolidated dedupe rule chain. The verdict carries either a hard-reject decision (with the
+        # matched row and its reason) or a passthrough. The chain itself lives in
+        # `services/duplicate_detection.py` — see that module's docstring for the confidence ladder and
+        # the precondition for the medium-confidence rules.
+        verdict = evaluate_duplicate(
+            context=self.dedupe_context,
+            receiving_account_id=incoming.account["id"],
+            csv_value=incoming.csv_val,
+            content_hash=incoming.content_hash,
+            parsed_date=incoming.date,
+            amount=incoming.amount,
+            scope_id=self.dedupe_context.scope_id_for(incoming.account["id"], incoming.csv_val),
+            txn_payload=payload,
+            refuted=(lambda txn_id: self._refuted(txn_id, incoming)) if self.source_ids else None,
+        )
+        if verdict.hard_reject and verdict.matched:
+            # The row this rejection names, where it names one precisely, is the same transaction —
+            # so it takes the incoming id. This is how rows imported before the source carried ids
+            # are given theirs (services/source_transaction_ids.py).
+            if self.source_ids:
+                adopted = self.source_ids.adoption_target(verdict.matched)
+                if adopted:
+                    self.source_ids.stamp(self.conn, adopted, incoming.source_txn_id)
+            self._record_duplicate(incoming, row, payload, reason=verdict.reason, matched=verdict.matched)
+            return
+        self._insert(incoming, payload, rule_result, rule_tag_ids)
+
+    def _refuted(self, txn_id, incoming: _IncomingRow) -> bool:
+        return self.source_ids is not None and self.source_ids.refutes(txn_id, incoming.source_txn_id)
+
+    def _apply_id_match(self, incoming: _IncomingRow, id_match) -> None:
+        """A held row this source gave the same id: a pending one settles, a changed amount is corrected."""
+        held = id_match.row
+        new_hash = make_hash(held["date"], incoming.amount, held["raw_name"] or "")
+        if id_match.kind == "posted":
+            self.conn.execute(
+                "UPDATE txn SET is_pending = 0, amount = ?, content_hash = ?, import_batch_id = ? WHERE id = ?",
+                (incoming.amount, new_hash, self.run.batch_id, held["id"]),
+            )
+            for key in [key for key, value in self.pending_rows.items() if value["id"] == held["id"]]:
+                del self.pending_rows[key]
+            self.run.imported += 1
+            self.run.row_results.append({"row": incoming.row_num, "status": "imported"})
+        else:
+            self.conn.execute(
+                "UPDATE txn SET amount = ?, content_hash = ? WHERE id = ?", (incoming.amount, new_hash, held["id"]))
+            self.run.updated += 1
+            self.run.row_results.append({"row": incoming.row_num, "status": "updated"})
+
+    def _settle_pending(self, incoming: _IncomingRow) -> bool:
+        """Convert in place a pending row this posted row settles. Returns whether it did.
+
+        Matched by account + date + source text. Converting in place — clear pending, take the posted
+        amount and refreshed hash, re-home it to this batch — keeps the user's category, rename, tag and
+        note edits on the pending row, where deleting it and inserting a fresh row would drop them. The
+        row is a known transaction changing state, so it skips the dedupe chain. (It mirrors the
+        provider-sync pending→posted conversion, which matches on the explicit pending id.)"""
+        key = (incoming.account["id"], incoming.date, incoming.raw_desc.lower())
+        pending = self.pending_rows.get(key)
+        if not pending or self._refuted(pending["id"], incoming) or incoming.is_pending:
+            return False
+        # Re-homing makes the row this source's, so its id becomes this row's — or, with none
+        # incoming, keeps only an id this same source issued it.
+        kept_source_id = incoming.source_txn_id or (
+            self.source_ids.held_id(pending["id"]) if self.source_ids else None)
+        self.conn.execute(
+            "UPDATE txn SET is_pending = 0, amount = ?, content_hash = ?, import_batch_id = ?, "
+            "source_transaction_id = ? WHERE id = ?",
+            (incoming.amount, incoming.content_hash, self.run.batch_id, kept_source_id, pending["id"]),
+        )
+        if self.source_ids:
+            self.source_ids.note_held(pending["id"], kept_source_id)
+        self.pending_rows.pop(key, None)
+        self.run.imported += 1
+        self.run.row_results.append({"row": incoming.row_num, "status": "imported"})
+        return True
+
+    def _apply_revision(self, incoming: _IncomingRow) -> bool:
+        """Correct in place a held row this source has revised the amount of. Returns whether it did.
+
+        The same conversion for a row the source *revised* between exports rather than one that settled
+        from pending — a tip posting onto a restaurant charge is the ordinary case, and without this the
+        revised row passes the whole dedupe chain (its hash and its amount both differ from what is held)
+        and lands as a second copy. Same-source only: a cross-source amount disagreement is a
+        reconciliation question, not a settlement, and belongs in the duplicate report rather than being
+        resolved by overwriting. The row is NOT re-homed to this batch, unlike a settled pending row —
+        this import corrected a row it did not create, and undoing it should not delete that row."""
+        if not (self.dedupe_context.coverage_strategy_enabled and incoming.raw_desc):
+            return False
+        candidates = self.dedupe_context.terminal_day_candidates_by_csv_day.get((incoming.csv_val, incoming.date), [])
+        revised = match_terminal_amount_revision(
+            [candidate for candidate in candidates if not self._refuted(candidate["id"], incoming)],
+            amount=incoming.amount,
+            incoming_amounts=self.incoming_amounts_by_group.get(
+                (incoming.csv_val, incoming.date, incoming.raw_desc.lower()), []),
+            incoming_text=incoming.raw_desc,
+        )
+        if not revised:
+            return False
+        self.conn.execute(
+            "UPDATE txn SET amount = ?, content_hash = ? WHERE id = ?",
+            (incoming.amount, incoming.content_hash, revised["id"]),
+        )
+        if self.source_ids:
+            self.source_ids.stamp(self.conn, revised["id"], incoming.source_txn_id)
+        self.run.updated += 1
+        self.run.row_results.append({"row": incoming.row_num, "status": "updated"})
+        return True
+
+    def _categorize(self, incoming: _IncomingRow) -> tuple[dict, Any, list]:
+        """The row's category, name and tags, as the payload it would be stored with. Returns
+        `(payload, rule_result, rule_tag_ids)`.
+
+        Precedence is intentional: mapping -> rule -> imported file label -> uncategorized.
+          1. An explicit per-label mapping from the review screen always wins.
+          2. The user's own rules run BEFORE the file's category. If a rule categorizes the row it is
+             stored under the rule's category, and a category is intentionally NOT created from the file
+             label — that label category would be empty and unused. The rules are the source of truth;
+             the file label is only a bootstrap fallback (see docs/data-model.md "imported categories").
+             Tag-only rules still apply their tags while leaving the category open for the fallback.
+          3. Only if nothing above claimed the row is the file's imported category adopted (and lazily
+             created), and only when this source is flagged to use imported categories.
+        The raw label is always retained on the row as imported_category text regardless.
+
+        Writes only to create a file label's category, which it does only once nothing else claimed the
+        row."""
+        account, label = incoming.account, incoming.imported_category
+        if label:
+            self.run.imported_category_counts[label] = self.run.imported_category_counts.get(label, 0) + 1
+        cat_id = None
+        category_source = None
+        category_overridden = 0
+        rule_tag_ids = []
+        rule_result = None
+        if label:
+            mapped_category_id = self.category_assignments.get(label)
+            if mapped_category_id:
+                cat_id = mapped_category_id
+                category_source = "manual"
+                category_overridden = 1
+        # A category the user mapped the file's label to is set by hand, so the rules keep off it
+        # (`decide_rule_effects`) while their rename and tags still apply.
+        if self.config.apply_categorization:
+            rule_result = categorize_transaction(
+                incoming.raw_desc, incoming.raw_desc, incoming.amount, self.conn,
+                owner_id=account["owner_id"],
+                account_id=account["id"],
+                rules=self.rules,
+                rule_tags_by_id=self.rule_tags_by_id,
+                source_text=extract_source_match_text(incoming.import_evidence),
+            )
+            rule_tag_ids = rule_result.get("tag_ids", []) if isinstance(rule_result, dict) else []
+        rule_effects = decide_rule_effects(
+            rule_result, hand_edit_protection(category_source, category_overridden, None))
+        if rule_effects.category_id:
+            cat_id = rule_effects.category_id
+            category_source = "rule"
+        if label and not cat_id:
+            category_scope_token = _category_scope_token_for_import_row(
+                incoming.csv_val, account["id"], self.use_account_col, self.config.single_account_new)
+            if _row_uses_imported_categories(
+                self.config.use_imported_categories,
+                self.config.imported_category_settings,
+                account["owner_id"],
+                category_scope_token,
+            ):
+                label_key = normalize_import_category(label)
+                if label_key not in self.imported_category_by_name:
+                    self.imported_category_by_name[label_key] = _ensure_imported_batch_category(
+                        self.conn, self.run.batch_id, label)
+                imported_category = self.imported_category_by_name[label_key]
+                if imported_category:
+                    cat_id = imported_category["id"]
+                    category_source = "import"
+
+        name_effects = rule_scalar_effects(rule_effects, fallback_name=incoming.display_desc)
+        payload = {
+            "account_id": account["id"],
+            "category_id": cat_id,
+            "amount": incoming.amount,
+            "merchant_name": incoming.display_desc,
+            "display_name": name_effects["display_name"],
+            # 'rule' when a rule's clean_name authored the name, else 'import' (the file's own name).
+            "display_name_source": "rule" if name_effects["renamed_by_rule"] else "import",
+            "raw_name": incoming.raw_desc,
+            "date": incoming.date,
+            "is_pending": 1 if incoming.is_pending else 0,
+            "content_hash": incoming.content_hash,
+            "import_evidence": incoming.import_evidence,
+            "imported_category": label or None,
+            "notes": incoming.notes or None,
+            "category_overridden": category_overridden,
+            "category_source": category_source,
+            "csv_value": incoming.csv_val,
+            "source_transaction_id": incoming.source_txn_id,
+        }
+        return payload, rule_result, rule_tag_ids
+
+    def _record_duplicate(self, incoming: _IncomingRow, row: dict, payload: dict, *, reason: str, matched) -> None:
+        """File the row in the batch's duplicate report, with the payload "Import anyway" would insert."""
+        self.run.deduped += 1
+        self.run.duplicate_rows.append({
+            "row": incoming.row_num,
+            "kind": "duplicate",
+            "reason": reason,
+            "values": _normalize_import_row_values(row, self.headers),
+            "matched_transaction": matched,
+            "txn_payload": payload,
+            "csv_value": incoming.csv_val,
+        })
+        self.run.row_results.append({"row": incoming.row_num, "status": "duplicate"})
+
+    def _insert(self, incoming: _IncomingRow, payload: dict, rule_result, rule_tag_ids: list) -> None:
+        """Store the row as a new transaction."""
+        txn_id = _insert_imported_transaction(
+            self.conn, self.run.batch_id, payload,
+            flag_for_review=incoming.account["owner_id"] not in self.unflagged_owner_ids,
+        )
+        sync_rule_tags_for_transaction(self.conn, txn_id, rule_tag_ids)
+        # The newest date each rule supplies an effect for, so imports keep category_rule.last_effect_date
+        # current (it drives the stale-rule cleanup).
+        for rule_id in effect_rule_ids(rule_result, self.rules_by_id, self.rule_tags_by_id):
+            if rule_id not in self.run.rule_effect_dates or incoming.date > self.run.rule_effect_dates[rule_id]:
+                self.run.rule_effect_dates[rule_id] = incoming.date
+        if incoming.is_pending:
+            self.pending_rows[(incoming.account["id"], incoming.date, incoming.raw_desc.lower())] = {
+                "id": txn_id, "content_hash": incoming.content_hash}
+        self.run.imported += 1
+        self.run.row_results.append({"row": incoming.row_num, "status": "imported"})
+        self.run.batch_account_stats[incoming.csv_val]["count"] += 1
+
+
 def run_import_parsed(
     parsed: ParsedFile, cfg: dict, *, filename: str = "upload.csv", conn=None, on_progress=None,
 ) -> dict:
@@ -3789,19 +4148,12 @@ def run_import_parsed(
         # ladder the rows an id says are other transactions. None without a data source to scope ids to.
         source_ids = SourceTransactionIds.load(conn, profile_id)
 
-        # Rules are stable across an import; load once so the per-row matcher below doesn't re-query them.
+        # Rules are stable across an import; loaded once so the per-row matcher doesn't re-query them.
         rules = load_categorization_rules(conn)
-        prepared_rules = PreparedRules(rules)
-        rule_tags_by_id = load_rule_tags_by_id(conn)
-        unflagged_owner_ids = owners_not_flagging(conn)
-        _rules_by_id = {r["id"]: r for r in rules}
         # Which columns to capture as evidence, and each one's role, is a file-level decision (roles come
         # from cardinality across the whole file) — compute once, then apply per row.
         evidence_plan = _build_evidence_column_plan(
             data_rows, headers, config.col, is_paypal=config.is_paypal, declared_roles=parsed.evidence_roles)
-        # Imported category labels repeat across a file, and resolving one reads the whole category table,
-        # so each distinct label is resolved once per import (normalized name -> row, None included).
-        imported_category_by_name: dict = {}
         # Every amount the file carries per (source, date, descriptor). The amount-revision tier in the
         # row loop reconciles a group as a set rather than row by row, which it cannot do from one row —
         # see `match_terminal_amount_revision`. Keys use the same accessors the loop does; a row whose
@@ -3817,6 +4169,13 @@ def run_import_parsed(
                 pre_date,
                 str(pre_row.get(config.col.description, "")).strip().lower(),
             ), []).append(pre_amount)
+        importer = _RowImporter(
+            conn=conn, config=config, run=run, dedupe_context=dedupe_context, source_ids=source_ids,
+            pending_rows=existing_pending_rows, incoming_amounts_by_group=incoming_amounts_by_group,
+            category_assignments=category_assignments_cfg, rules=PreparedRules(rules),
+            rules_by_id={r["id"]: r for r in rules}, rule_tags_by_id=load_rule_tags_by_id(conn),
+            unflagged_owner_ids=owners_not_flagging(conn), use_account_col=use_account_col, headers=headers,
+        )
         reader = _RowReader(
             parsed=parsed, config=config, accounts=accounts, ledger_currency=ledger_currency,
             type_header=next((header for header in headers if _clean_header_key(header) == "type"), None),
@@ -3835,292 +4194,12 @@ def run_import_parsed(
                 _record_skipped_row(run, read, row, headers, config.col)
                 footer.reset()
                 continue
-            row_num, csv_val, acc, parsed_date, amount = read
-            run.note_terminal_date(parsed_date)
-
-            raw_desc     = str(row.get(config.col.description, "")).strip()
-            # Enrich a bare check line with its number for the merchant/display fields only; raw_name
-            # and content_hash stay literal so the raw source text and dedupe are untouched.
-            check_number = _extract_check_number(raw_desc, row, headers)
-            display_desc = f"{raw_desc} #{check_number}" if check_number else raw_desc
-            raw_imported_category = normalize_effective_imported_category(row.get(config.col.category, "")) if config.col.category else ""
-            notes_val    = str(row.get(config.col.notes, "")).strip() if config.col.notes else None
-            is_pending = parse_pending_flag(row, config.col)
-            # A pending row is in no source's balance, and its own cell, where it has one, is not a
-            # closing figure.
-            if config.col.balance and not is_pending:
-                stated_balance = parse_balance_cell(row.get(config.col.balance), config.decimal_separator)
-                run.balance_unreadable += stated_balance is None
-                run.balance_rows.setdefault(acc["id"], []).append((parsed_date, amount, stated_balance))
-            content_hash = make_hash(parsed_date, amount, raw_desc)
-            import_evidence = _build_import_evidence(row, config.col, csv_val, raw_desc, evidence_plan)
-            conversion = parsed.currency_conversions.get(config.skip_rows + i)
-            if conversion:
-                import_evidence = import_evidence or {}
-                import_evidence.setdefault("extra_text_fields", []).append({
-                    "header": CONVERSION_EVIDENCE_HEADER, "value": conversion, "role": EVIDENCE_ROLE_CATEGORICAL})
-            batch_account_stat = run.batch_account_stats.setdefault(
-                csv_val,
-                {"account_id": acc["id"], "count": 0, "coverage_dates": set()},
-            )
-            if not batch_account_stat.get("account_id"):
-                # Considered to be unreachable: the entry is created just above from `acc["id"]`, an
-                # account's primary key, and a source value resolves to one account for the whole file.
-                # Raised rather than patched over so that reaching it leaves a stack trace to explain how.
-                raise RuntimeError(f"Import coverage entry for source value {csv_val!r} has no account")
-            batch_account_stat["coverage_dates"].add(parsed_date)
-
-            source_txn_id = str(row.get(config.col.transaction_id, "")).strip() if config.col.transaction_id else ""
-            source_txn_id = source_txn_id or None
-
-            def refuted(txn_id) -> bool:
-                return source_ids is not None and source_ids.refutes(txn_id, source_txn_id)
-
-            pending_match_key = (acc["id"], parsed_date, raw_desc.lower())
-
-            # The id rung, ahead of everything else: a row this source already gave this id is this
-            # transaction, whatever else about it changed. A restatement is filed as a duplicate (and
-            # pruned with the other restatements), a settled pending row converts in place as below, and
-            # a changed amount corrects the held row as the revision tier does — without needing the
-            # descriptor to have survived, or the row to sit in the trailing window.
-            id_match = source_ids.claim(source_txn_id, amount=amount, is_pending=is_pending) if source_ids else None
-            if id_match:
-                held = id_match.row
-                if id_match.kind == "posted":
-                    conn.execute(
-                        "UPDATE txn SET is_pending = 0, amount = ?, content_hash = ?, import_batch_id = ? WHERE id = ?",
-                        (amount, make_hash(held["date"], amount, held["raw_name"] or ""), run.batch_id, held["id"]),
-                    )
-                    existing_pending_rows = {
-                        key: value for key, value in existing_pending_rows.items() if value["id"] != held["id"]
-                    }
-                    run.imported += 1
-                    run.row_results.append({"row": row_num, "status": "imported"})
-                elif id_match.kind == "revised":
-                    conn.execute(
-                        "UPDATE txn SET amount = ?, content_hash = ? WHERE id = ?",
-                        (amount, make_hash(held["date"], amount, held["raw_name"] or ""), held["id"]),
-                    )
-                    run.updated += 1
-                    run.row_results.append({"row": row_num, "status": "updated"})
-                if id_match.kind in ("posted", "revised"):
-                    footer.reset()
-                    continue
-            # A restatement still needs the payload a duplicate report row carries (what "Import anyway"
-            # inserts and enrichment reads), so it is recorded below, where that payload is built.
-            id_duplicate = id_match
-
-            pending_match = existing_pending_rows.get(pending_match_key) if id_duplicate is None else None
-            if pending_match and refuted(pending_match["id"]):
-                pending_match = None
-            if pending_match and not is_pending:
-                # A posted row supersedes a pending one imported earlier (matched by account + date + source
-                # text). Convert that row in place — clear pending, take the posted amount + refreshed hash,
-                # re-home it to this batch — so the user's category / rename / tag / note edits on the pending
-                # row survive, instead of deleting it and inserting a fresh row that would drop them. The row
-                # is a known transaction transitioning state, so it skips the dedupe chain below. (Mirrors the
-                # provider-sync pending→posted conversion, which matches on the explicit pending id.)
-                # Re-homing makes the row this source's, so its id becomes this row's — or, with none
-                # incoming, keeps only an id this same source issued it.
-                kept_source_id = source_txn_id or (source_ids.held_id(pending_match["id"]) if source_ids else None)
-                conn.execute(
-                    "UPDATE txn SET is_pending = 0, amount = ?, content_hash = ?, import_batch_id = ?, "
-                    "source_transaction_id = ? WHERE id = ?",
-                    (amount, content_hash, run.batch_id, kept_source_id, pending_match["id"]),
-                )
-                if source_ids:
-                    source_ids.note_held(pending_match["id"], kept_source_id)
-                existing_pending_rows.pop(pending_match_key, None)
-                run.imported += 1
-                run.row_results.append({"row": row_num, "status": "imported"})
-                footer.reset()
-                continue
-
-            # The same conversion for a row the source *revised* between exports rather than one that
-            # settled from pending — a tip posting onto a restaurant charge is the ordinary case, and
-            # without this the revised row passes the whole dedupe chain (its hash and its amount both
-            # differ from what is held) and lands as a second copy. Same-source only: a cross-source
-            # amount disagreement is a reconciliation question, not a settlement, and belongs in the
-            # duplicate report rather than being resolved by overwriting. The row is NOT re-homed to
-            # this batch, unlike the pending conversion above — this import corrected a row it did not
-            # create, and undoing it should not delete that row.
-            revision_match = None
-            if id_duplicate is None and dedupe_context.coverage_strategy_enabled and raw_desc:
-                revision_match = match_terminal_amount_revision(
-                    [candidate for candidate in
-                     dedupe_context.terminal_day_candidates_by_csv_day.get((csv_val, parsed_date), [])
-                     if not refuted(candidate["id"])],
-                    amount=amount,
-                    incoming_amounts=incoming_amounts_by_group.get(
-                        (csv_val, parsed_date, raw_desc.lower()), []),
-                    incoming_text=raw_desc,
-                )
-            if revision_match:
-                conn.execute(
-                    "UPDATE txn SET amount = ?, content_hash = ? WHERE id = ?",
-                    (amount, content_hash, revision_match["id"]),
-                )
-                if source_ids:
-                    source_ids.stamp(conn, revision_match["id"], source_txn_id)
-                run.updated += 1
-                run.row_results.append({"row": row_num, "status": "updated"})
-                footer.reset()
-                continue
-
-            if raw_imported_category:
-                run.imported_category_counts[raw_imported_category] = run.imported_category_counts.get(raw_imported_category, 0) + 1
-
-            # Category precedence is intentional: mapping -> rule -> imported file label -> uncategorized.
-            #   1. An explicit per-label mapping from the review screen always wins.
-            #   2. The user's own rules run BEFORE the file's category. If a rule categorizes the row
-            #      we store it under the rule's category and intentionally do NOT create a category
-            #      from the file label — that label category would be empty and unused. Luma's
-            #      rules are the source of truth; the file label is only a bootstrap fallback (see
-            #      docs/data-model.md "imported categories"). Tag-only rules still apply their tags
-            #      while leaving the category open for the fallback below.
-            #   3. Only if nothing above claimed the row do we adopt (and lazily create) the file's
-            #      imported category, and only when this source is flagged to use imported categories.
-            # The raw label is always retained on the row as imported_category text regardless.
-            cat_id = None
-            category_source = None
-            category_overridden = 0
-            rule_tag_ids = []
-            rule_result = None
-            if raw_imported_category:
-                mapped_category_id = category_assignments_cfg.get(raw_imported_category)
-                if mapped_category_id:
-                    cat_id = mapped_category_id
-                    category_source = "manual"
-                    category_overridden = 1
-            # A category the user mapped the file's label to is set by hand, so the rules keep off it
-            # (`decide_rule_effects`) while their rename and tags still apply.
-            if config.apply_categorization:
-                rule_result = categorize_transaction(
-                    raw_desc, raw_desc, amount, conn,
-                    owner_id=acc["owner_id"],
-                    account_id=acc["id"],
-                    rules=prepared_rules,
-                    rule_tags_by_id=rule_tags_by_id,
-                    source_text=extract_source_match_text(import_evidence),
-                )
-                rule_tag_ids = rule_result.get("tag_ids", []) if isinstance(rule_result, dict) else []
-            rule_effects = decide_rule_effects(
-                rule_result, hand_edit_protection(category_source, category_overridden, None))
-            if rule_effects.category_id:
-                cat_id = rule_effects.category_id
-                category_source = "rule"
-            if raw_imported_category and not cat_id:
-                category_scope_token = _category_scope_token_for_import_row(csv_val, acc["id"], use_account_col, config.single_account_new)
-                if _row_uses_imported_categories(
-                    config.use_imported_categories,
-                    config.imported_category_settings,
-                    acc["owner_id"],
-                    category_scope_token,
-                ):
-                    label_key = normalize_import_category(raw_imported_category)
-                    if label_key not in imported_category_by_name:
-                        imported_category_by_name[label_key] = _ensure_imported_batch_category(
-                            conn, run.batch_id, raw_imported_category)
-                    imported_category = imported_category_by_name[label_key]
-                    if imported_category:
-                        cat_id = imported_category["id"]
-                        category_source = "import"
-
-            name_effects = rule_scalar_effects(rule_effects, fallback_name=display_desc)
-            txn_payload = {
-                "account_id": acc["id"],
-                "category_id": cat_id,
-                "amount": amount,
-                "merchant_name": display_desc,
-                "display_name": name_effects["display_name"],
-                # 'rule' when a rule's clean_name authored the name, else 'import' (the file's own name).
-                "display_name_source": "rule" if name_effects["renamed_by_rule"] else "import",
-                "raw_name": raw_desc,
-                "date": parsed_date,
-                "is_pending": 1 if is_pending else 0,
-                "content_hash": content_hash,
-                "import_evidence": import_evidence,
-                "imported_category": raw_imported_category or None,
-                "notes": notes_val or None,
-                "category_overridden": category_overridden,
-                "category_source": category_source,
-                "csv_value": csv_val,
-                "source_transaction_id": source_txn_id,
-            }
-
-            if id_duplicate is not None:
-                run.deduped += 1
-                if id_duplicate.kind == "same":
-                    run.id_restatement_rows.add(row_num)
-                run.duplicate_rows.append({
-                    "row": row_num,
-                    "kind": "duplicate",
-                    "reason": ID_MATCH_REASON if id_duplicate.kind == "same" else AMBIGUOUS_ID_MATCH_REASON,
-                    "values": _normalize_import_row_values(row, headers),
-                    "matched_transaction": held_row_summary(id_duplicate.row),
-                    "txn_payload": txn_payload,
-                    "csv_value": csv_val,
-                })
-                run.row_results.append({"row": row_num, "status": "duplicate"})
-                footer.reset()
-                continue
-
-            # Run the consolidated dedupe rule chain. The verdict carries either a hard-reject
-            # decision (with matched row + reason text) or a passthrough decision. The rule chain
-            # itself lives in `backend/services/duplicate_detection.py` — see that module's
-            # docstring for the confidence ladder and the precondition for the medium-confidence
-            # rules.
-            verdict = evaluate_duplicate(
-                context=dedupe_context,
-                receiving_account_id=acc["id"],
-                csv_value=csv_val,
-                content_hash=content_hash,
-                parsed_date=parsed_date,
-                amount=amount,
-                scope_id=dedupe_context.scope_id_for(acc["id"], csv_val),
-                txn_payload=txn_payload,
-                refuted=refuted if source_ids else None,
-            )
-            duplicate_existing = verdict.matched if verdict.hard_reject else None
-            duplicate_reason = verdict.reason if verdict.hard_reject else ""
-            if duplicate_existing:
-                # The row this rejection names, where it names one precisely, is the same transaction —
-                # so it takes the incoming id. This is how rows imported before the source carried ids
-                # are given theirs (services/source_transaction_ids.py).
-                if source_ids:
-                    adopted = source_ids.adoption_target(duplicate_existing)
-                    if adopted:
-                        source_ids.stamp(conn, adopted, source_txn_id)
-                run.deduped += 1
-                run.duplicate_rows.append({
-                    "row": row_num,
-                    "kind": "duplicate",
-                    "reason": duplicate_reason,
-                    "values": _normalize_import_row_values(row, headers),
-                    "matched_transaction": duplicate_existing,
-                    "txn_payload": txn_payload,
-                    "csv_value": csv_val,
-                })
-                run.row_results.append({"row": row_num, "status": "duplicate"})
-                footer.reset()
-                continue
-
-            txn_id = _insert_imported_transaction(
-                conn, run.batch_id, txn_payload,
-                flag_for_review=acc["owner_id"] not in unflagged_owner_ids,
-            )
-            sync_rule_tags_for_transaction(conn, txn_id, rule_tag_ids)
-            if parsed_date:
-                for _rid in effect_rule_ids(rule_result, _rules_by_id, rule_tags_by_id):
-                    if _rid not in run.rule_effect_dates or parsed_date > run.rule_effect_dates[_rid]:
-                        run.rule_effect_dates[_rid] = parsed_date
-            if is_pending:
-                existing_pending_rows[pending_match_key] = {"id": txn_id, "content_hash": content_hash}
-            run.imported += 1
-            run.row_results.append({"row": row_num, "status": "imported"})
+            run.note_terminal_date(read.date)
+            incoming = _describe_row(
+                read, row, i, config=config, parsed=parsed, headers=headers, evidence_plan=evidence_plan)
+            _tally_row(run, incoming, row, config)
+            importer.import_row(incoming, row)
             footer.reset()
-
-            run.batch_account_stats[csv_val]["count"] += 1
 
         if on_progress:
             on_progress(len(data_rows), len(data_rows))
