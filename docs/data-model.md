@@ -1743,7 +1743,7 @@ the placeholder was inserted.
 | source | policy | reason |
 | --- | --- | --- |
 | Plaid | keep | a settling charge arrives only as a `modified` revision of the row it names |
-| SimpleFIN | reject | no change feed; the settled charge arrives as an ordinary row. It sometimes reuses the placeholder's id, so the already-held branch of `_insert_added` re-stamps provider fields |
+| SimpleFIN | reject | no change feed; the settled charge arrives as an ordinary row. It sometimes reuses the placeholder's id, so `_settle_already_held` re-stamps provider fields |
 | CSV, PayPal | reject | the settled charge is a row in a later file |
 | Amazon | keep | a `$0` order is a finished record (gift card, promotion) |
 
