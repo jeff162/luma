@@ -3299,6 +3299,17 @@ class _FooterDetector:
             return True, self.row_count - row_index - 1
         return False, 0
 
+    def withdraw(self, run: _ImportRun) -> None:
+        """Take back the errors the streak the file ended on reported: its rows are reported as one block
+        of trailing text (`trailing_count`), not row by row."""
+        if self.start_index is not None:
+            run.errors = run.errors[:self.start_index]
+            run.validation_error_rows = run.validation_error_rows[:self.start_index]
+
+    def trailing_count(self) -> int:
+        """How many rows the streak the file ended on covers, to the end of the file."""
+        return self.row_count - self.start_data_index if self.start_data_index is not None else 0
+
 
 def _account_with_owner(conn, account_id):
     """An account with its group's owner, which owns the rows written to it."""
@@ -4022,6 +4033,231 @@ class _RowImporter:
         self.run.batch_account_stats[incoming.csv_val]["count"] += 1
 
 
+class _RejectedReport(NamedTuple):
+    """The rows an import refused, as its report and its stored rejected rows show them."""
+    zero_amount_count: int
+    currency_rejected_count: int
+    validation_error_count: int
+    trailing_count: int
+    rows: list      # the first rows refused, for the response
+    stored: list    # every entry `import_batch_rejected_row` keeps
+
+    @property
+    def rejected_count(self) -> int:
+        return self.zero_amount_count + self.currency_rejected_count + self.validation_error_count
+
+
+def _rejected_report(run: _ImportRun, footer: _FooterDetector) -> _RejectedReport:
+    """What the import refused, once a trailing footer has been withdrawn (`_FooterDetector.withdraw`)."""
+    trailing_count = footer.trailing_count()
+    # What the file's report shows under "Not imported", stored per row because the file itself is
+    # gone the moment the upload ends. A suspected footer contributes one row standing for the whole
+    # tail: its rows were excluded as a block, on one judgement, and listing them individually would
+    # bury the parse failures that are the reason to open the list at all.
+    stored = run.zero_amount_rows + run.currency_rows + run.validation_error_rows + run.account_skipped_rows
+    if footer.start_row is not None and trailing_count > 0:
+        last_row = footer.start_row + trailing_count - 1
+        stored.append({
+            "row": footer.start_row,
+            "kind": TRAILING_TEXT_KIND,
+            "reason": (
+                f"Rows {footer.start_row}–{last_row} read as trailing text rather than "
+                "transactions, and the import stopped there"
+                if last_row > footer.start_row
+                else f"Row {footer.start_row} read as trailing text rather than a transaction"
+            ),
+            "values": {},
+            "date": None,
+            "description": None,
+            "amount": None,
+        })
+    return _RejectedReport(
+        zero_amount_count=len(run.zero_amount_rows),
+        currency_rejected_count=len(run.currency_rows),
+        validation_error_count=len(run.errors),
+        trailing_count=trailing_count,
+        rows=sorted(
+            run.zero_amount_rows + run.currency_rows + run.validation_error_rows,
+            key=lambda row: row.get("row") or 0,
+        )[:20],
+        stored=stored,
+    )
+
+
+def _invalid_row_context(errors: list, all_lines: list) -> dict:
+    """The file's lines around its first invalid row, which the client opens the file viewer on."""
+    context = {
+        "invalid_rows_suspected": False,
+        "invalid_rows_message": None,
+        "invalid_row_context_start_line": None,
+        "invalid_row_context_lines": None,
+    }
+    first_error_row = min((err.get("row") for err in errors if err.get("row")), default=None)
+    # A file with no text (a PDF) has nothing for the file viewer to show.
+    if first_error_row is None or not all_lines:
+        return context
+    error_line_idx = max(0, first_error_row - 1)
+    start_idx = max(0, error_line_idx - 4)
+    end_idx = min(len(all_lines), error_line_idx + 6)
+    return {
+        "invalid_rows_suspected": True,
+        "invalid_rows_message": (
+            f"Rows {first_error_row} onward contain validation errors. The file viewer has been opened so you can inspect the bad rows."
+        ),
+        "invalid_row_context_start_line": start_idx,
+        "invalid_row_context_lines": all_lines[start_idx:end_idx],
+    }
+
+
+def _settle_batch(conn, config: _ImportConfig, run: _ImportRun, *, accounts: _ImportAccounts, profile_id,
+                  config_snapshot: dict, headers: list, rejected: _RejectedReport) -> dict:
+    """Write what the row loop gathered and finish the batch row, or delete the batch when the file added
+    nothing. Returns the import summary. Writes only."""
+    # Before anything reads the matches: what is pruned, reported and enriched all follow from them.
+    emptied_rows = pair_rows([
+        ReportRow(int(entry.get("row") or 0), entry["matched_transaction"]) for entry in run.duplicate_rows
+    ])
+    # Which of the refusals are this source restating its own prior import. Classified here, from
+    # the verdicts as they were made, rather than re-derived later from what was stored.
+    restatement_rows = run.id_restatement_rows | {
+        int(entry.get("row") or 0) for entry in run.duplicate_rows
+        if is_settled_source_restatement(
+            entry.get("matched_transaction"), csv_value=entry.get("csv_value") or "")
+    }
+
+    balances_recorded, balance_refusals = _record_file_balances(conn, run.batch_id, run.balance_rows)
+    bump_rule_effect_dates(conn, run.rule_effect_dates)
+    conn.execute(
+        "UPDATE import_batch SET row_count = ?, skipped_count = ?, deduped_count = ?, updated_count = ? WHERE id = ?",
+        (run.imported + run.skipped + run.deduped + run.updated, run.skipped, run.deduped, run.updated, run.batch_id)
+    )
+    import_summary = {
+        "total_rows": run.imported + run.skipped + run.deduped + run.updated,
+        "imported_count": run.imported,
+        "skipped_count": run.skipped,
+        "deduped_count": run.deduped,
+        "updated_count": run.updated,
+        "ignored_count": run.ignored,
+        "account_skipped_count": sum(run.skip_counts.values()),
+        "zero_amount_count": rejected.zero_amount_count,
+        "currency_rejected_count": rejected.currency_rejected_count,
+        "validation_error_count": rejected.validation_error_count,
+        "trailing_non_transaction_count": rejected.trailing_count,
+        "rejected_count": rejected.rejected_count,
+        # The file's column order, for rendering a stored row's cells. The rows themselves are not
+        # kept here: `import_batch_rejected_row` holds them, uncapped by what fits comfortably in a
+        # snapshot and complete enough to be worth sorting. Batches imported before that table keep
+        # whatever rows their snapshot recorded, which is what the report falls back to.
+        "rejected_headers": headers,
+        "duplicate_headers": headers,
+        "enriched_count": 0,
+        "money_movement_suppressed_count": 0,
+        "money_movement_unrecognized_types": [],
+        # Closing balances recorded from the file's balance column, cells that could not be read, and
+        # the accounts whose column did not read as a running balance, by name.
+        "balances_recorded": balances_recorded,
+        "balance_unreadable_count": run.balance_unreadable,
+        "balance_refused_accounts": balance_refusals,
+    }
+
+    # If nothing was imported, remove the batch record entirely —
+    # a zero-row import shouldn't appear in Recent imports
+    if run.imported == 0 and run.deduped == 0:
+        conn.execute("DELETE FROM import_batch WHERE id = ?", (run.batch_id,))
+        run.batch_id = None
+        return import_summary
+
+    save_batch_duplicate_rows(conn, run.batch_id, run.duplicate_rows)
+    if emptied_rows:
+        refresh_unexplained_coverage_candidates(conn, run.batch_id)
+    save_batch_rejected_rows(conn, run.batch_id, rejected.stored)
+    refresh_batch_coverage(conn, [run.batch_id])
+    # Per-source auto-enrich: for a trusted source, fold each hard-rejected duplicate's novel
+    # detail into the existing row it matched — silently, but reported. Only unambiguous rows are
+    # touched and only a non-empty delta counts (so a re-import of the same file is a no-op).
+    if config.enrich_from_source and run.duplicate_rows:
+        auto_enriched, _auto_skipped = _enrich_duplicate_rows(
+            conn, run.batch_id, [int(entry.get("row") or 0) for entry in run.duplicate_rows]
+        )
+        import_summary["enriched_count"] = len(auto_enriched)
+    # The rows this source restated from its own prior import, kept out of the report now that
+    # enrichment (which reads them) has had its pass. `deduped` counted them until here on
+    # purpose: it is what keeps a wholly-restated file from tripping the empty-batch delete
+    # above and taking its re-import guard with it.
+    run.ignored = prune_source_restatements(conn, run.batch_id, restatement_rows)
+    if run.ignored:
+        run.deduped -= run.ignored
+        import_summary["deduped_count"] = run.deduped
+        import_summary["ignored_count"] = run.ignored
+        conn.execute(
+            "UPDATE import_batch SET deduped_count = ?, ignored_count = ? WHERE id = ?",
+            (run.deduped, run.ignored, run.batch_id),
+        )
+    # Suppress wallet funding legs: a nameless deposit paired with its equal-and-opposite same-day
+    # purchase is money movement, not income — move the leg into the excluded "Money movement"
+    # category and link it to the purchase, which is a row this batch imported or the one
+    # transaction a rejected row restates. Always on; safe because only an unambiguous structural
+    # 1:1 pair acts. See services/money_movement.py.
+    money_movement = suppress_batch_funding_legs(conn, run.batch_id, restated=[
+        (txn_id, entry["txn_payload"]) for entry in run.duplicate_rows
+        if entry.get("reason") != AMBIGUOUS_ID_MATCH_REASON
+        and (txn_id := restated_transaction(entry.get("matched_transaction"), reviewed=False))
+    ])
+    import_summary["money_movement_suppressed_count"] = len(money_movement["suppressed"])
+    import_summary["money_movement_unrecognized_types"] = money_movement["unrecognized_types"]
+    config_snapshot[IMPORT_SUMMARY_KEY] = import_summary
+    save_batch_snapshot(conn, run.batch_id, config_snapshot)
+    _write_batch_coverage(conn, run, accounts=accounts, profile_id=profile_id)
+    return import_summary
+
+
+def _write_batch_coverage(conn, run: _ImportRun, *, accounts: _ImportAccounts, profile_id) -> None:
+    """Write the batch's per-account coverage rows: what each source value's rows cover, and the
+    accounts the file's config skipped."""
+    # A saved data source declares how many trailing days it lags its bank; a one-off file
+    # import has no source and takes `DEFAULT_TERMINAL_WINDOW_DAYS`. Normalized through the
+    # shared rule rather than here, so a stated narrow window clamps to the minimum instead of
+    # being read as "unset" and handed the widest window of all.
+    source_terminal_window = DEFAULT_TERMINAL_WINDOW_DAYS
+    if profile_id:
+        profile_row = conn.execute(
+            "SELECT terminal_window_days FROM csv_import_profile WHERE id = ?", (profile_id,)
+        ).fetchone()
+        if profile_row:
+            source_terminal_window = terminal_window_days_for(profile_row)
+    for csv_val, info in run.batch_account_stats.items():
+        coverage_start_date, coverage_end_date = compute_import_coverage_window(
+            info.get("coverage_dates"),
+            run.batch_terminal_date,
+            source_terminal_window,
+        )
+        conn.execute("""
+            INSERT OR REPLACE INTO import_batch_account
+              (batch_id, csv_value, account_id, row_count, was_skipped, coverage_start_date, coverage_end_date, terminal_date)
+            VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+        """, (run.batch_id, csv_val, info.get("account_id"), info.get("count", 0), coverage_start_date,
+              coverage_end_date, run.batch_terminal_date))
+    for csv_val, row_ct in run.skip_counts.items():
+        mapped_id = accounts.by_source_value.get(csv_val)
+        conn.execute("""
+            INSERT OR IGNORE INTO import_batch_account
+              (batch_id, csv_value, account_id, row_count, was_skipped, coverage_start_date, coverage_end_date, terminal_date)
+            VALUES (?, ?, ?, ?, 1, NULL, NULL, NULL)
+        """, (run.batch_id, csv_val, mapped_id or None, row_ct))
+
+
+def _record_arrivals(conn, batch_id: str) -> None:
+    """New rows owe their payees a recurring rescan, recorded with the rows themselves; the caller settles
+    it once the import has committed (see `owe_recurring_rescan`). Rule conflicts and alerts are
+    recorded for them the same way."""
+    batch_txn_ids = [
+        r["id"] for r in conn.execute("SELECT id FROM txn WHERE import_batch_id = ?", (batch_id,)).fetchall()
+    ]
+    owe_recurring_rescan(conn, batch_txn_ids)
+    rule_conflicts.record_for_txns(conn, batch_txn_ids)
+    rule_alerts.record_arrivals(conn, batch_txn_ids)
+
+
 def run_import_parsed(
     parsed: ParsedFile, cfg: dict, *, filename: str = "upload.csv", conn=None, on_progress=None,
 ) -> dict:
@@ -4203,211 +4439,18 @@ def run_import_parsed(
 
         if on_progress:
             on_progress(len(data_rows), len(data_rows))
-        trailing_non_transaction_suspected = footer.start_row is not None
-
-        if footer.start_index is not None:
-            run.errors = run.errors[:footer.start_index]
-            run.validation_error_rows = run.validation_error_rows[:footer.start_index]
-
-        invalid_row_context_lines = None
-        invalid_row_context_start_line = None
-        invalid_rows_suspected = False
-        invalid_rows_message = None
-        if run.errors:
-            first_error_row = min((err.get("row") for err in run.errors if err.get("row")), default=None)
-            # A file with no text (a PDF) has nothing for the file viewer to show.
-            if first_error_row is not None and all_lines:
-                invalid_rows_suspected = True
-                error_line_idx = max(0, first_error_row - 1)
-                start_idx = max(0, error_line_idx - 4)
-                end_idx = min(len(all_lines), error_line_idx + 6)
-                invalid_row_context_start_line = start_idx
-                invalid_row_context_lines = all_lines[start_idx:end_idx]
-                invalid_rows_message = (
-                    f"Rows {first_error_row} onward contain validation errors. The file viewer has been opened so you can inspect the bad rows."
-                )
-
-        # Before anything reads the matches: what is pruned, reported and enriched all follow from them.
-        emptied_rows = pair_rows([
-            ReportRow(int(entry.get("row") or 0), entry["matched_transaction"]) for entry in run.duplicate_rows
-        ])
-        # Which of the refusals are this source restating its own prior import. Classified here, from
-        # the verdicts as they were made, rather than re-derived later from what was stored.
-        restatement_rows = run.id_restatement_rows | {
-            int(entry.get("row") or 0) for entry in run.duplicate_rows
-            if is_settled_source_restatement(
-                entry.get("matched_transaction"), csv_value=entry.get("csv_value") or "")
-        }
-
-        balances_recorded, balance_refusals = _record_file_balances(conn, run.batch_id, run.balance_rows)
-
-        bump_rule_effect_dates(conn, run.rule_effect_dates)
-
-        conn.execute(
-            "UPDATE import_batch SET row_count = ?, skipped_count = ?, deduped_count = ?, updated_count = ? WHERE id = ?",
-            (run.imported + run.skipped + run.deduped + run.updated, run.skipped, run.deduped, run.updated, run.batch_id)
+        footer.withdraw(run)
+        error_context = _invalid_row_context(run.errors, all_lines)
+        rejected = _rejected_report(run, footer)
+        import_summary = _settle_batch(
+            conn, config, run, accounts=accounts, profile_id=profile_id, config_snapshot=config_snapshot,
+            headers=headers, rejected=rejected,
         )
-
-        trailing_non_transaction_count = (
-            len(data_rows) - footer.start_data_index
-            if footer.start_data_index is not None
-            else 0
-        )
-        zero_amount_count = len(run.zero_amount_rows)
-        currency_rejected_count = len(run.currency_rows)
-        validation_error_count = len(run.errors)
-        rejected_rows = sorted(
-            run.zero_amount_rows + run.currency_rows + run.validation_error_rows,
-            key=lambda row: row.get("row") or 0,
-        )[:20]
-        # What the file's report shows under "Not imported", stored per row because the file itself is
-        # gone the moment the upload ends. A suspected footer contributes one row standing for the whole
-        # tail: its rows were excluded as a block, on one judgement, and listing them individually would
-        # bury the parse failures that are the reason to open the list at all.
-        stored_rejected_entries = (
-            run.zero_amount_rows + run.currency_rows + run.validation_error_rows + run.account_skipped_rows
-        )
-        if footer.start_row is not None and trailing_non_transaction_count > 0:
-            last_row = footer.start_row + trailing_non_transaction_count - 1
-            stored_rejected_entries.append({
-                "row": footer.start_row,
-                "kind": TRAILING_TEXT_KIND,
-                "reason": (
-                    f"Rows {footer.start_row}–{last_row} read as trailing text rather than "
-                    "transactions, and the import stopped there"
-                    if last_row > footer.start_row
-                    else f"Row {footer.start_row} read as trailing text rather than a transaction"
-                ),
-                "values": {},
-                "date": None,
-                "description": None,
-                "amount": None,
-            })
-        import_summary = {
-            "total_rows": run.imported + run.skipped + run.deduped + run.updated,
-            "imported_count": run.imported,
-            "skipped_count": run.skipped,
-            "deduped_count": run.deduped,
-            "updated_count": run.updated,
-            "ignored_count": run.ignored,
-            "account_skipped_count": sum(run.skip_counts.values()),
-            "zero_amount_count": zero_amount_count,
-            "currency_rejected_count": currency_rejected_count,
-            "validation_error_count": validation_error_count,
-            "trailing_non_transaction_count": trailing_non_transaction_count,
-            "rejected_count": zero_amount_count + currency_rejected_count + validation_error_count,
-            # The file's column order, for rendering a stored row's cells. The rows themselves are not
-            # kept here: `import_batch_rejected_row` holds them, uncapped by what fits comfortably in a
-            # snapshot and complete enough to be worth sorting. Batches imported before that table keep
-            # whatever rows their snapshot recorded, which is what the report falls back to.
-            "rejected_headers": headers,
-            "duplicate_headers": headers,
-            "enriched_count": 0,
-            "money_movement_suppressed_count": 0,
-            "money_movement_unrecognized_types": [],
-            # Closing balances recorded from the file's balance column, cells that could not be read, and
-            # the accounts whose column did not read as a running balance, by name.
-            "balances_recorded": balances_recorded,
-            "balance_unreadable_count": run.balance_unreadable,
-            "balance_refused_accounts": balance_refusals,
-        }
-
-        enriched_count = 0
-        money_movement_suppressed_count = 0
-        # If nothing was imported, remove the batch record entirely —
-        # a zero-row import shouldn't appear in Recent imports
-        if run.imported == 0 and run.deduped == 0:
-            conn.execute("DELETE FROM import_batch WHERE id = ?", (run.batch_id,))
-            run.batch_id = None
-        else:
-            save_batch_duplicate_rows(conn, run.batch_id, run.duplicate_rows)
-            if emptied_rows:
-                refresh_unexplained_coverage_candidates(conn, run.batch_id)
-            save_batch_rejected_rows(conn, run.batch_id, stored_rejected_entries)
-            refresh_batch_coverage(conn, [run.batch_id])
-            # Per-source auto-enrich: for a trusted source, fold each hard-rejected duplicate's novel
-            # detail into the existing row it matched — silently, but reported. Only unambiguous rows are
-            # touched and only a non-empty delta counts (so a re-import of the same file is a no-op).
-            if config.enrich_from_source and run.duplicate_rows:
-                auto_enriched, _auto_skipped = _enrich_duplicate_rows(
-                    conn, run.batch_id, [int(entry.get("row") or 0) for entry in run.duplicate_rows]
-                )
-                enriched_count = len(auto_enriched)
-            import_summary["enriched_count"] = enriched_count
-            # The rows this source restated from its own prior import, kept out of the report now that
-            # enrichment (which reads them) has had its pass. `deduped` counted them until here on
-            # purpose: it is what keeps a wholly-restated file from tripping the empty-batch delete
-            # above and taking its re-import guard with it.
-            run.ignored = prune_source_restatements(conn, run.batch_id, restatement_rows)
-            if run.ignored:
-                run.deduped -= run.ignored
-                import_summary["deduped_count"] = run.deduped
-                import_summary["ignored_count"] = run.ignored
-                conn.execute(
-                    "UPDATE import_batch SET deduped_count = ?, ignored_count = ? WHERE id = ?",
-                    (run.deduped, run.ignored, run.batch_id),
-                )
-            # Suppress wallet funding legs: a nameless deposit paired with its equal-and-opposite same-day
-            # purchase is money movement, not income — move the leg into the excluded "Money movement"
-            # category and link it to the purchase, which is a row this batch imported or the one
-            # transaction a rejected row restates. Always on; safe because only an unambiguous structural
-            # 1:1 pair acts. See services/money_movement.py.
-            money_movement = suppress_batch_funding_legs(conn, run.batch_id, restated=[
-                (txn_id, entry["txn_payload"]) for entry in run.duplicate_rows
-                if entry.get("reason") != AMBIGUOUS_ID_MATCH_REASON
-                and (txn_id := restated_transaction(entry.get("matched_transaction"), reviewed=False))
-            ])
-            money_movement_suppressed_count = len(money_movement["suppressed"])
-            import_summary["money_movement_suppressed_count"] = money_movement_suppressed_count
-            import_summary["money_movement_unrecognized_types"] = money_movement["unrecognized_types"]
-            config_snapshot[IMPORT_SUMMARY_KEY] = import_summary
-            save_batch_snapshot(conn, run.batch_id, config_snapshot)
-            # A saved data source declares how many trailing days it lags its bank; a one-off file
-            # import has no source and takes `DEFAULT_TERMINAL_WINDOW_DAYS`. Normalized through the
-            # shared rule rather than here, so a stated narrow window clamps to the minimum instead of
-            # being read as "unset" and handed the widest window of all.
-            source_terminal_window = DEFAULT_TERMINAL_WINDOW_DAYS
-            if profile_id:
-                profile_row = conn.execute(
-                    "SELECT terminal_window_days FROM csv_import_profile WHERE id = ?", (profile_id,)
-                ).fetchone()
-                if profile_row:
-                    source_terminal_window = terminal_window_days_for(profile_row)
-            for csv_val, info in run.batch_account_stats.items():
-                coverage_start_date, coverage_end_date = compute_import_coverage_window(
-                    info.get("coverage_dates"),
-                    run.batch_terminal_date,
-                    source_terminal_window,
-                )
-                terminal_date = run.batch_terminal_date
-                conn.execute("""
-                    INSERT OR REPLACE INTO import_batch_account
-                      (batch_id, csv_value, account_id, row_count, was_skipped, coverage_start_date, coverage_end_date, terminal_date)
-                    VALUES (?, ?, ?, ?, 0, ?, ?, ?)
-                """, (run.batch_id, csv_val, info.get("account_id"), info.get("count", 0), coverage_start_date, coverage_end_date, terminal_date))
-            for csv_val, row_ct in run.skip_counts.items():
-                mapped_id = accounts.by_source_value.get(csv_val)
-                conn.execute("""
-                    INSERT OR IGNORE INTO import_batch_account
-                      (batch_id, csv_value, account_id, row_count, was_skipped, coverage_start_date, coverage_end_date, terminal_date)
-                    VALUES (?, ?, ?, ?, 1, NULL, NULL, NULL)
-                """, (run.batch_id, csv_val, mapped_id or None, row_ct))
-
-        # New rows owe their payees a recurring rescan, recorded with the rows themselves; the caller settles
-        # it once the import has committed (see `owe_recurring_rescan`).
         if run.batch_id:
-            batch_txn_ids = [
-                r["id"] for r in conn.execute("SELECT id FROM txn WHERE import_batch_id = ?", (run.batch_id,)).fetchall()
-            ]
-            owe_recurring_rescan(conn, batch_txn_ids)
-            rule_conflicts.record_for_txns(conn, batch_txn_ids)
-            rule_alerts.record_arrivals(conn, batch_txn_ids)
-
+            _record_arrivals(conn, run.batch_id)
         # The replaced file's rows are gone, so rows other files rejected against them are judged again —
         # after this file's rows are in, since those are what a replacement exists to supply.
         restored = rejudge_orphaned_rejections(conn) if config.replace_batch_id else {}
-
-        account_skipped = sum(run.skip_counts.values())
 
     # Cross-account soft-flag sweep — catches matches between this batch's rows and existing rows on
     # different accounts that the exact-content-hash dedup didn't see, and promotes the ones whose accounts
@@ -4428,6 +4471,7 @@ def run_import_parsed(
         pair_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
     finish_restored_rejections(restored)
 
+    trailing_non_transaction_suspected = footer.start_row is not None
     trailing_non_transaction_message = None
     if trailing_non_transaction_suspected:
         start_row = footer.start_row or (run.row_results[-1]["row"] if run.row_results else None)
@@ -4443,15 +4487,15 @@ def run_import_parsed(
         "updated":              run.updated,
         "ignored":              run.ignored,
         "duplicate_sets":       [],
-        "account_skipped":      account_skipped,
-        "zero_amount_count":    zero_amount_count,
-        "currency_rejected_count": currency_rejected_count,
-        "validation_error_count": validation_error_count,
-        "rejected_count":       zero_amount_count + currency_rejected_count + validation_error_count,
-        "rejected_rows":        rejected_rows,
+        "account_skipped":      sum(run.skip_counts.values()),
+        "zero_amount_count":    rejected.zero_amount_count,
+        "currency_rejected_count": rejected.currency_rejected_count,
+        "validation_error_count": rejected.validation_error_count,
+        "rejected_count":       rejected.rejected_count,
+        "rejected_rows":        rejected.rows,
         "duplicate_count":      run.deduped,
-        "enriched_count":       enriched_count,
-        "money_movement_suppressed_count": money_movement_suppressed_count,
+        "enriched_count":       import_summary["enriched_count"],
+        "money_movement_suppressed_count": import_summary["money_movement_suppressed_count"],
         "is_paypal":            config.is_paypal,
         "profile_id":           profile_id,
         "import_summary":       import_summary,
@@ -4465,11 +4509,8 @@ def run_import_parsed(
         "trailing_non_transaction_suspected": trailing_non_transaction_suspected,
         "trailing_non_transaction_message": trailing_non_transaction_message,
         "trailing_error_start_row": footer.start_row,
-        "trailing_error_count": trailing_non_transaction_count,
-        "invalid_rows_suspected": invalid_rows_suspected,
-        "invalid_rows_message": invalid_rows_message,
-        "invalid_row_context_start_line": invalid_row_context_start_line,
-        "invalid_row_context_lines": invalid_row_context_lines,
+        "trailing_error_count": rejected.trailing_count,
+        **error_context,
         "errors":               run.errors[:20],
     }
 
