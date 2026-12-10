@@ -987,7 +987,7 @@ under `/auth/vault` beside the sign-in router.
   no app-held master key.
 - **Passphrase strength is an all-slots property**, since the DEK is only as strong as its weakest wrap.
   `passphrase_shortfall` is the floor: `VAULT_PRODUCTION_MIN_LEN` and the zxcvbn estimate at
-  `VAULT_MIN_STRENGTH_SCORE`. `_write_slot` refuses a passphrase below it, and `POST
+  `VAULT_MIN_STRENGTH_SCORE`. `_compose_slot` refuses a passphrase below it, and `POST
   /auth/vault/passphrase-strength` answers the dialog as it is typed. Each slot stores its verdict
   (`meets_production_min`) with what it was taken under (`strength_basis`): the rule's version and the
   installed zxcvbn release (`STRENGTH_BASIS`, read from the distribution's metadata, which

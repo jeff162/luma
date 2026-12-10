@@ -374,6 +374,23 @@ class ProofWindowTests(_VaultCase):
                                  prf_salt="salt-y")
         self.assertGreater(cs.proof_seconds_remaining(self.alice), 0)
 
+    def test_a_refused_replacement_passphrase_leaves_no_proof_behind(self):
+        # The old secret is right and the new passphrase is too weak: a refused request changes nothing,
+        # so it does not count as having presented a secret either.
+        cs.register_passkey_slot(self.alice, credential_id="cred-r", prf_output=self.PRF, prf_salt="salt-r")
+        code = cs.issue_recovery_code(self.alice)
+        attempts = {
+            "old passphrase": lambda: cs.change_passphrase(self.alice, ALICE_PASSPHRASE, "short"),
+            "passkey":        lambda: cs.set_passphrase_with_passkey(self.alice, "cred-r", self.PRF, "short"),
+            "recovery code":  lambda: cs.recover_with_code(self.alice, code, "short"),
+        }
+        for proved_with, attempt in attempts.items():
+            with self.subTest(proved_with=proved_with):
+                self._lapse_proof()
+                with self.assertRaises(cs.WeakPassphrase):
+                    attempt()
+                self.assertEqual(cs.proof_seconds_remaining(self.alice), 0)
+
     def test_locking_drops_the_proof(self):
         cs.lock(self.alice)
         self.assertEqual(cs.proof_seconds_remaining(self.alice), 0)

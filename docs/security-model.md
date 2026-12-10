@@ -509,6 +509,11 @@ grant seals the real DEK into a new slot, converting **transient** access (someo
 into **durable, independent** access that survives lock and the owner's own attempts to get back in.
 **The line is whether authority is derived from a cached DEK rather than proven.**
 
+- **A proof counts only for the user it belongs to, and that is checked before the slot is opened.** A
+  passkey names the slot it opens, so a signed-in user presenting someone else's is refused before
+  anything is unwrapped, and the refusal changes nothing: not the owner's passphrase, unlock or proof.
+- **A refused change leaves nothing behind**, the proof stamp included: a correct old secret offered with
+  a passphrase below the floor starts no proof window.
 - **Removals need the same gate as additions.** Stripping every passkey and the recovery code grants
   nothing, but it leaves the owner one forgotten passphrase from rebuilding every connection.
 - **Proof has a life** (`PROOF_TTL_SECONDS`, five minutes), because a secret demanded at every boundary
