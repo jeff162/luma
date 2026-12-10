@@ -243,6 +243,31 @@ class SourceTransactionIdTests(unittest.TestCase):
         rows = sorted((r["source_transaction_id"], r["is_pending"]) for r in self._ledger())
         self.assertEqual(rows, [("p1", 1), ("p2", 0)])
 
+    def test_a_pending_row_settled_by_its_id_is_not_settled_again_by_a_look_alike(self):
+        # A second, real charge with the same wording and date follows the settling row in the same file.
+        header = f"{WITH_ID},Status"
+        self._import(f"{header}\n{march(3)},Corner Cafe,{ACCOUNT},-4.50,p1,Pending\n",
+                     filename="pending.csv", map_status=True)
+
+        result = self._import(
+            f"{header}\n{march(3)},Corner Cafe,{ACCOUNT},-6.25,p1,Posted\n{march(3)},Corner Cafe,{ACCOUNT},-6.25,,Posted\n",
+            filename="posted.csv", map_status=True)
+
+        self.assertEqual(result["imported"], 2)
+        rows = sorted((r["source_transaction_id"] or "", r["is_pending"]) for r in self._ledger())
+        self.assertEqual(rows, [("", 0), ("p1", 0)])
+
+    def test_an_id_held_by_two_rows_is_reported_rather_than_read_as_a_revision(self):
+        # The source gave one id to two rows, and the later row's amount matches neither, so the id cannot say
+        # which it is. The descriptor tier would otherwise take the trailing-day one as a lone revision.
+        self._import(csv_text([(march(2), "Bistro", -10.00, "t9"), (march(31), "Bistro", -15.00, "t9")]),
+                     filename="march.csv")
+
+        result = self._import(csv_text([(march(31), "Bistro", -12.00, "t9")]), filename="march-again.csv")
+
+        self.assertEqual((result["updated"], result["deduped"]), (0, 1))
+        self.assertEqual(sorted(f"{r['amount']:.2f}" for r in self._ledger()), ["10.00", "15.00"])
+
 
 class PaypalTransactionIdTests(unittest.TestCase):
     """A recognized PayPal file reads its Transaction ID whether or not the saved mapping names it."""
