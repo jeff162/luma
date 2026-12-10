@@ -56,6 +56,7 @@ PDF through the statement importer. The scan, the purge's re-hash, the folder pi
 of a parked file all look a file up there, so none of them can disagree about what a file is.
 """
 
+import errno
 import os
 import time
 import uuid
@@ -270,6 +271,10 @@ def _is_candidate_name(name: str, profile: dict) -> bool:
 
 
 def _read_file_bytes(path: str) -> bytes:
+    """Every read of a watched file comes through here, so the confinement is checked on the file as well
+    as its folder: a link inside a root that points outside it is read no more than a folder outside it."""
+    if watch_folder_refusal(path):
+        raise PermissionError(errno.EACCES, "it links to a file outside the folders this server may watch")
     with open(path, "rb") as handle:
         return handle.read()
 

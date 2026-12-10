@@ -5,10 +5,10 @@
 The data database's epochs: counters in `db_meta` that triggers move on every write to the tables a cached
 answer or an open page depends on, so a reader can tell whether what it holds is stale.
 
-There are four, kept apart because each invalidates something different: `recon_epoch` (the
+There are five, kept apart because each invalidates something different: `recon_epoch` (the
 reconciliation reports' attention counts), `ledger_epoch` (whether an open ledger page should reload),
-`rule_reach_epoch` (whose transactions each rule reaches) and `balance_history_epoch` (the balance
-totals' history flags and per-day ledger). `init_db` calls `install_epochs` after the migrations, so every
+`reference_epoch` (the client's cached category and tag lists), `rule_reach_epoch` (whose transactions each
+rule reaches) and `balance_history_epoch` (the balance totals' history flags and per-day ledger). `init_db` calls `install_epochs` after the migrations, so every
 table a trigger names exists on fresh and migrated databases alike.
 """
 
@@ -98,6 +98,18 @@ _LEDGER_EPOCH_SOURCE_TABLES = {
         "recurring_series", "recurring_membership_override", "recurring_signal_dismissal",
         "transfer_pair_decision", "rule_alert_hit", "account_balance", "document",
     )
+}
+
+
+# Whether the category and tag lists a client caches for its pickers (`useCategories`, `useTags`) have
+# changed: one more epoch ('reference_epoch'), moved by any write to the tables those lists are read from.
+# The client reads it with the ledger epoch, after each burst of its own writes and on its return, and
+# refetches the lists only when it moved. A trigger rather than a refresh at each place that edits a
+# category, because categories are also created where no picker can see it happen: an import adding the
+# categories its file carried, the excluded categories made on first use, demo data, a restore.
+REFERENCE_EPOCH_KEY = "reference_epoch"
+_REFERENCE_EPOCH_SOURCE_TABLES = {
+    table: ("INSERT", "UPDATE", "DELETE") for table in ("category", "category_tag", "tag")
 }
 
 
@@ -194,6 +206,9 @@ def install_epochs(conn: sqlite3.Connection) -> None:
     # Once per start as well: a database swapped in from a backup can hold any value, including the
     # one a client last saw, and the cost is one reload on each client's next return.
     bump_epoch(conn, "ledger_epoch")
+    _create_epoch_triggers(conn, REFERENCE_EPOCH_KEY, _REFERENCE_EPOCH_SOURCE_TABLES)
+    # Once per start, as for the ledger epoch.
+    bump_epoch(conn, REFERENCE_EPOCH_KEY)
     _create_rule_reach_epoch_triggers(conn)
     # Once per start, for the reason `_bump_recon_epoch` gives: a cached reach is stamped only with
     # the data it came from, so a start is what keeps one from outliving the code that computed it.

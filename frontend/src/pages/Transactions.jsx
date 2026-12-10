@@ -4,6 +4,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useLocation } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { useCategories } from '../lib/useCategories.js'
 import { downloadMatchingTransactions, fetchAllMatchingTransactions } from '../lib/allMatchingTransactions.js'
 import { amountFilterParams, selectionsToParams } from '../lib/filterParams.js'
 import { txnMutations, applyCategoryChange } from '../lib/txnMutations.js'
@@ -12,6 +13,7 @@ import ImportBatchDetail from '../components/ImportBatchDetail.jsx'
 import AttributeFilterControl from '../components/AttributeFilterControl.jsx'
 import PillGridTable from '../components/PillGridTable.jsx'
 import { formatTransactionAmount } from '../lib/moneyDisplay.js'
+import { tableShareText } from '../lib/transactionShare.js'
 import { useAppSession } from '../lib/AppSessionContext.jsx'
 import { Button, Card, PageHeader, Spinner, EmptyState, FilterConflictNote, SearchInput, SelectAllCheckbox, Tooltip, RefreshButton, IconButton } from '../components/ui.jsx'
 import { planHidingProbes, hidingNoteText, hidingActionLabel } from '../lib/searchHidingProbe.js'
@@ -94,14 +96,6 @@ function formatTransactionClipboardCell(key, txn) {
   }
 }
 
-function escapeCsvClipboardCell(value) {
-  const text = String(value ?? '')
-  if (/[",\r\n]/.test(text)) {
-    return `"${text.replace(/"/g, '""')}"`
-  }
-  return text
-}
-
 export default function Transactions() {
   const initialSessionStateRef = useRef(transactionsSessionState)
   // The ledger reads the *explicit* date via getRawDate() — never getDate() — so a page default (the
@@ -109,7 +103,7 @@ export default function Transactions() {
   const { filters, clearDate, removeSelections, getRawDate } = useFilters()
   const { demoLoaded } = useAppSession()
   const location = useLocation()
-  const [categories, setCategories] = useState([])
+  const { categories, addCategory } = useCategories()
   const [initialLoading, setInitialLoading] = useState(true)
   const [detailPanels, setDetailPanels] = useState([])
   const [batchDetailPanels, setBatchDetailPanels] = useState([])
@@ -243,10 +237,6 @@ export default function Transactions() {
     }
   }, [filterBarParams, activeAttribute, debouncedQuickFilter])
 
-
-  useEffect(() => {
-    api.getCategories().then(setCategories)
-  }, [])
 
   useEffect(() => {
     setDetailPanels(current => current.map(panel => {
@@ -431,10 +421,6 @@ export default function Transactions() {
     patchRow(txnId, { documents })
   }
 
-  function addCategory(cat) {
-    setCategories(prev => prev.find(c => c.id === cat.id) ? prev : [...prev, cat])
-  }
-
   function toggleSort(columnKey) {
     setSortState(current => (
       current.key === columnKey
@@ -547,9 +533,11 @@ export default function Transactions() {
       const candidates = selection.allMatching ? await loadAllShownTransactions() : shownRows
 
       const selected = candidates.filter(txn => selection.isSelected(txn.id))
-      const csvText = selected
-        .map(txn => visibleCols.map(col => escapeCsvClipboardCell(formatTransactionClipboardCell(col.key, txn))).join(','))
-        .join('\r\n')
+      const csvText = tableShareText(
+        visibleCols.map(col => ({ label: col.label, numeric: col.key === 'amount' })),
+        selected.map(txn => visibleCols.map(col => formatTransactionClipboardCell(col.key, txn))),
+        { header: false },
+      )
 
       if (!csvText) {
         setCopyStatus('Nothing to copy')
@@ -990,7 +978,7 @@ export default function Transactions() {
             key={`batch:${batch.id}`}
             batch={batch}
             categories={categories}
-            onAddCategory={category => setCategories(prev => prev.some(existing => existing.id === category.id) ? prev : [...prev, category])}
+            onAddCategory={addCategory}
             onClose={() => closeBatchDetail(batch.id)}
             forceFloating={multiDetailMode}
             stackIndex={detailPanels.length + index}

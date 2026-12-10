@@ -10,13 +10,14 @@
 // work elsewhere — mirroring UnifiedDuplicatesViewerContext.
 //
 // The workspace is a full-screen modal, so "minimize then navigate then restore" is how it coexists
-// with other pages (it can't be seen through). Its entire dataset derives from the category list, which
-// the provider fetches on open and on restore so the draft reconciles against the current tree each time
-// it becomes visible. The in-progress grouping draft is shared tenant state saved to the backend, so
+// with other pages (it can't be seen through). Its entire dataset derives from the shared category list
+// (`useCategories`), which the provider fetches again on open and on restore so the draft reconciles
+// against the current tree each time it becomes visible. The in-progress grouping draft is shared tenant state saved to the backend, so
 // minimize / navigate never loses it.
 
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api.js'
+import { reloadCategories, useCategories } from '../lib/useCategories.js'
 import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button } from '../components/ui.jsx'
 import { MinimizedReportPill } from '../components/MinimizedReportPill.jsx'
 import { UNASSIGNED_CATEGORY_SYSTEM_KEY } from '../lib/importExport/constants.js'
@@ -30,8 +31,8 @@ import { getImportedCategoryWorkCounts } from '../lib/importExport/importedCateg
 // loads the first time the user opens the workspace.
 const CategoryImportWorkspace = lazy(() => import('../components/CategoryImportWorkspace.jsx'))
 
-// Broadcast after the workspace mutates categories (apply / delete) so other surfaces that hold their
-// own category copy — the Import page, the Categories page — re-fetch. Exported for any future mutation
+// Broadcast after the workspace mutates categories (apply / delete) so a surface that loads its own
+// category data beside the shared list — the Categories page's tree and usage — re-fetches. Exported for any future mutation
 // site that should fan out the same way.
 const CATEGORIES_CHANGED_EVENT = 'luma:categories-changed'
 export function notifyCategoriesChanged() {
@@ -50,7 +51,7 @@ export function useImportedCategoryWorkspace() {
 
 export function ImportedCategoryWorkspaceProvider({ children }) {
   const [panel, setPanel] = useState({ open: false, minimized: false })
-  const [categories, setCategories] = useState([])
+  const { categories } = useCategories()
   // The workspace draft is shared tenant-wide state (one shared category tree being organized), not a
   // per-user preference, so it loads from the backend (import_workflow_state) rather than ui_preference.
   // A ref tracks the current value so setDraft can support functional updaters and write through without
@@ -182,14 +183,6 @@ export function ImportedCategoryWorkspaceProvider({ children }) {
   )
   const counts = useMemo(() => getImportedCategoryWorkCounts(categories, draft), [categories, draft])
 
-  const refreshCategories = useCallback(async () => {
-    try {
-      setCategories(await api.getCategories())
-    } catch {
-      // Keep the prior snapshot on a fetch failure rather than blanking the workspace.
-    }
-  }, [])
-
   // The workspace saves its draft as soon as it mounts, so a window that sat idle while someone else arranged
   // would be refused on that very first save. Showing it re-reads the shared draft first — unless this window
   // has an unsaved change or an unresolved refusal of its own, which a re-read must not paper over.
@@ -206,17 +199,17 @@ export function ImportedCategoryWorkspaceProvider({ children }) {
     }
   }, [applyDraftValue])
   const open = useCallback(async () => {
-    refreshCategories()
+    reloadCategories()
     await reloadDraft()
     setPanel({ open: true, minimized: false })
-  }, [refreshCategories, reloadDraft])
+  }, [reloadDraft])
   const close = useCallback(() => setPanel({ open: false, minimized: false }), [])
   const minimize = useCallback(() => setPanel(prev => (prev.open ? { ...prev, minimized: true } : prev)), [])
   const restore = useCallback(async () => {
-    refreshCategories()
+    reloadCategories()
     await reloadDraft()
     setPanel(prev => (prev.open ? { ...prev, minimized: false } : prev))
-  }, [refreshCategories, reloadDraft])
+  }, [reloadDraft])
 
   // Commit a draft as one server transaction: the groups it names, the categories placed in them, and the
   // set-aside list land together or not at all (`POST /categories/imported-workspace/apply`). Parking is
@@ -246,8 +239,8 @@ export function ImportedCategoryWorkspaceProvider({ children }) {
       .map(value => sourceCategoryMap.get(normalizeImportCategoryValue(value))?.id)
       .filter(Boolean)
     try {
-      const result = await api.applyImportedCategoryWorkspace({ groups, set_aside_ids: setAsideIds })
-      const refreshedCategories = Array.isArray(result?.categories) ? result.categories : await api.getCategories()
+      await api.applyImportedCategoryWorkspace({ groups, set_aside_ids: setAsideIds })
+      const refreshedCategories = await reloadCategories()
       const refreshedUnassignedGroup = refreshedCategories.find(category => (
         !category.parent_id && category.system_key === UNASSIGNED_CATEGORY_SYSTEM_KEY
       )) || null
@@ -257,18 +250,17 @@ export function ImportedCategoryWorkspaceProvider({ children }) {
           .map(category => category.name)
           .filter(Boolean)
         : []
-      setCategories(refreshedCategories)
       setDraft(sanitizeCategoryWorkspaceDraftToSourceValues(draftToApply, refreshedUnassignedSourceValues))
       setPanel({ open: false, minimized: false })
       notifyCategoriesChanged()
     } catch (error) {
-      refreshCategories()
+      reloadCategories()
       setNotice({
         title: 'Could not organize imported categories',
         description: error?.message || 'Please try again.',
       })
     }
-  }, [workspaceUnassignedCategories, refreshCategories, setDraft])
+  }, [workspaceUnassignedCategories, setDraft])
 
   // Delete a pending leaf from the workspace (the Delete… action) — same delete flow as the Categories
   // page (clears its transactions). The confirm shows the affected transaction count.
@@ -294,19 +286,16 @@ export function ImportedCategoryWorkspaceProvider({ children }) {
       for (const target of targets) {
         await api.deleteCategory(target.id, { replacement_category_id: null })
       }
-      setCategories(await api.getCategories())
+      await reloadCategories()
       notifyCategoriesChanged()
     } catch (error) {
       setNotice({ title: 'Could not delete category', description: error?.message || 'Please try again.' })
     }
   }, [pendingDelete])
 
-  // The workspace calls this when it mutates categories inline; mirror into the provider snapshot and
-  // fan out so the pages refresh too.
-  const handleCategoriesChanged = useCallback((next) => {
-    setCategories(next || [])
-    notifyCategoriesChanged()
-  }, [])
+  // The workspace calls this after it mutates categories inline (and has reloaded the shared list), so
+  // the pages that load their own category data refresh too.
+  const handleCategoriesChanged = notifyCategoriesChanged
 
   const value = useMemo(() => ({
     isOpen: panel.open,

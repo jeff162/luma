@@ -1003,6 +1003,19 @@ class RefreshAccountsTests(unittest.TestCase):
         self.assertEqual(acc["connection_id"], "conn-1")
         self.assertEqual(acc["provider"], "plaid")
 
+    def test_a_refused_credential_flags_the_connection_for_reconnecting(self):
+        from fastapi import HTTPException
+        from backend.services.providers.base import ProviderCredentialRejected
+        request = SimpleNamespace(state=SimpleNamespace(user={"id": "u1"}))
+        fake = mock.Mock()
+        fake.fetch_accounts.side_effect = ProviderCredentialRejected("login required")
+        with self.assertRaises(HTTPException) as ctx:
+            self._refresh(request, fake)
+        self.assertEqual(ctx.exception.status_code, 409)
+        with self._use_db_path(), get_db() as conn:
+            flagged = conn.execute("SELECT reauth_required FROM connection WHERE id = 'conn-1'").fetchone()[0]
+        self.assertEqual(flagged, 1)
+
     def test_refresh_unknown_connection_is_404(self):
         from fastapi import HTTPException
         request = SimpleNamespace(state=SimpleNamespace(user={"id": "u1"}))

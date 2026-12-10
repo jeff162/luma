@@ -40,6 +40,7 @@ vi.mock('../../lib/api.js', () => ({
     uncompleteReimbursement: vi.fn(),
     deleteReimbursement: vi.fn(),
     getReimbursementSettings: vi.fn(),
+    getCategories: vi.fn(() => Promise.resolve([])),
     moveReimbursementClaim: vi.fn(),
   },
 }))

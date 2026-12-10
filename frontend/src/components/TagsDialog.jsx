@@ -8,7 +8,6 @@ import { AppDialog, Button, Spinner, getFormControlStyle, AppConfirmDialog, Icon
 import { useTransientTextEdit } from '../lib/uiInteractions.js'
 import TransientTextInput from './TransientTextInput.jsx'
 import { TagGlyph, TAG_COLOR_PALETTE } from './TagUi.jsx'
-import { invalidateTags } from '../lib/useTags.js'
 
 // `compact` shrinks the swatches and tightens the gap so the full 18-color palette fits on a single
 // row in the narrow per-tag palette column (the tag list); the add-tag form spans the dialog width and
@@ -155,7 +154,6 @@ export default function TagsDialog({ onClose }) {
       const created = await api.createTag(form)
       setTags(prev => [...prev, created].sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name)))
       setForm({ name: '', color: form.color })
-      invalidateTags()  // keep the shared tag-picker cache (useTags) in step with this management edit
     } catch (err) {
       setError(err.message || 'Failed to create tag')
     } finally {
@@ -169,7 +167,6 @@ export default function TagsDialog({ onClose }) {
       setTags(prev => prev.map(tag => tag.id === tagId ? updated : tag))
       setError('')
       changedRef.current = true
-      invalidateTags()
     } catch (err) {
       setError(err.message || 'Failed to update tag')
       throw err
@@ -183,7 +180,6 @@ export default function TagsDialog({ onClose }) {
       setTags(prev => prev.filter(item => item.id !== tag.id))
       setError('')
       changedRef.current = true
-      invalidateTags()
     } catch (err) {
       setError(err.message || 'Failed to delete tag')
     }

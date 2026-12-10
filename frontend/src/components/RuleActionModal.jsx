@@ -13,6 +13,7 @@
 import { useState, useEffect } from 'react'
 import { useBusyIndicator, PAINT_GATE_DELAY_MS } from '../lib/useBusyIndicator.js'
 import { api } from '../lib/api.js'
+import { loadCategories, useCategories } from '../lib/useCategories.js'
 import { txnMutations } from '../lib/txnMutations.js'
 import RuleForm, { ruleFormInitialValues } from './RuleForm.jsx'
 import { Button } from './ui.jsx'
@@ -20,7 +21,7 @@ import FloatingDialog from './FloatingDialog.jsx'
 import RuleDeleteButton from './RuleDeleteButton.jsx'
 
 export default function RuleActionModal({ state, onClose, onSaved }) {
-  const [categories, setCategories] = useState([])
+  const { categories } = useCategories()
   const [owners, setOwners] = useState([])
   const [accounts, setAccounts] = useState([])
   const [rule, setRule] = useState(null)
@@ -34,14 +35,13 @@ export default function RuleActionModal({ state, onClose, onSaved }) {
     let cancelled = false
     async function loadModalData() {
       try {
-        const [cats, own, acc, rules] = await Promise.all([
-          api.getCategories(),
+        const [, own, acc, rules] = await Promise.all([
+          loadCategories(),
           api.getOwners(),
           api.getAccounts(),
           state.mode === 'edit' ? api.getRules() : Promise.resolve([]),
         ])
         if (cancelled) return
-        setCategories(cats)
         setOwners(own)
         setAccounts(acc)
         setRule(state.mode === 'edit' ? rules.find(item => item.id === state.ruleId) || null : null)

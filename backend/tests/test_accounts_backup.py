@@ -174,6 +174,32 @@ class AccountsBackupTests(unittest.TestCase):
                 )}
         self.assertEqual(tables - CONTROL_TABLES_LEFT_OUT, CONTROL_TABLES_CARRIED)
 
+    def test_every_encrypted_column_is_carried_and_restored(self):
+        # The accounts part names the credential columns itself rather than reading the registry, since a
+        # restore matches each table's rows in its own way. This holds it to the registry: a column added
+        # to `ENCRYPTED_COLUMNS` fails here until the backup carries and restores it.
+        def stored():
+            with get_db() as conn:
+                return {
+                    (spec.table, spec.column): {
+                        row[spec.key]: row[spec.column]
+                        for row in conn.execute(f"SELECT {spec.key}, {spec.column} FROM {spec.table}")
+                    }
+                    for spec in cs.ENCRYPTED_COLUMNS
+                }
+
+        with api_client(base_url=SITE) as (client, _):
+            self._seed_vault(client)
+            before = stored()
+            content = self._export(client)
+        for column, values in before.items():
+            self.assertTrue(any(values.values()), f"the fixture stores nothing in {column}")
+
+        with api_client(base_url=SITE) as (client, _):
+            r = self._restore_accounts(client, content)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(stored(), before)
+
     # ---- what each file holds -------------------------------------------
 
     def test_a_backup_holds_both_parts(self):

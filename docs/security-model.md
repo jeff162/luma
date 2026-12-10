@@ -124,7 +124,8 @@ can reach, where it may be is the operator's**: watching is confined to `imports
 in `WATCH_FOLDER_ROOTS`, because an administrator in the app need not have a shell on the machine, and
 with sign-in protection off the admin check passes everyone. The confinement is
 checked on every way in — saving a path, the picker, the scan, the delete, handing a parked file back —
-against the path resolved through symbolic links (`operations.md` → *Watched folders on a server*). The delete is constrained further —
+against the path resolved through symbolic links, for the folder and for every file read from it, so a link
+inside a root reaches nothing outside it (`operations.md` → *Watched folders on a server*). The delete is constrained further —
 only a file this app recorded importing is eligible, and its recorded content hash is re-checked against
 the bytes on disk immediately before the unlink, so a file swapped in under the same name is never
 removed. A restore from another instance switches watching off rather than carrying another machine's
@@ -202,9 +203,11 @@ floor.
 Exactly two columns are encrypted under the workspace DEK — the per-connection credential and the
 app-level provider secret. **The second is the wider of the two**: it is not scoped to one connection, so
 its loss reaches every connection made under it and the ability to authorize more. Both are registered in
-`crypto_service.ENCRYPTED_COLUMNS`, and rotation, reset and the backup paths are all driven off that
-registry, so **an encrypted column that is not registered is silently unreachable by all three.** Add
-the registration in the same change as the column.
+`crypto_service.ENCRYPTED_COLUMNS`. Rotation and reset are driven off that registry, so **an encrypted
+column that is not registered is silently unreachable by both**; a test fails on an `*_enc` column missing
+from it. The backup names each column itself, because a restore matches each table's rows in its own way,
+and a test fails on a registered column it does not carry and restore. Add the registration in the same
+change as the column.
 
 ## Revocation, in both directions
 
@@ -268,10 +271,12 @@ route for a **forgotten** passphrase: there nothing can be decrypted, so nothing
 capability, since a secret never saved was never exposed.
 
 **The reverse direction — the user revokes at the provider — is not symmetric either.** Nothing announces
-it; Luma finds out only when a request is refused. A refused credential raises
-`ProviderCredentialRejected` and sets `reauth_required`, so the card reads **reconnect needed** rather
-than accumulating generic sync failures. For a provider with no revocation call this refusal is the only
-notice there will ever be.
+it; Luma finds out only when a request is refused. An adapter raises `ProviderCredentialRejected` for a
+refusal a reconnect can repair, which sets `reauth_required`, so the card reads **reconnect needed** rather
+than accumulating generic sync failures. Which refusals those are is the provider's: for Plaid only a bank
+asking for its login again (`ITEM_LOGIN_REQUIRED`), since Link's update mode needs a working token to start
+from, so a revoked Item shows as a sync failure. For a provider with no revocation call the refusal is the
+only notice there will ever be.
 
 ## Identity and the network perimeter
 
@@ -516,7 +521,7 @@ into **durable, independent** access that survives lock and the owner's own atte
   a passphrase below the floor starts no proof window.
 - **Removals need the same gate as additions.** Stripping every passkey and the recovery code grants
   nothing, but it leaves the owner one forgotten passphrase from rebuilding every connection.
-- **Proof has a life** (`PROOF_TTL_SECONDS`, five minutes), because a secret demanded at every boundary
+- **Proof has a life** (`PROOF_TTL_SECONDS`, minutes rather than the unlock's working day), because a secret demanded at every boundary
   gets answered by choosing a shorter one.
 - **The stamp belongs to the session that presented the secret**, exactly like the unlock.
 - **The stamp is absolute, not sliding.** The unlock cache's TTL slides on every read, so a proof riding
@@ -773,8 +778,8 @@ and a practice is added only where the server can tell whether it is met.
 - **Other devices connect over HTTPS.** Without it the session cookie and every typed secret cross the
   network readable, and passkeys are unavailable (*Transport security*). Whether another device can
   connect in cleartext is read from what the launcher started — a bind wider than loopback is the
-  network reaching plain HTTP — and from any such request actually seen. Three cases get their own
-  message:
+  network reaching plain HTTP — and from any such request actually seen. Each way of getting there has
+  its own message, for example:
   - **A wide bind with a proxy in use is elevated**, because devices can skip the proxy and HTTPS is
     bypassed. A proxy counts as in use if a device has connected over HTTPS since startup or the proxy
     answers on this machine now. An old certificate record does not count, since the operator may have

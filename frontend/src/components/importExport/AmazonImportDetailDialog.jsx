@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useMemo, useState } from 'react'
-import { Tooltip, ROW_HOVER_OPEN_DELAY_MS, RefreshButton, Button, FilterChip } from '../ui.jsx'
+import { Tooltip, ROW_HOVER_OPEN_DELAY_MS, FilterChip } from '../ui.jsx'
+import ReportPanelHeader from '../ReportPanelHeader.jsx'
 import { DetailPanelShell, useDetailPanelChrome, useRestorablePanelGeometry } from '../detailShared.jsx'
 import { formatTransactionAmount } from '../../lib/moneyDisplay.js'
 import { AMAZON_IMPORT_DETAIL_COLUMNS_PREF_KEY } from '../../lib/importExport/constants.js'
-import FeatureExplainer from '../../help/FeatureExplainer.jsx'
 import { MerchantOriginHoverCard } from '../OriginFields.jsx'
 import { MatchReport } from './MatchReport.jsx'
 import { TransactionMatchCell } from './TransactionMatchCell.jsx'
@@ -137,34 +137,20 @@ export function AmazonImportDetailDialog({
   const entries = useMemo(() => (data ? active.rows(data) : []), [data, active])
 
   const dialogHeader = (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1 }}>
-      <span onPointerDown={e => e.stopPropagation()} style={{ display: 'inline-flex', flexShrink: 0 }}>
-        <FeatureExplainer topic="amazon-import-detail" placement="bottom-left" />
-      </span>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1 }}>
-        <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}>
-          Amazon import detail
-          {onReload ? (
-            <RefreshButton onRefresh={onReload} loading={loading} onPointerDown={e => e.stopPropagation()} />
-          ) : null}
-        </div>
-        <div style={{ fontSize: 12, color: 'var(--muted)' }}>What this import did, and which file each row came from.</div>
-        {/* A file imported without some detail (its AZAD release lacked an optional column) says so here,
-            where someone wondering why its items have no prices will look. */}
-        {(data?.format_notes || []).map(n => (
-          <div key={n.filename} style={{ fontSize: 12, color: 'var(--warning, #d97706)' }}>{n.filename}: {n.message}</div>
-        ))}
-      </div>
-      {onMinimize ? (
-        <Button
-          size="compact"
-          variant="secondary"
-          title="Minimize to nav bar (state is preserved — click the pill to restore)"
-          onClick={onMinimize}
-          onPointerDown={e => e.stopPropagation()}
-        >– Minimize</Button>
-      ) : null}
-    </div>
+    <ReportPanelHeader
+      explainerTopic="amazon-import-detail"
+      title="Amazon import detail"
+      subtitle="What this import did, and which file each row came from."
+      onReload={onReload}
+      loading={loading}
+      onMinimize={onMinimize}
+    >
+      {/* A file imported without some detail (its AZAD release lacked an optional column) says so here,
+          where someone wondering why its items have no prices will look. */}
+      {(data?.format_notes || []).map(n => (
+        <div key={n.filename} style={{ fontSize: 12, color: 'var(--warning, #d97706)' }}>{n.filename}: {n.message}</div>
+      ))}
+    </ReportPanelHeader>
   )
 
   return (

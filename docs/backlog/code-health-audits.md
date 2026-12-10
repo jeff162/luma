@@ -15,8 +15,8 @@ Three passes to repeat every so often. None changes what users see:
 
 | Audit | Next scope |
 | --- | --- |
-| [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | the **frontend**, a second pass; the backend has had one, and its oversized import function has since been split into phases |
-| [Doc conformance](#doc-conformance) (does the code do what a doc says) | **`security-model.md`**, whose defenses are claims about code paths; `data-model.md` is fully covered, and `architecture.md` has had every name checked but its concurrency rules, sync paging and document ordering only by name |
+| [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | the **backend**, a second pass; the frontend has had two |
+| [Doc conformance](#doc-conformance) (does the code do what a doc says) | **`architecture.md`**'s concurrency rules, sync paging and document ordering, so far checked only by name; `data-model.md` and `security-model.md` are fully covered |
 | [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | never run; the **page-load reads** first |
 
 Verify each change with `cd frontend && npm run lint` and `npm run build`, plus
@@ -58,18 +58,29 @@ was judged not worth a helper or a split:
 
 ### Frontend: candidates left open, each with its trigger
 
+From two passes. The second (jscpd: 53 clones, 1.25% of lines) merged the detail panels' trend section
+and total footer, the header of the minimizable reports, and the Settings list sections, and replaced
+the per-surface category and tag fetches with one shared list each (`lib/referenceLists.js`).
+
 - **Row-patch idiom.** `setX(prev => prev.map(t => t.id === id ? { ...t, … } : t))` appears about ten
   times across seven files. A tiny `updateById(list, id, patch)` would do, but each site is already one
   line and some differ. Extract opportunistically.
+- **Two copies, each of which would be a third-copy extraction:** the duplicate report's `ConflictSetCard`
+  and its Settled header; the inline pill rename in `TagsDialog` and the backup recipients, which differ
+  in whether a save can fail; the sync log's `EventRow` and `SyncRow`.
+- **`CategoryImportWorkspace`'s Minimize** sits in a different button group from the other report
+  headers, so `ReportPanelHeader` does not fit it.
+- **`AccountSecuritySection`'s literal `#ef4444`**, the one hard-coded danger colour; change it when the
+  file is open.
 - **The four drill detail panels** (`CategoryDetail` / `AccountDetail` / `PeriodDetail` / `TagDetail`)
   share a trend chart, drill list, child `TransactionDetail` and bulk skeleton, and `detailShared.jsx`
   already factors the chrome, paging and range. A full merge has high divergence risk (AccountDetail's
   source-account column and filter are different). Keep extracting into `detailShared.jsx` instead of a
   mega-component.
-- **Reference-data fetch.** `useState(null)` plus a cancelled-flag `getX()` effect for a whole-list
-  lookup (categories, accounts, owners) in `FilterBar`, `Accounts`, `AmazonImportDialog` and several
-  pages. Only tags have a cache (`useTags`). Add a `useTags`-style hook for an entity when another surface
-  starts refetching it.
+- **Reference-data fetch for accounts and owners.** Categories and tags are shared lists now; accounts
+  and owners are still fetched per surface (`FilterBar` and several pages). Give one a list from
+  `createReferenceList`, with a source table added to `reference_epoch`, when another surface starts
+  refetching it.
 - **Dismiss, undo toast and a "N dismissed" list**, on Recurring signals and Tasks. The storage differs by
   design, so only the presentation would unify. Extract the row / footer / toast trio if a third surface
   grows one.
@@ -79,20 +90,13 @@ was judged not worth a helper or a split:
   around it is duplicated. Extract the row when a third source of accounts needs mapping, or when the two
   grids start to drift in what a row offers.
 
-### `useTags()` consumers not migrated
+### Fetches of the category and tag lists left on purpose
 
-The shared `useTags()` hook (`frontend/src/lib/useTags.js`) caches the tag list. These still fetch their
-own:
-
-- `TransactionRow.jsx` `TransactionAmountCell`: **leave it.** It is per row, and a subscribing hook there
-  would mean thousands of listeners; its lazy fetch on open is right.
-- `FilterBar.jsx`: fetches tags with the rest of its reference data (see *Reference-data fetch* above).
-- `pages/Accounts.jsx`, `pages/ImportRuleSuggestions.jsx`: fetch tags inside a page-init `Promise.all`
-  (ImportRuleSuggestions also refetches after rule actions). Migrate only if it simplifies.
-- `pages/Categories.jsx`, `components/TagsDialog.jsx`: each manages its own list and calls
-  `invalidateTags()` after an edit. Migratable, lower value.
-- `components/TransactionDetail.jsx`: has a `providedAvailableTags` override from the host, so a
-  migration has to serve both the fed and self-fetched cases. Worth doing; just more branches.
+- `TransactionRow.jsx` `TransactionAmountCell` fetches tags lazily on open: it is per row, and a
+  subscribing hook there would mean thousands of listeners.
+- `TagsDialog` loads its own list: it is the tag manager, and its edits move `reference_epoch` anyway.
+- `lib/savedFilters.js` asks the server whether a saved filter's categories and tags still exist, so it
+  reads the tables rather than a cache.
 
 ## Doc conformance
 

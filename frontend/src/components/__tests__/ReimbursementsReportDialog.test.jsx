@@ -38,6 +38,7 @@ vi.mock('../../lib/api.js', () => ({
     removeReimbursementTransaction: vi.fn(),
     deleteReimbursement: vi.fn(),
     getReimbursementSettings: vi.fn(() => Promise.resolve({ reminder_days: 30 })),
+    getCategories: vi.fn(() => Promise.resolve([])),
   },
 }))
 

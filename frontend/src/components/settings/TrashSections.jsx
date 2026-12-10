@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Jeffrey Orlin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useState, useEffect, useCallback } from 'react'
+import { useCallback, useState } from 'react'
 import { api } from '../../lib/api.js'
 import { txnMutations } from '../../lib/txnMutations.js'
-import { Card, Button, Spinner, EmptyState, AppConfirmDialog } from '../ui.jsx'
+import { Button } from '../ui.jsx'
+import { SettingsListFrame, SettingsListRow, SettingsListSection } from './SettingsListSection.jsx'
+import { LIST_EMPTYING, useSettingsList } from '../../lib/useSettingsList.js'
 import { RuleMatcherText } from '../RuleSummary.jsx'
 import { BackupHistoryEntry } from '../administration/BackupHistoryList.jsx'
 import { formatDate, formatTimestamp } from '../../lib/utils.js'
@@ -67,70 +69,43 @@ function trashEmptyDescription(timeframe, noun, note) {
   return `${extent} ${note}`
 }
 
-// Load / restore / empty plumbing shared by the two transaction-trash sections. `filter` selects the
-// section's slice of the trash; `scope` keeps its Empty button from deleting the other section's rows.
-// `onChanged` reports a restore or an emptying to the page, which shows each section's count.
+
+// Load / restore / empty for the two transaction-trash sections. `filter` selects the section's slice of the
+// trash; `scope` keeps its Empty button from deleting the other section's rows. `onChanged` reports a
+// restore or an emptying to the page, which shows each section's count.
 function useTrashedTransactions(filter, scope, onChanged) {
-  const [items, setItems] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [workingId, setWorkingId] = useState('')
-  const [emptying, setEmptying] = useState(false)
-  const [error, setError] = useState('')
-  const [confirmEmpty, setConfirmEmpty] = useState(false)
-  const [timeframe, setTimeframe] = useState('all')
-
   const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const rows = await api.getTrashedTransactions(scope)
-      setItems((Array.isArray(rows) ? rows : []).filter(filter))
-      setError('')
-    } catch (err) {
-      setError(err.message || 'Failed to load trashed transactions')
-    } finally {
-      setLoading(false)
-    }
+    const rows = await api.getTrashedTransactions(scope)
+    return (Array.isArray(rows) ? rows : []).filter(filter)
   }, [filter, scope])
+  const list = useSettingsList(load)
+  const [timeframe, setTimeframe] = useState('all')
+  const restore = txnId => list.act(txnId, async () => {
+    await txnMutations.restoreTransaction(txnId)
+    onChanged?.()
+  }, 'Failed to restore transaction')
+  const empty = () => list.act(LIST_EMPTYING, async () => {
+    await api.emptyTransactionTrash(scope, timeframe)
+    onChanged?.()
+  }, 'Failed to empty trash')
+  return { list, timeframe, setTimeframe, restore, empty }
+}
 
-  useEffect(() => { load() }, [load])
-
-  async function restoreItem(txnId) {
-    setWorkingId(txnId)
-    setError('')
-    try {
-      await txnMutations.restoreTransaction(txnId)
-      await load()
-      onChanged?.()
-    } catch (err) {
-      setError(err.message || 'Failed to restore transaction')
-    } finally {
-      setWorkingId('')
-    }
+// The Empty trash action of a transaction-trash section, with the chooser of how much to erase. The
+// chooser starts back at Everything each time, so a narrow pick from a previous empty does not carry over.
+function emptyTransactionTrash(t, { title, noun, note, name }) {
+  return {
+    label: 'Empty trash',
+    busyLabel: 'Emptying…',
+    confirm: {
+      title,
+      description: trashEmptyDescription(t.timeframe, noun, note),
+      confirmLabel: 'Empty trash',
+      body: <TrashTimeframeChooser name={name} value={t.timeframe} onChange={t.setTimeframe} />,
+    },
+    onOpen: () => t.setTimeframe('all'),
+    onConfirm: t.empty,
   }
-
-  // Open the confirm dialog, always starting the chooser back at Everything so a narrow pick from a
-  // previous empty doesn't silently carry over into the next one.
-  function openConfirm() {
-    setTimeframe('all')
-    setConfirmEmpty(true)
-  }
-
-  async function emptyTrash() {
-    setConfirmEmpty(false)
-    setEmptying(true)
-    setError('')
-    try {
-      await api.emptyTransactionTrash(scope, timeframe)
-      await load()
-      onChanged?.()
-    } catch (err) {
-      setError(err.message || 'Failed to empty trash')
-    } finally {
-      setEmptying(false)
-    }
-  }
-
-  return { items, loading, workingId, emptying, error, confirmEmpty, setConfirmEmpty, openConfirm, timeframe, setTimeframe, restoreItem, emptyTrash }
 }
 
 // Why a sync trashed a row (`rejection_reason = 'provider_removed'`), so it does not read as a row the
@@ -150,23 +125,13 @@ function bankDroppedReason(item) {
 }
 
 // One trashed transaction, shared by both sections (they differ only in list structure around it).
-function TrashedTxnRow({ item, first = false, working, emptying, onRestore }) {
+function TrashedTxnRow({ item, first = false, list, onRestore }) {
   const merchant = item.display_name || item.merchant_name || item.raw_name || '—'
   const account = item.account_display_name || item.account_name || '—'
   const amount = Number(item.amount) || 0
   const dropped = bankDroppedReason(item)
   return (
-    <div
-      style={{
-        display: 'grid',
-        gridTemplateColumns: 'minmax(0, 1fr) auto auto',
-        gap: 16,
-        alignItems: 'center',
-        padding: '10px 14px',
-        borderTop: first ? 'none' : '1px solid var(--border)',
-        background: 'var(--surface2)',
-      }}
-    >
+    <SettingsListRow first={first} columns="minmax(0, 1fr) auto auto">
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: 14, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {merchant}
@@ -179,10 +144,10 @@ function TrashedTxnRow({ item, first = false, working, emptying, onRestore }) {
       <div style={{ fontSize: 13, fontWeight: 600, color: amount < 0 ? 'var(--success)' : 'var(--text)', whiteSpace: 'nowrap' }}>
         {formatSignedMoneyAmount(getTransactionDisplayAmount(amount), { positiveSign: 'plus', negativeSign: 'none' })}
       </div>
-      <Button onClick={() => onRestore(item.id)} disabled={working === item.id || emptying}>
-        {working === item.id ? 'Restoring…' : 'Restore'}
+      <Button onClick={() => onRestore(item.id)} disabled={list.busy}>
+        {list.working === item.id ? 'Restoring…' : 'Restore'}
       </Button>
-    </div>
+    </SettingsListRow>
   )
 }
 
@@ -203,56 +168,25 @@ export function TransactionsTrashSection({ count, onChanged }) {
   // reconciliation live in the sibling DuplicateTransactionsTrashSection. Restoration just clears
   // the `trashed_at` flag; emptying drops this section's records permanently.
   const t = useTrashedTransactions(isDirectDelete, 'deleted', onChanged)
-
   return (
-    <>
-      {t.confirmEmpty ? (
-        <AppConfirmDialog
-          title="Empty transaction trash?"
-          description={trashEmptyDescription(t.timeframe, 'deleted transaction', 'Removed duplicates have their own section and are not touched. Restored history will not be recoverable afterward.')}
-          confirmLabel="Empty trash"
-          confirmVariant="danger"
-          borderColor="color-mix(in srgb, var(--danger) 35%, var(--border))"
-          onConfirm={t.emptyTrash}
-          onCancel={() => t.setConfirmEmpty(false)}
-          width="min(620px, 100%)"
-        >
-          <TrashTimeframeChooser name="empty-deleted-trash" value={t.timeframe} onChange={t.setTimeframe} />
-        </AppConfirmDialog>
-      ) : null}
-
-      <Card style={{ display: 'grid', gap: 14 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
-          <div style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.6, maxWidth: 620 }}>
-            Deleted transactions, and pending ones the bank dropped, stay here until restored or the trash is emptied.
-          </div>
-          <Button
-            variant="secondary"
-            onClick={t.openConfirm}
-            disabled={t.emptying || t.loading || t.items.length === 0}
-          >
-            {t.emptying ? 'Emptying…' : 'Empty trash'}
-          </Button>
-        </div>
-
-        {t.loading && t.items.length === 0 ? <Spinner /> : t.items.length === 0 ? (
-          <EmptyState message="No transactions in trash." />
-        ) : (
-          <div style={{ border: '1px solid var(--border)', borderRadius: 12, overflow: 'hidden' }}>
-            {t.items.map((item, index) => (
-              <TrashedTxnRow key={item.id} item={item} first={index === 0}
-                working={t.workingId} emptying={t.emptying} onRestore={t.restoreItem} />
-            ))}
-          </div>
-        )}
-
-        <ListedOfCount listed={t.items.length} count={count} />
-
-        {t.error ? (
-          <div style={{ fontSize: 12, color: 'var(--danger)' }}>{t.error}</div>
-        ) : null}
-      </Card>
-    </>
+    <SettingsListSection
+      list={t.list}
+      description="Deleted transactions, and pending ones the bank dropped, stay here until restored or the trash is emptied."
+      emptyMessage="No transactions in trash."
+      action={emptyTransactionTrash(t, {
+        title: 'Empty transaction trash?',
+        noun: 'deleted transaction',
+        note: 'Removed duplicates have their own section and are not touched. Restored history will not be recoverable afterward.',
+        name: 'empty-deleted-trash',
+      })}
+      footer={<ListedOfCount listed={t.list.items.length} count={count} />}
+    >
+      <SettingsListFrame>
+        {t.list.items.map((item, index) => (
+          <TrashedTxnRow key={item.id} item={item} first={index === 0} list={t.list} onRestore={t.restore} />
+        ))}
+      </SettingsListFrame>
+    </SettingsListSection>
   )
 }
 
@@ -266,7 +200,7 @@ export function DuplicateTransactionsTrashSection({ count, onChanged }) {
 
   const groups = []
   const byFile = new Map()
-  for (const item of t.items) {   // items arrive most-recently-trashed first; rows keep that order
+  for (const item of t.list.items) {   // items arrive most-recently-trashed first; rows keep that order
     const label = item.source_filename || 'Unknown file'
     if (!byFile.has(label)) { byFile.set(label, []); groups.push(label) }
     byFile.get(label).push(item)
@@ -280,246 +214,135 @@ export function DuplicateTransactionsTrashSection({ count, onChanged }) {
   }
 
   return (
-    <>
-      {t.confirmEmpty ? (
-        <AppConfirmDialog
-          title="Empty removed-duplicates trash?"
-          description={trashEmptyDescription(t.timeframe, 'removed duplicate copy', 'Deleted transactions have their own section and are not touched. The record of what was merged or discarded goes with them.')}
-          confirmLabel="Empty trash"
-          confirmVariant="danger"
-          borderColor="color-mix(in srgb, var(--danger) 35%, var(--border))"
-          onConfirm={t.emptyTrash}
-          onCancel={() => t.setConfirmEmpty(false)}
-          width="min(620px, 100%)"
-        >
-          <TrashTimeframeChooser name="empty-duplicates-trash" value={t.timeframe} onChange={t.setTimeframe} />
-        </AppConfirmDialog>
-      ) : null}
-
-      <Card style={{ display: 'grid', gap: 14 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
-          <div style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.6, maxWidth: 620 }}>
-            Duplicate charge copies removed on the Amazon reconciliation report (Merge → keep one, or a
-            per-copy Discard), grouped by the file they were imported from. Restore brings a copy back.
-          </div>
-          <Button
-            variant="secondary"
-            onClick={t.openConfirm}
-            disabled={t.emptying || t.loading || t.items.length === 0}
-          >
-            {t.emptying ? 'Emptying…' : 'Empty trash'}
-          </Button>
-        </div>
-
-        {t.loading && t.items.length === 0 ? <Spinner /> : t.items.length === 0 ? (
-          <EmptyState message="No removed duplicates in trash." />
-        ) : groups.map(label => {
-          const open = effectiveOpen.has(label)
-          const rows = byFile.get(label)
-          return (
-            <div key={label} style={{ border: '1px solid var(--border)', borderRadius: 12, overflow: 'hidden' }}>
-              <button
-                type="button"
-                onClick={() => toggleGroup(label)}
-                style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 8, padding: '9px 14px', background: 'var(--surface)', border: 'none', cursor: 'pointer', color: 'var(--text)', fontSize: 12.5, textAlign: 'left' }}
-              >
-                <span style={{ color: 'var(--muted)' }}>{open ? '▾' : '▸'}</span>
-                <span style={{ fontWeight: 600 }}>{label}</span>
-                <span style={{ color: 'var(--muted)', fontWeight: 400 }}>({rows.length})</span>
-              </button>
-              {open ? rows.map(item => (
-                <TrashedTxnRow key={item.id} item={item}
-                  working={t.workingId} emptying={t.emptying} onRestore={t.restoreItem} />
-              )) : null}
-            </div>
-          )
-        })}
-
-        <ListedOfCount listed={t.items.length} count={count} />
-
-        {t.error ? (
-          <div style={{ fontSize: 12, color: 'var(--danger)' }}>{t.error}</div>
-        ) : null}
-      </Card>
-    </>
+    <SettingsListSection
+      list={t.list}
+      description={'Duplicate charge copies removed on the Amazon reconciliation report (Merge → keep one, or a '
+        + 'per-copy Discard), grouped by the file they were imported from. Restore brings a copy back.'}
+      emptyMessage="No removed duplicates in trash."
+      action={emptyTransactionTrash(t, {
+        title: 'Empty removed-duplicates trash?',
+        noun: 'removed duplicate copy',
+        note: 'Deleted transactions have their own section and are not touched. The record of what was merged or discarded goes with them.',
+        name: 'empty-duplicates-trash',
+      })}
+      footer={<ListedOfCount listed={t.list.items.length} count={count} />}
+    >
+      {groups.map(label => {
+        const open = effectiveOpen.has(label)
+        const rows = byFile.get(label)
+        return (
+          <SettingsListFrame key={label}>
+            <button
+              type="button"
+              onClick={() => toggleGroup(label)}
+              style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 8, padding: '9px 14px', background: 'var(--surface)', border: 'none', cursor: 'pointer', color: 'var(--text)', fontSize: 12.5, textAlign: 'left' }}
+            >
+              <span style={{ color: 'var(--muted)' }}>{open ? '▾' : '▸'}</span>
+              <span style={{ fontWeight: 600 }}>{label}</span>
+              <span style={{ color: 'var(--muted)', fontWeight: 400 }}>({rows.length})</span>
+            </button>
+            {open ? rows.map(item => (
+              <TrashedTxnRow key={item.id} item={item} list={t.list} onRestore={t.restore} />
+            )) : null}
+          </SettingsListFrame>
+        )
+      })}
+    </SettingsListSection>
   )
 }
+
+const loadRuleTrash = () => api.getRuleTrash()
 
 export function RulesTrashSection({ onChanged }) {
   // Trashed categorization rules (from the Rules page delete / stale-rule cleanup). Restore brings a rule
   // back to active (refused if an active rule now shares its matcher); purge removes it for good.
-  const [items, setItems] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [workingId, setWorkingId] = useState('')
-  const [emptying, setEmptying] = useState(false)
-  const [error, setError] = useState('')
-  const [confirmEmpty, setConfirmEmpty] = useState(false)
-
-  async function load() {
-    setLoading(true)
-    try {
-      setItems(await api.getRuleTrash())
-      setError('')
-    } catch (err) {
-      setError(err.message || 'Failed to load rules trash')
-    } finally {
-      setLoading(false)
-    }
-  }
-  useEffect(() => { load() }, [])
-
-  async function restore(id) {
-    setWorkingId(id); setError('')
-    try { await api.restoreRule(id); await load(); onChanged?.() }
-    catch (err) { setError(err.message || 'Failed to restore rule') }
-    finally { setWorkingId('') }
-  }
-  async function purge(id) {
-    setWorkingId(id); setError('')
-    try { await api.purgeRule(id); await load(); onChanged?.() }
-    catch (err) { setError(err.message || 'Failed to remove rule') }
-    finally { setWorkingId('') }
-  }
-  async function emptyTrash() {
-    setConfirmEmpty(false); setEmptying(true); setError('')
-    try { await api.purgeAllTrashedRules(); await load(); onChanged?.() }
-    catch (err) { setError(err.message || 'Failed to empty rules trash') }
-    finally { setEmptying(false) }
-  }
+  const list = useSettingsList(loadRuleTrash)
+  const run = (key, call, failure) => list.act(key, async () => { await call(); onChanged?.() }, failure)
 
   return (
-    <>
-      {confirmEmpty ? (
-        <AppConfirmDialog
-          title="Empty rules trash?"
-          description="This permanently deletes every trashed rule. Their past categorizations stay as they are; the rules themselves can’t be restored afterward."
-          confirmLabel="Empty rules trash"
-          confirmVariant="danger"
-          borderColor="color-mix(in srgb, var(--danger) 35%, var(--border))"
-          onConfirm={emptyTrash}
-          onCancel={() => setConfirmEmpty(false)}
-          width="min(620px, 100%)"
-        />
-      ) : null}
-
-      <Card style={{ display: 'grid', gap: 14 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
-          <div style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.6, maxWidth: 620 }}>
-            Rules removed from the Rules page (or by the stale-rule cleanup) can be restored here, or removed for good.
-          </div>
-          <Button variant="secondary" onClick={() => setConfirmEmpty(true)} disabled={emptying || loading || items.length === 0}>
-            {emptying ? 'Emptying…' : 'Empty rules trash'}
-          </Button>
-        </div>
-        {error ? <div style={{ fontSize: 12, color: 'var(--danger)' }}>{error}</div> : null}
-        {loading && items.length === 0 ? <Spinner /> : items.length === 0 ? (
-          <EmptyState message="No trashed rules." />
-        ) : (
-          <div style={{ border: '1px solid var(--border)', borderRadius: 12, overflow: 'hidden' }}>
-            {items.map((rule, index) => (
-              <div key={rule.id} style={{
-                display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 16, alignItems: 'center',
-                padding: '10px 14px', borderTop: index === 0 ? 'none' : '1px solid var(--border)', background: 'var(--surface2)',
-              }}>
-                <div style={{ minWidth: 0, fontSize: 13, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '2px 6px' }}>
-                  <RuleMatcherText rule={rule} />
-                  {rule.category_name ? <span style={{ color: 'var(--muted)' }}>→ {rule.category_name}</span> : null}
-                </div>
-                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                  <Button variant="secondary" onClick={() => restore(rule.id)} disabled={workingId === rule.id}>Restore</Button>
-                  <Button variant="secondary" tone="danger" onClick={() => purge(rule.id)} disabled={workingId === rule.id}>
-                    Remove
-                  </Button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
-    </>
+    <SettingsListSection
+      list={list}
+      description="Rules removed from the Rules page (or by the stale-rule cleanup) can be restored here, or removed for good."
+      emptyMessage="No trashed rules."
+      action={{
+        label: 'Empty rules trash',
+        busyLabel: 'Emptying…',
+        confirm: {
+          title: 'Empty rules trash?',
+          description: 'This permanently deletes every trashed rule. Their past categorizations stay as they are; the rules themselves can’t be restored afterward.',
+          confirmLabel: 'Empty rules trash',
+        },
+        onConfirm: () => run(LIST_EMPTYING, () => api.purgeAllTrashedRules(), 'Failed to empty rules trash'),
+      }}
+    >
+      <SettingsListFrame>
+        {list.items.map((rule, index) => (
+          <SettingsListRow key={rule.id} first={index === 0}>
+            <div style={{ minWidth: 0, fontSize: 13, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '2px 6px' }}>
+              <RuleMatcherText rule={rule} />
+              {rule.category_name ? <span style={{ color: 'var(--muted)' }}>→ {rule.category_name}</span> : null}
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+              <Button variant="secondary" onClick={() => run(rule.id, () => api.restoreRule(rule.id), 'Failed to restore rule')} disabled={list.busy}>
+                Restore
+              </Button>
+              <Button variant="secondary" tone="danger" onClick={() => run(rule.id, () => api.purgeRule(rule.id), 'Failed to remove rule')} disabled={list.busy}>
+                Remove
+              </Button>
+            </div>
+          </SettingsListRow>
+        ))}
+      </SettingsListFrame>
+    </SettingsListSection>
   )
 }
 
+const loadBackupHistoryTrash = async () => (await api.getBackupHistoryTrash()).backups || []
+
 export function BackupHistoryTrashSection({ onChanged }) {
   // Backup history entries moved to the trash from Settings → Backup / Restore, for a backup that
-  // was not kept. Restore puts one back in the history; emptying removes them for good.
-  const [items, setItems] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [workingId, setWorkingId] = useState('')
-  const [emptying, setEmptying] = useState(false)
-  const [error, setError] = useState('')
-  const [confirmEmpty, setConfirmEmpty] = useState(false)
-
-  async function load() {
-    setLoading(true)
-    try {
-      setItems((await api.getBackupHistoryTrash()).backups || [])
-      setError('')
-    } catch (err) {
-      setError(err.message || 'Failed to load the backup history trash')
-    } finally {
-      setLoading(false)
-    }
-  }
-  useEffect(() => { load() }, [])
-
-  async function restore(id) {
-    setWorkingId(id); setError('')
-    try { setItems((await api.restoreBackupHistoryEntry(id)).backups || []); onChanged?.() }
-    catch (err) { setError(err.message || 'Failed to restore the backup history entry') }
-    finally { setWorkingId('') }
-  }
-  async function emptyTrash() {
-    setConfirmEmpty(false); setEmptying(true); setError('')
-    try { setItems((await api.emptyBackupHistoryTrash()).backups || []); onChanged?.() }
-    catch (err) { setError(err.message || 'Failed to empty the backup history trash') }
-    finally { setEmptying(false) }
-  }
+  // was not kept. Restore puts one back in the history; emptying removes them for good. Both answer
+  // with the trash as it is afterwards.
+  const list = useSettingsList(loadBackupHistoryTrash)
+  const run = (key, call, failure) => list.act(key, async () => {
+    const next = (await call()).backups || []
+    onChanged?.()
+    return next
+  }, failure)
 
   return (
-    <>
-      {confirmEmpty ? (
-        <AppConfirmDialog
-          title="Empty backup history trash?"
-          description="This permanently deletes every trashed backup history entry. The backup files themselves are not affected."
-          confirmLabel="Empty backup history trash"
-          confirmVariant="danger"
-          borderColor="color-mix(in srgb, var(--danger) 35%, var(--border))"
-          onConfirm={emptyTrash}
-          onCancel={() => setConfirmEmpty(false)}
-          width="min(620px, 100%)"
-        />
-      ) : null}
-
-      <Card style={{ display: 'grid', gap: 14 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
-          <div style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.6, maxWidth: 620 }}>
-            Backup history entries removed on the Backup / Restore page can be restored here.
-          </div>
-          <Button variant="secondary" onClick={() => setConfirmEmpty(true)} disabled={emptying || loading || items.length === 0}>
-            {emptying ? 'Emptying…' : 'Empty backup history trash'}
-          </Button>
-        </div>
-        {error ? <div style={{ fontSize: 12, color: 'var(--danger)' }}>{error}</div> : null}
-        {loading && items.length === 0 ? <Spinner /> : items.length === 0 ? (
-          <EmptyState message="No trashed backup history entries." />
-        ) : (
-          <div style={{ border: '1px solid var(--border)', borderRadius: 12, overflow: 'hidden', padding: '0 14px', background: 'var(--surface2)' }}>
-            {items.map((row, index) => (
-              <BackupHistoryEntry
-                key={row.id}
-                row={row}
-                first={index === 0}
-                actions={(
-                  <Button onClick={() => restore(row.id)} disabled={workingId === row.id || emptying}>
-                    {workingId === row.id ? 'Restoring…' : 'Restore'}
-                  </Button>
-                )}
-              />
-            ))}
-          </div>
-        )}
-      </Card>
-    </>
+    <SettingsListSection
+      list={list}
+      description="Backup history entries removed on the Backup / Restore page can be restored here."
+      emptyMessage="No trashed backup history entries."
+      action={{
+        label: 'Empty backup history trash',
+        busyLabel: 'Emptying…',
+        confirm: {
+          title: 'Empty backup history trash?',
+          description: 'This permanently deletes every trashed backup history entry. The backup files themselves are not affected.',
+          confirmLabel: 'Empty backup history trash',
+        },
+        onConfirm: () => run(LIST_EMPTYING, () => api.emptyBackupHistoryTrash(), 'Failed to empty the backup history trash'),
+      }}
+    >
+      <SettingsListFrame style={{ padding: '0 14px', background: 'var(--surface2)' }}>
+        {list.items.map((row, index) => (
+          <BackupHistoryEntry
+            key={row.id}
+            row={row}
+            first={index === 0}
+            actions={(
+              <Button
+                onClick={() => run(row.id, () => api.restoreBackupHistoryEntry(row.id), 'Failed to restore the backup history entry')}
+                disabled={list.busy}
+              >
+                {list.working === row.id ? 'Restoring…' : 'Restore'}
+              </Button>
+            )}
+          />
+        ))}
+      </SettingsListFrame>
+    </SettingsListSection>
   )
 }

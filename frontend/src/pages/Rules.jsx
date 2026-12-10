@@ -4,6 +4,7 @@
 import { useState, useEffect, useCallback, useId, useRef, useMemo } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { useCategories } from '../lib/useCategories.js'
 import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
 import { ownerLensAdmits } from '../lib/ownerLens.js'
 import { txnMutations } from '../lib/txnMutations.js'
@@ -358,7 +359,7 @@ export default function Rules() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const [rules,      setRules]      = useState([])
-  const [categories, setCategories] = useState([])
+  const { categories } = useCategories()
   const [owners,     setOwners]     = useState([])
   const [accounts,   setAccounts]   = useState([])
   // Whether any import feeds rule suggestions and how many are pending: the "Generate rules from imported
@@ -413,7 +414,6 @@ export default function Rules() {
     setMatchCacheVersion(v => v + 1)
     api.getRules().then(r => { setRules(r); setLoading(false) })
   }, [])
-  const loadCategories = useCallback(() => { api.getCategories().then(setCategories) }, [])
   // The badge counts what arrives on its own, with no edit by the user: a charge a rule silently stopped
   // claiming (range drift), and a pair of rules an import, sync or categorization caught deciding a
   // transaction arbitrarily (the recorded conflicts). The rest of the overlap check reports on rules as
@@ -436,7 +436,6 @@ export default function Rules() {
     const next = new URLSearchParams(searchParams); next.delete('findings')
     setSearchParams(next, { replace: true })
   }, [searchParams, setSearchParams])
-  useEffect(() => { loadCategories() }, [loadCategories])
   useEffect(() => { api.getOwners().then(setOwners) }, [])
   useEffect(() => { api.getAccounts().then(setAccounts) }, [])
   useEffect(() => { api.getRuleSuggestionWork().then(setRuleSuggestionWork).catch(() => setRuleSuggestionWork(null)) }, [])

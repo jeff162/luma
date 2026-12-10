@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../lib/api.js'
+import { useCategories } from '../../lib/useCategories.js'
 import { useSyncStatus } from '../../contexts/SyncStatusContext.jsx'
 import { rosterCardIds } from '../../lib/syncRoster.js'
 import { Card, Button, Spinner, Select, Input, PasswordInput, Tooltip, AppDialog, AppConfirmDialog, AppNoticeDialog, OverlayBackdrop, IconButton, LinkButton } from '../ui.jsx'
@@ -515,10 +516,7 @@ export default function ConnectionsTab({ onShowHistory }) {
   const [accounts, setAccounts] = useState([])
   // For the import-card ledger a connection card opens in place: its rows are categorizable, which is
   // the whole reason to open it here rather than send the user to find the card.
-  const [categories, setCategories] = useState([])
-  const onAddCategory = useCallback(category => setCategories(prev => (
-    prev.some(existing => existing.id === category.id) ? prev : [...prev, category]
-  )), [])
+  const { categories, addCategory: onAddCategory } = useCategories()
   // Merged children included, deliberately. A connection maps onto whatever account the user pointed it
   // at, and merging that account into a group does not move the mapping — so a root-only list drops
   // exactly the accounts whose mappings are still in force, leaving the card claiming nothing was
@@ -530,7 +528,6 @@ export default function ConnectionsTab({ onShowHistory }) {
   }, [])
   useEffect(() => {
     onAccountsChanged()
-    api.getCategories().then(setCategories).catch(() => { })
   }, [onAccountsChanged])
   // The same panel the Accounts page opens: a connection's account list is a place a user wants to
   // look at the account from, not a dead end that sends them to another page.

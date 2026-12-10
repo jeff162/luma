@@ -28,7 +28,7 @@ from backend import transport
 from backend.authorization import require_admin_or_local, shows_admin_features
 from backend.db.control_database import auth_required
 from backend.db.database import get_db
-from backend.db.epochs import ledger_epoch
+from backend.db.epochs import REFERENCE_EPOCH_KEY, db_meta_epoch, ledger_epoch
 from backend.routers.import_export.amazon import BATCH_SOURCE_KIND as AMAZON_BATCH_SOURCE_KIND
 from backend.routers.import_export.amazon import reconciliation_attention_count
 from backend.routers.tasks import security_tasks
@@ -233,11 +233,12 @@ def auto_update_check():
 
 
 # Read by a client returning to the foreground, which reloads its ledger pages only if this moved while it
-# was away (`ledger_epoch` in db/epochs.py).
+# was away (`ledger_epoch` in db/epochs.py), and after its own writes. The reference epoch rides along, so
+# its cached category and tag lists are checked at the same moments with no request of their own.
 @router.get("/ledger-epoch")
 def get_ledger_epoch():
     with get_db() as conn:
-        return {"epoch": ledger_epoch(conn)}
+        return {"epoch": ledger_epoch(conn), "reference_epoch": db_meta_epoch(conn, REFERENCE_EPOCH_KEY)}
 
 
 # The derived caches a start leaves stale, filled before a page asks for one, so the first visit to Tasks

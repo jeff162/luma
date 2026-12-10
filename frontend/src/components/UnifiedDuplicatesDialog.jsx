@@ -38,7 +38,8 @@ import { formatTransactionAmount } from '../lib/moneyDisplay.js'
 import { useUserPreference } from '../lib/UserPreferencesContext.jsx'
 import { DUPLICATE_REPORT_COLUMNS_PREF_KEY } from '../lib/importExport/constants.js'
 import { hasFileOriginDetail } from '../lib/importSourceFields.js'
-import { Button, Tooltip, ROW_HOVER_OPEN_DELAY_MS, RefreshButton, FilterChip, LinkButton} from './ui.jsx'
+import { Button, Tooltip, ROW_HOVER_OPEN_DELAY_MS, FilterChip, LinkButton} from './ui.jsx'
+import ReportPanelHeader from './ReportPanelHeader.jsx'
 import { MerchantOriginHoverCard } from './OriginFields.jsx'
 import { MatchReport } from './importExport/MatchReport.jsx'
 import { TransactionMatchCell, SourceFileLink } from './importExport/TransactionMatchCell.jsx'
@@ -55,7 +56,6 @@ import { useStableOrder } from '../lib/useStableOrder.js'
 import { AccountIdentityPrompt } from './importExport/AccountIdentityPrompt.jsx'
 import { notifyAccountsChanged } from '../App.jsx'
 import ContextualExplainer from '../help/ContextualExplainer.jsx'
-import FeatureExplainer from '../help/FeatureExplainer.jsx'
 import HelpHoverCard from '../help/HelpHoverCard.jsx'
 import { formatDate, formatDateRange } from '../lib/utils.js'
 
@@ -696,34 +696,17 @@ export default function UnifiedDuplicatesDialog({
   }
 
   const dialogHeader = (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1 }}>
-      <span onPointerDown={e => e.stopPropagation()} style={{ display: 'inline-flex', flexShrink: 0 }}>
-        <FeatureExplainer topic="duplicate-report" placement="bottom-left" />
-      </span>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1 }}>
-        <div style={{ fontWeight: 600, fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}>
-          Duplicate detection report — {title}
-          {onReload ? (
-            <RefreshButton onRefresh={onReload} loading={loading} disabled={pendingBulk}
-              onPointerDown={e => e.stopPropagation()} />
-          ) : null}
-        </div>
-        <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-          {accountFilter?.id
-            ? `${scopedEntries.length} duplicate${scopedEntries.length === 1 ? '' : 's'} for ${accountFilter.name}`
-            : `${entries.length} total · ${hardRejectCount} rejected at import${removedCount ? ` · ${removedCount} removed later` : ''} · ${softFlagCount} flagged for review`}
-        </div>
-      </div>
-      {onMinimize ? (
-        <Button
-          size="compact"
-          variant="secondary"
-          title="Minimize to nav bar (state is preserved — click the pill to restore)"
-          onClick={onMinimize}
-          onPointerDown={e => e.stopPropagation()}
-        >– Minimize</Button>
-      ) : null}
-    </div>
+    <ReportPanelHeader
+      explainerTopic="duplicate-report"
+      title={`Duplicate detection report — ${title}`}
+      subtitle={accountFilter?.id
+        ? `${scopedEntries.length} duplicate${scopedEntries.length === 1 ? '' : 's'} for ${accountFilter.name}`
+        : `${entries.length} total · ${hardRejectCount} rejected at import${removedCount ? ` · ${removedCount} removed later` : ''} · ${softFlagCount} flagged for review`}
+      onReload={onReload}
+      loading={loading}
+      reloadDisabled={pendingBulk}
+      onMinimize={onMinimize}
+    />
   )
 
   return (

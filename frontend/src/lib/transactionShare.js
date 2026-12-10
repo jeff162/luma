@@ -120,10 +120,10 @@ export function buildListShareText(rows) {
 }
 
 // Any table as CSV: `columns` are `{ label, align, numeric }`, `rows` arrays of cell text in their order.
-function tableShareText(columns, rows) {
-  const header = columns.map(col => csvField(col.label)).join(',')
+// Every CSV the app copies is written here, so each gets the formula guard (`spreadsheetSafe`).
+export function tableShareText(columns, rows, { header = true } = {}) {
   const body = rows.map(cells => cells.map((cell, i) => csvField(spreadsheetSafe(cell, columns[i]))).join(','))
-  return [header, ...body].join('\n')
+  return (header ? [columns.map(col => csvField(col.label)).join(','), ...body] : body).join('\n')
 }
 
 // --- HTML serializations (for rich-text paste targets) --------------------------------------------

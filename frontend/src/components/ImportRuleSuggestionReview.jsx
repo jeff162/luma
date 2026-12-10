@@ -1696,7 +1696,6 @@ export default function ImportRuleSuggestionReview({
           <TransactionDetail
             txn={matchViewer.merchantReport}
             categories={categories}
-            availableTags={tags}
             showPayeeActivity={false}
             onClose={matchViewer.closeMerchantReport}
             // Any edit invalidates the matcher preview; a trash also closes the panel.

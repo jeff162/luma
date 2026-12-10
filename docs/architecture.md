@@ -182,7 +182,10 @@ server-computed counts refresh. The page's own writes are absorbed by re-reading
 reports. A third, `rule_reach_epoch`, keeps the owner lens's rule reach
 cached (`data-model.md` → *Owner lens*), and a fourth, `balance_history_epoch`, the balance totals' history
 flags and the per-day ledger the totals are worked from (`services/balance_totals.py`). Both are moved by triggers scoped to the columns their answer reads,
-so the most frequent edits (categorizing, tagging) leave those caches alone.
+so the most frequent edits (categorizing, tagging) leave those caches alone. A fifth, `reference_epoch`, moves
+on any write to the category and tag tables; the ledger-epoch read reports it too, and a change marks the
+page's shared category and tag lists stale (`lib/referenceLists.js`), since categories are also created by
+imports and on first use, where no picker sees it.
 
 **The derived caches are filled ahead of the pages that read them.** A start moves `recon_epoch` and
 `rule_reach_epoch`, so every cache they stamp is stale until read, and a read that finds one stale runs

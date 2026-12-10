@@ -59,6 +59,8 @@ header comment of its own file. Paths are under `frontend/src/`.
 | `useRestorablePanelGeometry` | Remembering where the user left a floating panel. | `components/detailShared.jsx` |
 | `usePanelReveal` | A panel whose size settles after its content loads. | `components/detailShared.jsx` |
 | `DetailRangeControl` + `computeDetailRange` | The Month / Year / All-time selector of a drill list. | `components/detailShared.jsx` |
+| `DetailListFooter` | The total under a detail panel's list. | `components/detailShared.jsx` |
+| `ReportPanelHeader` | The header of a minimizable report panel: explainer, title with reload, subtitle, and Minimize, none of which starts a drag. | `components/ReportPanelHeader.jsx` |
 | `FloatingPanel` / `OverlayBackdrop` | The surface and backdrop under any popover or overlay. | `components/ui.jsx` |
 | `useScrollContainment` | Keeping a swipe or wheel over a layer from scrolling the page behind it. | `lib/scrollContainment.js` |
 | `useVisibleViewport` and its helpers | Keeping a fixed layer that holds a text field above an on-screen keyboard. | `lib/visibleViewport.js` |
@@ -74,7 +76,7 @@ header comment of its own file. Paths are under `frontend/src/`.
 
 | Use | For | Where |
 | --- | --- | --- |
-| `DetailTrendChart` | The monthly trend bar chart at the top of a detail panel. | `components/detailShared.jsx` |
+| `DetailTrendSection` | The monthly trend chart at the top of a detail panel, with its loading and empty states. | `components/detailShared.jsx` |
 | `PanningChartFrame` | A bar chart that may be wider than its card. | `components/PanningChartFrame.jsx` |
 | `PanningChartTooltip` | The tooltip of a chart inside a scrolling element, because Recharts places its own against the whole canvas. | `components/PanningChartTooltip.jsx` |
 | `TrendPlot` | The history chart under a Dashboard Single-period report: one bar per bucket, a value axis that stays put while the plot pans, the selected period highlighted, a click picking a bucket. | `components/TrendPlot.jsx` |
@@ -91,6 +93,7 @@ header comment of its own file. Paths are under `frontend/src/`.
 | --- | --- | --- |
 | `ui.jsx` primitives | `Card`, `Button`, `Select`, `Input`, `Badge`, `Spinner`, `EmptyState`, `Tooltip`, `PageHeader`, `Toggle`, `SelectAllCheckbox`, `CategoryMarker`, and the style helpers `getFormControlStyle` / `getFloatingPanelSurfaceStyle` / `getTooltipSurfaceStyle` / `VISUALLY_HIDDEN_STYLE`. | `components/ui.jsx` |
 | `SectionListPage` (+ `useSectionParam`, `Subsection`) | A page of many sections that are each visited occasionally. | `components/SectionListPage.jsx` |
+| `SettingsListSection` + `useSettingsList` | A Settings section that lists stored items with row actions and an optional confirmed bulk action, such as the trash and the duplicate exceptions. | `components/settings/SettingsListSection.jsx`, `lib/useSettingsList.js` |
 | `SegmentedToggle` | Switching between peer views of one subject; `size="compact"` for a choice that adjusts a list or a form (a sort order, a scope). | `components/ui.jsx` |
 | `FloatingDialog` | A dialog the user works in while looking at the page: an editor, a picker, a report. It takes `AppDialog`'s props plus a `panelKey`, moves, resizes, reopens where it was left, and portals itself to `<body>`. | `components/FloatingDialog.jsx` |
 | `AppDialog` / `AppConfirmDialog` / `AppNoticeDialog` / `AppTextEntryDialog` | A dialog that is opened, answered and closed. The body scrolls with the header and actions pinned, so a caller does not cap its own content height. Opened from inside a row or a list, portal it to `<body>`, because it renders where it is mounted. | `components/ui.jsx` |
@@ -145,7 +148,7 @@ header comment of its own file. Paths are under `frontend/src/`.
 | `CategoryPicker` | Choosing a category. Inside an `AppDialog`, raise `panelZIndex`, because the dropdown portals to `<body>` beneath the dialog. | `components/CategoryPicker.jsx` |
 | `CategoryDisplay` | Showing a category read-only. | `components/CategoryDisplay.jsx` |
 | `TagPickerWithCreate` | Choosing or creating a tag. | `components/TagPickerWithCreate.jsx` |
-| `useTags` | The tag list for a picker, cached app-wide. It is not for use in each row of a list. | `lib/useTags.js` |
+| `useCategories` / `useTags` | The category or tag list, fetched once for the app and kept current by `reference_epoch`. A flow that has to have the list first awaits `loadCategories`, or `reloadCategories` after a change of its own. Not for use in each row of a list. | `lib/useCategories.js`, `lib/useTags.js`, `lib/referenceLists.js` |
 | `TagUi` | Drawing a tag (`TagGlyph`, `TagBadge`), and the tag palette. | `components/TagUi.jsx` |
 | `OwnerChip` | Showing an owner as a pill, read-only or as a filter. | `components/OwnerChip.jsx` |
 

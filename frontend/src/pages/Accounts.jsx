@@ -4,6 +4,8 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { loadCategories, useCategories } from '../lib/useCategories.js'
+import { useTags } from '../lib/useTags.js'
 import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
 import { ownerKey, ownerLensAdmits } from '../lib/ownerLens.js'
 import { notifyAccountsChanged } from '../App.jsx'
@@ -1628,10 +1630,10 @@ export default function Accounts() {
   // Which accounts the list shows: 'open' or 'closed'. Every visit starts on the open ones.
   const [accountState, setAccountState] = useState('open')
   const [owners, setOwners] = useState([])
-  const [availableTags, setAvailableTags] = useState([])
+  const { tags: availableTags, addTag } = useTags()
   const [tagsEditMode, setTagsEditMode] = useState(false)
   const [tagPickerAccountId, setTagPickerAccountId] = useState(null)
-  const [categories, setCategories] = useState([])
+  const { categories } = useCategories()
   const [loading, setLoading] = useState(true)
   // The row whose ⋯ menu is open, and the account whose removal is being decided.
   const [rowMenu, setRowMenu] = useState(null)
@@ -1801,12 +1803,10 @@ export default function Accounts() {
 
   const loadData = () => {
     setLoading(true)
-    Promise.all([api.getAccounts({ include_children: true }), api.getOwners(), api.getCategories(), api.getTags()])
-      .then(([a, o, c, t]) => {
+    Promise.all([api.getAccounts({ include_children: true }), api.getOwners(), loadCategories()])
+      .then(([a, o]) => {
         setAccounts(prev => reconcileAccountOrder(prev, a))
         setOwners(o)
-        setCategories(c)
-        setAvailableTags(Array.isArray(t) ? t : [])
       })
       .finally(() => setLoading(false))
   }
@@ -1838,8 +1838,7 @@ export default function Accounts() {
   }
 
   function handleAccountTagCreated(created) {
-    if (!created?.id) return
-    setAvailableTags(prev => (prev.some(tag => tag.id === created.id) ? prev : [...prev, created]))
+    addTag(created)
   }
 
   const accountTagProps = {

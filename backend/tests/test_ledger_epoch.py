@@ -23,3 +23,25 @@ def test_reading_does_not_move_it():
         client.get("/api/transactions")
         client.get("/api/tasks")
         assert client.get("/api/app/ledger-epoch").json()["epoch"] == first
+
+
+def test_the_reference_epoch_moves_for_a_category_or_tag_and_not_for_a_transaction():
+    # The client refetches its category and tag lists when this moves, so it has to move for a category
+    # made where no picker sees it (an import's), and stay put for the ordinary edits that change neither.
+    def reference():
+        return client.get("/api/app/ledger-epoch").json()["reference_epoch"]
+
+    with api_client() as (client, _):
+        before = reference()
+        with get_db() as conn:
+            conn.execute("INSERT INTO account (id, name, display_name) VALUES ('acct-1', 'Checking', 'Checking')")
+            conn.execute("INSERT INTO txn (id, account_id, date, amount, merchant_name) "
+                         "VALUES ('t-1', 'acct-1', '2026-01-02', 5, 'Corner Market')")
+        assert reference() == before
+        with get_db() as conn:
+            conn.execute("INSERT INTO category (id, name) VALUES ('cat-imported', 'Imported')")
+        after_category = reference()
+        assert after_category > before
+        with get_db() as conn:
+            conn.execute("INSERT INTO tag (name, color) VALUES ('Trip', '#336699')")
+        assert reference() > after_category

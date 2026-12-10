@@ -7,6 +7,7 @@ import {
   BarChart, Bar, ComposedChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, ReferenceLine,
 } from 'recharts'
 import { api } from '../lib/api.js'
+import { useCategories } from '../lib/useCategories.js'
 import { CLICKABLE_CHART_EVENTS, clickedDataIndex } from '../lib/chartInteraction.js'
 import { CHART_PALETTE } from '../lib/chartPalette.js'
 import { amountFilterParams, selectionsOfType, selectionsToParams } from '../lib/filterParams.js'
@@ -1791,10 +1792,7 @@ export default function Dashboard() {
 
 // The Balances frame. It needs the categories only for the account panels it opens.
 function BalancesDashboard({ header, mode, effectiveDate, trendWindow, onTrendWindowChange, onHide }) {
-  const [categories, setCategories] = useState([])
-  useEffect(() => {
-    api.getCategories().then(setCategories)
-  }, [])
+  const { categories } = useCategories()
   return (
     <div data-browser-context-passthrough="true" style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
       {header}
@@ -2045,7 +2043,7 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
   }, [activeTagReport?.id, activeTagReport?.dismissedMissingWarning, activeReportTagsKey, availableTags])
   const [detailTxns, setDetailTxns] = useState([])
   const [detailPeriods, setDetailPeriods] = useState([])
-  const [categories, setCategories] = useState([])
+  const { categories } = useCategories()
   // The single-view trend is derived (memo below) from the raw all-time monthly rows, so a calendar grain
   // re-buckets without re-fetching; the same-span grain reads its own day-precise totals, held with the
   // ranges they answer so a stale answer is never drawn against a newer bucket set. See the single-period
@@ -2579,10 +2577,6 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
     return () => window.removeEventListener('luma:transactions-changed', refreshTotalsInPlace)
   }, [refreshTotalsInPlace])
   useAfterLedgerChange(refreshTotalsInPlace)
-
-  useEffect(() => {
-    api.getCategories().then(setCategories)
-  }, [])
 
   // A new comparison returns to the top level; its totals load with `compareLoad`.
   useEffect(() => {

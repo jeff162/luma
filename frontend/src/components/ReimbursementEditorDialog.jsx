@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '../lib/api.js'
+import { useCategories } from '../lib/useCategories.js'
 import { txnMutations } from '../lib/txnMutations.js'
 import ClaimPortionPicker from './ClaimPortionPicker.jsx'
 import { formatTransactionAmount, getTransactionAmountColor } from '../lib/moneyDisplay.js'
@@ -107,9 +108,9 @@ export default function ReimbursementEditorDialog({
   const [completeTarget, setCompleteTarget] = useState('')
   // The category list the completion picker offers. A host that already holds the list passes it; a host
   // that does not (the ledger row's ↩ marker has no categories of its own) leaves it empty, and the dialog
-  // loads it the first time the question is asked. Offering the picker an empty list is not a smaller
-  // version of the right answer: it lists nothing but "New group", which reads as though a group is wanted.
-  const [loadedCategories, setLoadedCategories] = useState(null)
+  // takes the shared list. Offering the picker an empty list is not a smaller version of the right answer:
+  // it lists nothing but "New group", which reads as though a group is wanted.
+  const { categories: sharedCategories, addCategory: addSharedCategory } = useCategories()
   // Categories created from the picker here, kept locally so a new one is listed and shown as selected
   // even where the host passed no `onAddCategory` to fold it into its own list.
   const [addedCategories, setAddedCategories] = useState([])
@@ -143,22 +144,14 @@ export default function ReimbursementEditorDialog({
   }, [linkId, untrackedRow])
 
   const hostHasCategories = Array.isArray(categories) && categories.length > 0
-  useEffect(() => {
-    if (!completeOpen || hostHasCategories || loadedCategories) return undefined
-    let cancelled = false
-    api.getCategories()
-      .then(list => { if (!cancelled) setLoadedCategories(Array.isArray(list) ? list : []) })
-      .catch(err => { if (!cancelled) setError(err?.message || 'The categories could not be loaded.') })
-    return () => { cancelled = true }
-  }, [completeOpen, hostHasCategories, loadedCategories])
-
-  const baseCategories = hostHasCategories ? categories : (loadedCategories || [])
+  const baseCategories = hostHasCategories ? categories : sharedCategories
   const pickerCategories = addedCategories.length
     ? [...baseCategories, ...addedCategories.filter(added => !baseCategories.some(c => c.id === added.id))]
     : baseCategories
 
   function handleAddCategory(category) {
     setAddedCategories(prev => (prev.some(c => c.id === category.id) ? prev : [...prev, category]))
+    addSharedCategory(category)
     onAddCategory?.(category)
   }
 

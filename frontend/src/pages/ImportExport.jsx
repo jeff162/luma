@@ -4,6 +4,7 @@
 import React, { useCallback, useState, useEffect, useRef, useMemo } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { loadCategories, reloadCategories, useCategories } from '../lib/useCategories.js'
 import { txnMutations } from '../lib/txnMutations.js'
 import { useBusyIndicator } from '../lib/useBusyIndicator.js'
 import { isAmazonExportHeader } from '../lib/amazonDetect.js'
@@ -202,7 +203,7 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
   const [amazonSourceId, setAmazonSourceId] = useState(null)
   const [profiles, setProfiles] = useState([])
   const [accounts, setAccounts] = useState([])
-  const [categories, setCategories] = useState([])
+  const { categories, addCategory } = useCategories()
   const [loading, setLoading] = useState(false)
   const [batches, setBatches] = useState([])
   // A dropped file is matched and mapped against the saved sources and accounts, and both arrive with
@@ -329,7 +330,7 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
   // below, which call `openBatchDetail`.
   const { openBatchDetail, panelsNode } = useBatchDetailPanels({
     categories,
-    onAddCategory: category => setCategories(prev => prev.some(existing => existing.id === category.id) ? prev : [...prev, category]),
+    onAddCategory: addCategory,
     // Reconcile the file card's "N to review" pill when the batch-detail panel reports how many rows
     // still need review after the user categorized/reviewed some inside it.
     onReviewCountChange: (batchId, count) => setBatches(prev => prev.map(batch => (
@@ -356,12 +357,11 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
       // exact-name and stem-match lookups below — otherwise the prior mapping silently
       // disappears the moment the user groups accounts on the Accounts page.
       api.getAccounts({ include_children: true }),
-      api.getCategories(),
+      loadCategories(),
       api.listBatches(),
-    ]).then(([p, a, c, b]) => {
+    ]).then(([p, a, , b]) => {
       setProfiles(p)
       setAccounts(a)
-      setCategories(c)
       setBatches(b)
       setInitialDataStatus('ready')
     }).catch(() => setInitialDataStatus('failed'))
@@ -370,16 +370,6 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
   useEffect(() => {
     setManualDraftRecord(loadSavedImportDraftRecord(dbInstanceId, preferenceSubjectId))
   }, [dbInstanceId, preferenceSubjectId])
-
-  // The Group Imported Categories workspace is App-level and can apply from another page; refresh our
-  // own categories copy when it does so the file-card counts and category mapping stay current.
-  useEffect(() => {
-    function onCategoriesChanged() {
-      api.getCategories().then(setCategories).catch(() => { })
-    }
-    window.addEventListener('luma:categories-changed', onCategoriesChanged)
-    return () => window.removeEventListener('luma:categories-changed', onCategoriesChanged)
-  }, [])
 
   const activeUploadProfile = useMemo(
     () => profiles.find(p => p.id === selectedUploadSource) || null,
@@ -2687,9 +2677,8 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
     navigate('/import-export/rule-suggestions')
   }
 
-  // The Group Imported Categories workspace's open/apply/delete logic now lives in
-  // ImportedCategoryWorkspaceContext (App-level). This page keeps a categories-changed listener (below)
-  // so its own `categories` copy refreshes after the workspace applies from anywhere.
+  // The Group Imported Categories workspace's open/apply/delete logic lives in
+  // ImportedCategoryWorkspaceContext (App-level); it reloads the shared category list this page shows.
 
   async function updateBatchImportedCategoryUsage(batchId, nextValue) {
     const existingBatch = batches.find(batch => batch.id === batchId)
@@ -2708,12 +2697,8 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
         imported_category_owner_ids: normalizedSettings.owner_ids,
         imported_category_unassigned_account_tokens: normalizedSettings.unassigned_account_tokens,
       })
-      const [nextBatches, nextCategories] = await Promise.all([
-        api.listBatches(),
-        api.getCategories(),
-      ])
+      const [nextBatches] = await Promise.all([api.listBatches(), reloadCategories()])
       setBatches(nextBatches)
-      setCategories(nextCategories)
     } catch (error) {
       setBatches(await api.listBatches())
       setNoticeDialog({
@@ -2870,12 +2855,8 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
         imported_category_owner_ids: normalizedSettings.owner_ids,
         imported_category_unassigned_account_tokens: normalizedSettings.unassigned_account_tokens,
       })
-      const [nextBatches, nextCategories] = await Promise.all([
-        api.listBatches(),
-        api.getCategories(),
-      ])
+      const [nextBatches] = await Promise.all([api.listBatches(), reloadCategories()])
       setBatches(nextBatches)
-      setCategories(nextCategories)
       setBatchImportedCategorySettingsDialog(null)
     } catch (error) {
       setBatches(await api.listBatches())
@@ -3003,7 +2984,7 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
                   setAddingStarterCats(true)
                   try {
                     await api.generateStarterSet({ include_leaves: true })
-                    await api.getCategories().then(setCategories).catch(() => { })
+                    await reloadCategories()
                     setStarterPromptDismissed(true)
                   } catch {
                     // Leave the prompt up so the user can retry.
@@ -3906,7 +3887,7 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
         <StarterRulesDialog
           onClose={() => setShowStarterRules(false)}
           onAdded={() => {
-            api.getCategories().then(setCategories).catch(() => { })
+            reloadCategories()
             setStarterPromptDismissed(true)
           }}
         />

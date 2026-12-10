@@ -31,6 +31,7 @@ from backend.services.providers import (
     set_provider_config,
     supported_providers,
 )
+from backend.services.providers.base import ProviderCredentialRejected
 from backend.services.providers.config import (
     clear_provider_config,
     list_connections,
@@ -580,6 +581,16 @@ def refresh_accounts(provider: str, body: RefreshAccountsRequest, request: Reque
         })
     try:
         accounts = get_adapter(provider).fetch_accounts(app_config, credential)
+    except ProviderCredentialRejected as exc:
+        # Flagged as a sync's rejection is (`routers/sync.py`), so the card reads "reconnect needed"
+        # whichever request was the first to be refused.
+        message = f"The provider no longer accepts this connection's credential: {exc}"
+        with get_db() as conn:
+            conn.execute("UPDATE connection SET reauth_required = 1 WHERE id = ?", (row["id"],))
+        connection_log.record_event(event=connection_log.REFRESH_ACCOUNTS, provider=provider,
+                                    connection_id=row["id"], institution=row["institution"], error=message,
+                                    detail=connection_log.error_detail(exc))
+        raise HTTPException(status_code=409, detail={"code": "reauth_required", "message": message})
     except Exception as exc:
         message = f"Could not fetch accounts from the provider: {exc}"
         connection_log.record_event(event=connection_log.REFRESH_ACCOUNTS, provider=provider,
