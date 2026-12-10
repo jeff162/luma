@@ -2463,9 +2463,11 @@ def _is_subsequence(short: str, long: str) -> bool:
 def _token_represented(token: str, known: set[str]) -> bool:
     """Whether a token is already conveyed by `known` — exactly, or as a plain abbreviation of a known
     token (or vice versa): the shorter is a subsequence of the longer, ≥4 chars, with ≥2 chars dropped.
-    That folds MKTPLACE↔MARKETPLACE together without collapsing a one-letter substitution (RIDER/RIVER)
-    or a plural (BLUE/BLUES), which a looser fuzzy-ratio match would. Best-effort: it only aims to catch
-    the common near-duplicate phrasings — an unusual case slipping through and being kept is harmless."""
+    Only identifier tokens reach it (`_fold_charge_detail`), so what it folds together is one reference
+    written two ways — 1129988776 conveys the 9988776 of 112-9988776 — without collapsing a one-character
+    substitution or one extra character, which a looser fuzzy-ratio match would. Best-effort: it only aims
+    to catch the common near-duplicate phrasings — an unusual case slipping through and being kept is
+    harmless."""
     if token in known:
         return True
     for k in known:
