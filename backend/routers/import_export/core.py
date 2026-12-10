@@ -3842,8 +3842,8 @@ class _RowImporter:
                 "UPDATE txn SET is_pending = 0, amount = ?, content_hash = ?, import_batch_id = ? WHERE id = ?",
                 (incoming.amount, new_hash, self.run.batch_id, held["id"]),
             )
-            for key in [key for key, value in self.pending_rows.items() if value["id"] == held["id"]]:
-                del self.pending_rows[key]
+            # The settled row stays in `pending_rows`: `claim` marked it claimed, and `_refuted` refuses a claimed
+            # row to every later step of this import, so nothing can settle it again.
             self.run.imported += 1
             self.run.row_results.append({"row": incoming.row_num, "status": "imported"})
         else:
