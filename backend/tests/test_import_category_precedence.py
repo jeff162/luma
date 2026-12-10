@@ -90,7 +90,11 @@ class ImportCategoryPrecedenceTests(unittest.IsolatedAsyncioTestCase):
                 )
         return leaf_id
 
-    async def _run_import(self, csv_text, account_map, *, use_imported_categories=True, apply_categorization=True):
+    async def _run_import(self, csv_text, account_map, *, use_imported_categories=True, apply_categorization=True,
+                          category_assignments=None):
+        column_map = {"date": "Date", "description": "Description", "account": "Account", "amount": "Amount", "category": "Category"}
+        if category_assignments is not None:
+            column_map["category_assignments"] = category_assignments
         config = {
             "filename": "fixture.csv",
             "profile_id": None,
@@ -98,7 +102,7 @@ class ImportCategoryPrecedenceTests(unittest.IsolatedAsyncioTestCase):
             "account_map": account_map,
             "skip_accounts": [],
             "new_accounts": None,
-            "column_map": {"date": "Date", "description": "Description", "account": "Account", "amount": "Amount", "category": "Category"},
+            "column_map": column_map,
             "date_format": "%Y-%m-%d",
             "amount_convention": "single_signed",
             "skip_rows": 0,
@@ -216,6 +220,51 @@ class ImportCategoryPrecedenceTests(unittest.IsolatedAsyncioTestCase):
                 ).fetchone())
         self.assertEqual(row["display_name"], "Canonical Coffee")    # rename applied at import
         self.assertEqual(row["merchant_name"], "ZZQX MERCHANT 001")  # raw description kept on merchant_name
+
+    async def test_a_mapped_file_label_wins_over_a_rule_whose_rename_and_tags_still_apply(self):
+        # Step 1 of the precedence: a label the user mapped on the review screen is set by hand, so a
+        # matching rule keeps off the category while its rename and tags still land. A mapping to a
+        # category that no longer exists is dropped before the rows are read, and the rule then decides.
+        account_id = self._insert_account("Checking")
+        rule_cat_id = self._add_rule("RuleCat", "zzqx", clean_name="Canonical Coffee")
+        mapped_cat_id = self._add_rule("MappedCat", "never-matches-qqvv")
+        tag_id = str(uuid.uuid4())
+        with self._use_db_path(), get_db() as conn:
+            rule_id = conn.execute(
+                "SELECT id FROM category_rule WHERE category_id = ?", (rule_cat_id,)).fetchone()["id"]
+            conn.execute("INSERT INTO tag (id, name, color) VALUES (?, 'Morning', '#888')", (tag_id,))
+            conn.execute("INSERT INTO rule_tag (rule_id, tag_id) VALUES (?, ?)", (rule_id, tag_id))
+
+        await self._run_import(
+            "\n".join([
+                "Date,Description,Account,Amount,Category",
+                "2026-01-02,ZZQX MERCHANT 001,Checking,4.50,Treats",
+                "2026-01-03,ZZQX MERCHANT 002,Checking,5.50,Gone",
+            ]),
+            {"Checking": account_id},
+            use_imported_categories=False,
+            category_assignments={"Treats": mapped_cat_id, "Gone": "no-such-category"},
+        )
+
+        with self._use_db_path(), get_db() as conn:
+            rows = {
+                r["raw_name"]: dict(r) for r in conn.execute(
+                    "SELECT t.raw_name, t.category_id, t.category_source, t.category_overridden, t.display_name, "
+                    "       (SELECT group_concat(tag_id) FROM txn_tag WHERE txn_id = t.id) AS tags "
+                    "FROM txn t"
+                ).fetchall()
+            }
+        mapped = rows["ZZQX MERCHANT 001"]
+        self.assertEqual(mapped["category_id"], mapped_cat_id)
+        self.assertEqual(mapped["category_source"], "manual")
+        self.assertEqual(mapped["category_overridden"], 1)
+        self.assertEqual(mapped["display_name"], "Canonical Coffee")
+        self.assertEqual(mapped["tags"], tag_id)
+        stale = rows["ZZQX MERCHANT 002"]
+        self.assertEqual(stale["category_id"], rule_cat_id)
+        self.assertEqual(stale["category_source"], "rule")
+        self.assertEqual(stale["category_overridden"], 0)
+        self.assertEqual(stale["tags"], tag_id)
 
     async def test_undo_removes_label_categories_the_import_created_however_many_rows_use_them(self):
         # A label category the import mints belongs to that batch until something else claims it, so undo

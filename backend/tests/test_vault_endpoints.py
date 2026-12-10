@@ -709,5 +709,146 @@ class VaultProofEndpointTests(unittest.TestCase):
             )
 
 
+class VaultSlotEndpointTests(unittest.TestCase):
+    """The endpoints that change how a member opens the vault: the status codes each dialog keys on, and
+    the identity boundary on a passkey that sets a passphrase."""
+
+    PRF = cs._b64e(b"\x09" * 32)
+    NEW_PASSPHRASE = "a-replacement-strong-passphrase"
+
+    def setUp(self):
+        cs.lock_all()
+        # One clock for the whole test, so each unlock attempt can step past the spacing from the last.
+        clock = limiter_clock()
+        self.clock = clock.__enter__()
+        self.addCleanup(clock.__exit__, None, None, None)
+
+    def tearDown(self):
+        cs.lock_all()
+
+    def _vault_with_passkey(self, client) -> str:
+        client.post("/api/auth/vault/set-passphrase", json={"passphrase": STRONG_PASSPHRASE})
+        r = client.post("/api/auth/vault/passkey/register", headers={"host": "localhost:8000"},
+                        json={"credential_id": "c1", "prf_output": self.PRF, "prf_salt": "salt", "label": "Laptop"})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["passkey"]["slot_id"]
+
+    def _set_passphrase_with_passkey(self, client, *, credential_id="c1", prf_output=None, new_passphrase=None):
+        return client.post("/api/auth/vault/passkey/set-passphrase", json={
+            "credential_id": credential_id,
+            "prf_output":    prf_output or self.PRF,
+            "new_passphrase": new_passphrase or self.NEW_PASSPHRASE,
+        })
+
+    def _unlock_status(self, client, passphrase: str) -> int:
+        client.post("/api/auth/vault/lock")
+        self.clock.advance(attempt_limiter.MIN_SPACING_SECONDS)
+        return client.post("/api/auth/vault/unlock", json={"passphrase": passphrase}).status_code
+
+    def test_a_passkey_replaces_the_passphrase(self):
+        with api_client() as (client, _):
+            self._vault_with_passkey(client)
+            client.post("/api/auth/vault/lock")
+            r = self._set_passphrase_with_passkey(client)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertTrue(r.json()["user"]["vault_unlocked"])
+            self.assertEqual(200, self._unlock_status(client, self.NEW_PASSPHRASE))
+            self.assertEqual(400, self._unlock_status(client, STRONG_PASSPHRASE))
+
+    def test_a_passkey_that_cannot_set_the_passphrase_says_why(self):
+        with api_client() as (client, _):
+            self._vault_with_passkey(client)
+            wrong_prf = self._set_passphrase_with_passkey(client, prf_output=cs._b64e(b"\x0a" * 32))
+            unknown = self._set_passphrase_with_passkey(client, credential_id="not-registered")
+            weak = self._set_passphrase_with_passkey(client, new_passphrase="shortpass")
+            self.assertEqual((wrong_prf.status_code, wrong_prf.json()["detail"]["code"]), (400, "bad_passkey"))
+            self.assertEqual(unknown.status_code, 409, unknown.text)
+            self.assertEqual((weak.status_code, weak.json()["detail"]["code"]), (400, "weak_passphrase"))
+            self.assertEqual(200, self._unlock_status(client, STRONG_PASSPHRASE))
+
+    def test_a_passkey_belonging_to_another_user_is_refused_when_setting_a_passphrase(self):
+        # The same boundary as the passkey unlock: the credential opens its owner's slot, so honouring it
+        # would leave the signed-in user operating the vault as somebody else.
+        with api_client() as (client, _):
+            self._vault_with_passkey(client)
+            other = client.post("/api/auth/identities", json={"name": "Other"}).json()["identity"]["id"]
+            client.post("/api/auth/select-identity", json={"user_id": other})
+            r = self._set_passphrase_with_passkey(client)
+            self.assertEqual(r.status_code, 403, r.text)
+            self.assertFalse(client.get("/api/auth/status").json()["user"]["vault_unlocked"])
+            self.assertFalse(cs.is_unlocked(cdb.get_vault_slot_by_credential("c1")["user_id"]))
+
+    def test_re_enrolling_waits_for_another_member_to_approve(self):
+        with api_client() as (client, _):
+            owner = client.get("/api/auth/status").json()["user"]["id"]
+            client.post("/api/auth/vault/set-passphrase", json={"passphrase": STRONG_PASSPHRASE})
+            joiner = client.post("/api/auth/identities", json={"name": "Joiner"}).json()["identity"]["id"]
+            client.post("/api/auth/select-identity", json={"user_id": joiner})
+            client.post("/api/auth/vault/set-passphrase", json={"passphrase": self.NEW_PASSPHRASE})
+            client.post("/api/auth/select-identity", json={"user_id": owner})
+            client.post("/api/auth/vault/unlock", json={"passphrase": STRONG_PASSPHRASE})
+            slot_id = client.get("/api/auth/vault/access-requests").json()["requests"][0]["slot_id"]
+            client.post(f"/api/auth/vault/access-requests/{slot_id}/approve")
+
+            client.post("/api/auth/select-identity", json={"user_id": joiner})
+            weak = client.post("/api/auth/vault/reenrol", json={"new_passphrase": "shortpass"})
+            self.assertEqual((weak.status_code, weak.json()["detail"]["code"]), (400, "weak_passphrase"))
+            r = client.post("/api/auth/vault/reenrol", json={"new_passphrase": "a-remembered-strong-passphrase"})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertTrue(r.json()["user"]["vault_access_pending"])
+
+    def test_re_enrolling_that_nobody_could_approve_or_that_is_not_needed_is_refused(self):
+        with api_client() as (client, _):
+            client.post("/api/auth/vault/set-passphrase", json={"passphrase": STRONG_PASSPHRASE})
+            unneeded = client.post("/api/auth/vault/reenrol", json={"new_passphrase": self.NEW_PASSPHRASE})
+            client.post("/api/auth/vault/lock")
+            alone = client.post("/api/auth/vault/reenrol", json={"new_passphrase": self.NEW_PASSPHRASE})
+        self.assertEqual(unneeded.status_code, 400, unneeded.text)
+        self.assertEqual((alone.status_code, alone.json()["detail"]["code"]), (409, "no_one_can_grant"))
+
+    def test_a_passkey_is_removed_but_never_the_last_way_in(self):
+        with api_client() as (client, _):
+            passkey_slot = self._vault_with_passkey(client)
+            user_id = client.get("/api/auth/status").json()["user"]["id"]
+            passphrase_slot = cdb.get_vault_slot(user_id, "passphrase")["id"]
+
+            removed = client.delete(f"/api/auth/vault/passkey/{passkey_slot}")
+            self.assertEqual(removed.status_code, 200, removed.text)
+            self.assertEqual(removed.json()["user"]["vault_passkeys"], [])
+            last = client.delete(f"/api/auth/vault/passkey/{passphrase_slot}")
+            self.assertEqual(last.status_code, 400, last.text)
+            self.assertEqual(200, self._unlock_status(client, STRONG_PASSPHRASE))
+
+    def test_removing_a_passkey_needs_recent_proof_and_your_own_slot(self):
+        with api_client() as (client, _):
+            passkey_slot = self._vault_with_passkey(client)
+            VaultProofEndpointTests._lapse_proof()
+            lapsed = client.delete(f"/api/auth/vault/passkey/{passkey_slot}")
+            self.assertEqual((lapsed.status_code, lapsed.json()["detail"]["code"]), (403, "proof_required"))
+
+            other = client.post("/api/auth/identities", json={"name": "Other"}).json()["identity"]["id"]
+            client.post("/api/auth/select-identity", json={"user_id": other})
+            self.assertEqual(client.delete(f"/api/auth/vault/passkey/{passkey_slot}").status_code, 400)
+            self.assertIsNotNone(cdb.get_vault_slot_by_id(passkey_slot))
+
+    def test_the_recovery_code_is_discarded_without_a_replacement(self):
+        with api_client() as (client, _):
+            client.post("/api/auth/vault/set-passphrase", json={"passphrase": STRONG_PASSPHRASE})
+            client.post("/api/auth/vault/recovery-code")
+            r = client.delete("/api/auth/vault/recovery-code")
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertFalse(r.json()["user"]["vault_has_recovery_code"])
+            self.assertEqual(client.delete("/api/auth/vault/recovery-code").status_code, 400)
+
+    def test_discarding_the_recovery_code_needs_recent_proof(self):
+        with api_client() as (client, _):
+            client.post("/api/auth/vault/set-passphrase", json={"passphrase": STRONG_PASSPHRASE})
+            client.post("/api/auth/vault/recovery-code")
+            VaultProofEndpointTests._lapse_proof()
+            r = client.delete("/api/auth/vault/recovery-code")
+            self.assertEqual((r.status_code, r.json()["detail"]["code"]), (403, "proof_required"))
+            self.assertTrue(client.get("/api/auth/status").json()["user"]["vault_has_recovery_code"])
+
+
 if __name__ == "__main__":
     unittest.main()

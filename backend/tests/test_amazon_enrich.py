@@ -573,6 +573,19 @@ class AmazonOrdersTests(unittest.TestCase):
         self.assertEqual(result["survivor_id"], survivor)
         self.assertEqual(self._folded_detail(survivor), ["AMAZON MKTPLACE ORDER 112-9988776"])
 
+    def test_merge_drops_a_copy_whose_reference_is_the_survivors_written_differently(self):
+        # The same order reference without its hyphen: 9988776 survives inside 1129988776, so the copy
+        # carries nothing the survivor lacks and is not folded in as a novel reference.
+        survivor, loser = str(uuid.uuid4()), str(uuid.uuid4())
+        self._insert_charge(survivor, "AMAZON MKTPLACE PMTS ORDER 112-9988776 SEATTLE")   # richest → kept
+        self._insert_charge(loser, "AMAZON 1129988776")
+        with self._use_db_path(), get_db() as conn:
+            applied = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = merge_duplicate_charges(conn, applied["link_id"])
+        self.assertEqual(result["survivor_id"], survivor)
+        self.assertIsNotNone(self._txn(loser)["trashed_at"])
+        self.assertEqual(self._folded_detail(survivor), [])
+
     def test_merge_drops_a_generic_descriptor_with_new_words(self):
         # The losing copy adds new *words* (NA, PAYMENTS) but no distinguishing identifier — a generic
         # Amazon payment descriptor. It's dropped as noise, not folded in, even though the words are new.

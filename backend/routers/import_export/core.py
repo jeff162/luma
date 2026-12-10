@@ -3720,7 +3720,10 @@ def run_import_parsed(
                 {"account_id": acc["id"], "count": 0, "coverage_dates": set()},
             )
             if not batch_account_stat.get("account_id"):
-                batch_account_stat["account_id"] = acc["id"]
+                # Considered to be unreachable: the entry is created just above from `acc["id"]`, an
+                # account's primary key, and a source value resolves to one account for the whole file.
+                # Raised rather than patched over so that reaching it leaves a stack trace to explain how.
+                raise RuntimeError(f"Import coverage entry for source value {csv_val!r} has no account")
             batch_account_stat["coverage_dates"].add(parsed_date)
 
             source_txn_id = str(row.get(col.transaction_id, "")).strip() if col.transaction_id else ""

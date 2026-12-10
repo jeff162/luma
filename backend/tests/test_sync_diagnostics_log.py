@@ -103,7 +103,7 @@ class SyncDiagnosticsLogTests(unittest.TestCase):
     # ---- helpers ---------------------------------------------------------
 
     @contextmanager
-    def _driven_sync(self, *, pages=None, adapter=None, connection_id=None):
+    def _driven_sync(self, *, pages=None, adapter=None, connection_id=None, adapter_error=None):
         """`run_sync` with the provider seam mocked and the clock pinned. Developer options are left at
         their default (off) throughout — that is the condition every assertion here depends on."""
         if adapter is None:
@@ -113,7 +113,7 @@ class SyncDiagnosticsLogTests(unittest.TestCase):
                 mock.patch.object(sync_module.crypto_service, "is_unlocked", return_value=True), \
                 mock.patch.object(sync_module.crypto_service, "decrypt_connection_credential", return_value="tok"), \
                 mock.patch.object(sync_module, "resolve_app_config", return_value={"client_id": "x", "secret": "y"}), \
-                mock.patch.object(sync_module, "get_adapter", return_value=adapter), \
+                mock.patch.object(sync_module, "get_adapter", return_value=adapter, side_effect=adapter_error), \
                 mock.patch.object(sync_module, "date", _FrozenDate):
             yield sync_module.run_sync(days=0, connection_id=connection_id or self.CONNECTION_ID,
                                        request=request)
@@ -205,6 +205,30 @@ class SyncDiagnosticsLogTests(unittest.TestCase):
         rows = self._log_rows()
         self.assertEqual(len(rows), 1)
         self.assertIn("provider exploded", rows[0]["error"])
+
+    def test_a_provider_with_no_app_credentials_is_recorded_and_skipped(self):
+        with mock.patch.object(sync_module, "resolve_app_config", return_value=None):
+            with self._use_db_path(), \
+                    mock.patch.object(sync_module.crypto_service, "is_unlocked", return_value=True), \
+                    mock.patch.object(sync_module, "get_adapter", return_value=_FakeAdapter()):
+                result = sync_module.run_sync(
+                    days=0, connection_id=self.CONNECTION_ID,
+                    request=SimpleNamespace(state=SimpleNamespace(user={"id": "u1"})))
+        self.assertEqual(result["added"], 0)
+        [row] = self._log_rows()
+        self.assertEqual(row["error"], "no configured app credentials")
+        with self._use_db_path(), get_db() as conn:
+            stored = conn.execute("SELECT last_sync_error FROM connection WHERE id = ?",
+                                  (self.CONNECTION_ID,)).fetchone()
+        self.assertEqual(stored["last_sync_error"], "This data provider has no configured app credentials.")
+
+    def test_a_connection_whose_provider_is_unknown_is_recorded_and_skipped(self):
+        from backend.services.providers import UnknownProviderError
+
+        with self._driven_sync(adapter_error=UnknownProviderError("no adapter registered for provider 'x'")):
+            pass
+        [row] = self._log_rows()
+        self.assertEqual(row["error"], "unknown provider: no adapter registered for provider 'x'")
 
     def test_what_the_provider_said_is_kept_beside_the_readable_error(self):
         # The row's error is the reworded message; the provider's own body rides in `detail`, for the
