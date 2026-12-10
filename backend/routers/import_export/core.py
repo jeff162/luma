@@ -3649,6 +3649,10 @@ class _RowReader:
 def _record_skipped_row(run: _ImportRun, skipped: _SkippedRow, row: dict, headers: list, col: ColumnMap) -> None:
     """Count a skipped row and report it where its kind is reported."""
     run.skipped += 1
+    # A dated row counts toward the file's terminal date whether or not it is imported: the source reached
+    # that date, so the days before it are no less complete for the row being refused.
+    if skipped.date:
+        run.note_terminal_date(skipped.date)
     if skipped.status == "currency":
         run.currency_rows.append(_rejected_row_entry(
             skipped.row_num, CURRENCY_REJECTION_KIND, skipped.reason, row, headers, col,
@@ -3660,8 +3664,6 @@ def _record_skipped_row(run: _ImportRun, skipped: _SkippedRow, row: dict, header
             date=skipped.date, amount=skipped.amount,
         ))
     elif skipped.status == "skipped_account":
-        # Counted toward the file's terminal date, as a transaction is and a refused row is not.
-        run.note_terminal_date(skipped.date)
         run.skip_counts[skipped.csv_val] = run.skip_counts.get(skipped.csv_val, 0) + 1
         # Captured only up to what can be stored: skipping an account in a large file drops
         # thousands of rows, and building a cell dict for each one to discard it at the cap

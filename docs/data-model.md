@@ -2075,7 +2075,9 @@ and never removed, since it carries the coverage claim.
 ### Coverage has two shapes
 
 - **A file** stores its trusted window and terminal date per source account label on
-  `import_batch_account`.
+  `import_batch_account`. The terminal date is the newest date on any dated row in the file, including
+  rows the import leaves out (a refused currency, a $0 placeholder, a skipped account): the source reached
+  that date whether or not the row is imported.
 - **A connection** stores `coverage_start_date` / `coverage_through_date` on `connection_account`. A
   cursor delta is a set of rows, not a date range, so only the chain of cursor plus
   `initial_sync_complete` can carry a claim.

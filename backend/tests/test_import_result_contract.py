@@ -325,6 +325,37 @@ class ImportResultContractTests(unittest.TestCase):
         self.assertEqual((result["trailing_error_start_row"], result["trailing_error_count"]), (4, 7))
         self.assertFalse(result["invalid_rows_suspected"])
 
+    def test_a_pending_row_settles_against_one_earlier_in_the_same_file(self):
+        text = "\n".join([
+            HEADER,
+            "2026-02-17,QWZX TAXI RIDE,Card,-7.00,,,,Pending",
+            "2026-02-17,QWZX TAXI RIDE,Card,-8.40,,,,Posted",
+        ]) + "\n"
+        result = self._import(text, filename="taxi.csv")
+        with get_db(str(self.db_path)) as conn:
+            rows = [tuple(r) for r in conn.execute(
+                "SELECT amount, is_pending FROM txn WHERE raw_name = 'QWZX TAXI RIDE'")]
+        self.assertEqual((result["imported"], rows), (2, [(8.4, 0)]))
+
+    def test_a_row_left_out_on_the_newest_date_still_sets_the_terminal_date(self):
+        for label, imported, refused in (
+            ("foreign currency", "2026-02-10,QWZX GROCER ONE,Checking,-55.10,,,,Posted",
+             "2026-02-20,QWZX EURO SHOP,Checking,-12.00,,,EUR,Posted"),
+            ("$0 placeholder", "2026-02-11,QWZX GROCER TWO,Checking,-12.40,,,,Posted",
+             "2026-02-20,QWZX PLACEHOLDER,Checking,0.00,,,,Posted"),
+            ("skipped account", "2026-02-12,QWZX GROCER THREE,Checking,-8.00,,,,Posted",
+             "2026-02-20,QWZX OLD CARD BUY,Old Card,-9.99,,,,Posted"),
+        ):
+            with self.subTest(label):
+                text = "\n".join([HEADER, imported, refused]) + "\n"
+                result = self._import(text, filename=f"{label}.csv", skip_accounts=["Old Card"])
+                self.assertEqual((result["imported"], result["skipped"]), (1, 1))
+                with get_db(str(self.db_path)) as conn:
+                    terminal = conn.execute(
+                        "SELECT terminal_date FROM import_batch_account WHERE batch_id = ? AND csv_value = 'Checking'",
+                        (result["batch_id"],)).fetchone()["terminal_date"]
+                self.assertEqual(terminal, "2026-02-20")
+
 
 if __name__ == "__main__":
     unittest.main()
