@@ -86,9 +86,7 @@ Where a checkout started with the scripts differs from a downloaded build:
   port, naming it, where a downloaded build moves to a free one.
 - **Configuration.** `.env` is read from the top of the checkout. The start scripts and
   `vite.config.js` read it directly for their ports, so `LUMA_ENV_FILE` redirects the backend only.
-- **Data.** The data directory defaults to the folder the backend is started from, and a recorded
-  database path is not adopted as a packaged build adopts it (*Where the data lives, and how the app
-  decides*).
+- **Data.** The data directory defaults to the folder the backend is started from.
 - **Identifying it.** There is no build stamp, and the data-location line in the navigation pane is on
   by default (*Diagnosing a running instance*).
 - **Stopping it.** The in-app *Shut down Luma* is not offered, because the launcher is what registers
@@ -99,7 +97,8 @@ Where a checkout started with the scripts differs from a downloaded build:
 
 **A checkout can serve a network, without the name.** Given a wider `BACKEND_HOST`, the backend is the
 direct form described under *LAN server*, run from a checkout: plain HTTP, the same refusals, and no
-advertised name, since that belongs to the launcher.
+advertised name, since that belongs to the launcher. A wider `FRONTEND_HOST` does the same for the
+development server.
 
 ## Logs
 
@@ -178,7 +177,8 @@ visit only.
   latter, as *Thumbprint*.
 - **Comparing a fingerprint is offered in Settings → Server certificate, not on the sign-in
   screen**, since only a page reached over an already-trusted connection can be believed about it. The
-  sign-in screen links to the hand-out only.
+  sign-in screen offers the download with the fingerprints beside it, to compare against one read from
+  the server itself.
 - **The server remembers the first fingerprint it sees.** Caddy mints a new authority if its data
   directory is lost; a changed fingerprint then raises a task that stands until an administrator accepts
   the change, and every device needs the new certificate.
@@ -197,8 +197,9 @@ Neither surface appears on an installation with no proxy certificate to hand out
 (`--caddyfile`, `--systemd-unit`; `backend/server_setup.py` has why). So a change to `MDNS_NAME` or
 `FRONTEND_PORT` means printing the site file again, and moving the folder means printing the unit
 again. The session cookie is marked `Secure` whenever it is set over HTTPS, so nothing has to be set for
-it. A name the server is reached by other than its `.local` one, an IP address or a single label (a
-router's `.lan` name, an owned domain) has to be listed in `ALLOWED_HOSTS`, or requests to it are refused.
+it. A name the server is reached by has to be listed in `ALLOWED_HOSTS`, or requests to it are refused,
+unless it is an IP address, a single label, or ends in a suffix no public DNS serves (`.local`,
+`.localhost`, `.home.arpa`, `.internal`); a router's `.lan` name and an owned domain need listing.
 
 What the two files rely on, for a proxy or supervisor other than these:
 
@@ -288,8 +289,10 @@ that.** The application listens on the host's loopback, where the proxy reaches 
 is a loopback client; the name is advertised at the host's own address; and the proxy's root certificate
 is fetched from its admin API, a socket in a volume the two share, so that no other program on the host
 can reach it. The application behaves exactly as it does outside a
-container, so the *LAN server* section describes this shape too; the image's `RUNNING_IN_CONTAINER`
-is read only to say so in Settings → About → **Copy details**.
+container, so the *LAN server* section describes this shape too. The image's `RUNNING_IN_CONTAINER`
+changes only what the application says about itself: Settings → About → **Copy details** names the
+container, and the page shown when the databases do not belong together gives `docker compose`
+commands.
 
 - **A third service runs first and exits**, writing the proxy's site file with `--caddyfile`, so the
   name the proxy certifies is the name the application advertises without either being typed twice.
@@ -336,6 +339,8 @@ setting is given, in which case it is confined the same way.
   mount. Any other folder has to be mounted, and the root is named by its path inside the container: a
   `volumes:` line such as `/home/sam/statements:/statements` beside `./data:/data`, with
   `WATCH_FOLDER_ROOTS=/statements`.
+- **A backup carries the paths of the machine it came from**, so restoring onto a *different* instance
+  switches every watched folder off while keeping its path visible, until each is confirmed or cleared.
 
 ## Where the data lives, and how the app decides
 
@@ -347,15 +352,17 @@ a second installation wants a second directory rather than a path per file.
 | `luma-data.db` | the ledger | — |
 | `luma-control.db` | users, sessions, and the credential vault | — |
 | `documents/` | attached documents, one file per attachment (`services/documents.py`) | yes |
+| `imports/` | the folder a data source may always watch (*Watched folders on a server*) | yes |
+| `.restore-staging-*.zip` | an uploaded backup, kept until its restore has written every document; deleting it strands a restore that has not finished | yes |
 | `luma.log`, `luma.log.1` | the server's own log, read by Settings → **Error log** | yes |
 | `luma-desktop.log` | startup output where there is no terminal | no |
 | `luma-desktop.lock` | the port of an instance the launcher (`backend/desktop.py`) started | no |
 | `proxy.log` | output of a proxy the server runs itself | no |
 | `proxy-admin.sock` | the admin API of a proxy the server runs itself, on Linux and macOS, while it runs | no |
 
-**The last column is the split `DB_PATH` makes.** Attached documents and `luma.log` are placed beside the
-*data database*, so a per-file override takes them with it; the launcher's files stay in `DATA_DIR`. On
-an install that uses the override, only the database's directory holds the documents.
+**The last column is the split `DB_PATH` makes.** Attached documents, `imports/` and `luma.log` are
+placed beside the *data database*, so a per-file override takes them with it; the launcher's files stay
+in `DATA_DIR`. On an install that uses the override, only the database's directory holds the documents.
 
 **A manual copy needs `.backup`, not `cp`.** Both databases run in WAL mode, so each has `-wal` and `-shm`
 files beside it while the app is open, and copying the `.db` alone yields a copy quietly missing recent
@@ -373,8 +380,10 @@ cannot be set from inside the app. The registry in `backend/app_config.py` is th
 which only the development server reads.
 
 **The per-file overrides are permanent, not a deprecation.** `DB_PATH` and `CONTROL_DB_PATH` are the only
-way to reach a database that does not use the default name. Removing them would silently create empty
-databases beside data that still exists, which presents as total data loss.
+way to reach a database that does not use the default name, which is what test scripts and installations
+older than `DATA_DIR` need. They are not in `env_example.txt`, since a new installation has no use for
+them. Removing them would silently create empty databases beside data that still exists, which presents
+as total data loss.
 
 **Two installations on one host** need a distinct data directory and a distinct port each. The cookie
 name is seeded from the control-database path, so the two do not sign each other out.
@@ -386,12 +395,6 @@ minted per control database, but `APP_NAME=Luma Demo` is what makes the list rea
 (`APP_NAME=<red>Luma Demo`) also shows the name in that colour in the navigation pane, for telling the two
 apart at a glance; the colour is not part of the name.
 `security-model.md` → *Passkeys and the second factor* covers the labelling rules themselves.
-
-**A watched import folder is a directory on the server, not on the browser's machine.** The backend
-resolves the path, so on a LAN server it is a folder on the server, and in a container it has to be a
-**mounted volume** or it names nothing. It is the operator's to place, deliberately not inside the data
-directory. A backup carries the paths of the machine it came from, so restoring onto a *different*
-instance switches every watched folder off while keeping its path visible.
 
 **A packaged copy resolves its data directory from how it was distributed, not from its OS** — portable
 keeps it beside the executable, installed uses the per-OS user-data directory (`releasing.md` for which
@@ -505,7 +508,7 @@ perimeter*.
 | The connection sync log (**Sync log** on Accounts → Connections, for everything or on one provider's card) | what a data source did, and why a sync, connect or disconnect failed |
 | `luma-desktop.log` | startup output where there is no terminal |
 | `luma.log`, read by Settings → **Error log** | what went wrong in a running server, with tracebacks, in any topology |
-| Settings → **Database** | whether either database file is damaged, the space each uses table by table, and compacting the data file |
+| Settings → **Database Maintenance** | whether either database file is damaged, the space each uses table by table, and compacting the data file |
 
 **"Which database is this?" is a real question on a machine running more than one copy**, and nothing
 else on screen distinguishes a checkout pointed at a restored backup from one pointed at real data. The
@@ -522,7 +525,7 @@ between two releases. `luma --version`, the **Build** row in Settings → About 
 `foreign_key_check`, against both databases, through a read-only connection. It says whether a file is
 damaged and whether a row refers to one that is gone, never whether the ledger is coherent. At ledger
 scale it takes about a tenth of a second, so it runs on demand and is never backgrounded. It is an
-administrator's, like the rest of Settings → Database, because a repair or a compaction locks a database
+administrator's, like the rest of Settings → Database Maintenance, because a repair or a compaction locks a database
 for everyone.
 
 **It runs at the two moments a damaged file does the most harm.** Before every backup, because a row
@@ -554,7 +557,7 @@ the section names the folder and the user the server runs as.
   merged account — all read as `ok`. A green diagnostic that implies more than it checked is worse than
   no diagnostic.
 - **Per-table sizes come from SQLite's `dbstat` table, which not every build of SQLite includes.** Where
-  it is missing, Settings → Database lists row counts only and says so.
+  it is missing, Settings → Database Maintenance lists row counts only and says so.
 - **SQLite's own salvage (`.recover`) lives in the `sqlite3` command-line program**, not in Python's
   `sqlite3` module, so a file damaged past a rebuild of its indexes cannot be salvaged from inside the
   app. A backup made from it carries every row the export can still read.

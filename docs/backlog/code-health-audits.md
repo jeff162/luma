@@ -16,7 +16,7 @@ Three passes to repeat every so often. None changes what users see:
 | Audit | Next scope |
 | --- | --- |
 | [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | the **backend**, a second pass; the frontend has had two |
-| [Doc conformance](#doc-conformance) (does the code do what a doc says) | the topic doc not yet covered, **`operations.md`**; `architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md` and `building-a-connector.md` are fully covered, and the read-path lock rule is held by a test over every GET route |
+| [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass starting with the doc changed most since its first |
 | [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | never run; the **page-load reads** first |
 
 Verify each change with `cd frontend && npm run lint` and `npm run build`, plus

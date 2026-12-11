@@ -2,7 +2,7 @@
 
 ## What it is
 
-Settings → Database can check that the database files are not damaged. It cannot tell whether the data
+Settings → Database Maintenance can check that the database files are not damaged. It cannot tell whether the data
 in them still makes sense: a connection that will skip transactions after a restore, an import record
 that disagrees with the rows it imported, a mapping to an account that no longer stands on its own. Each
 of these passes the damage check and still gives wrong results. This project is a checker that looks for
