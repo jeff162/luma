@@ -61,8 +61,8 @@ two shapes hit several of them unchanged:
 The seam itself is described in [`architecture.md`](architecture.md) → *Data providers*. Subclass
 `ProviderAdapter` (`backend/services/providers/`) rather than duck-typing the two methods a caller happens to use. The sync loop
 reads capability declarations to decide how deep to fetch and whether a backfill finished, so a partial
-stand-in goes stale the moment the contract grows — silently, because an `AttributeError` inside the loop
-is swallowed by the per-connection error handler. Inheriting means each new declaration arrives with its
+stand-in goes stale the moment the contract grows, and the `AttributeError` surfaces only as a failed sync,
+because the per-connection error handler catches it. Inheriting means each new declaration arrives with its
 real default, or fails loudly where there deliberately is none.
 
 ## Capability declarations
@@ -81,7 +81,7 @@ otherwise learn by branching on `provider`:
 | `credential_needs_app_secret` | Whether a connection's credential is usable only together with the app-level secret. `True` means deleting the old app secret at the provider stops a copied database from reaching it, while each credential stays valid with the new secret, so a vault reset after an exposure leaves those connections connected instead of revoking them. Decide it from the provider's documentation on what each request must carry. |
 | `reissues_credential` | Whether `reissue_credential()` can swap a connection's credential for a new one, killing the old, with no re-authorization. `False` means responding to an exposure costs that connection a re-link. Decide it from the provider's documentation on how its credentials are deactivated. |
 | `stable_external_id` | Whether re-authorizing returns the **same** `external_id`. `False` means a re-link needs to be told which connection it replaces — see below. |
-| `routine_lookback_days` | How far a routine (non-backfill) sync reaches on a cursorless provider. |
+| `routine_lookback_days` | How far a routine (non-backfill) sync reaches on a cursorless provider that rides the default range pull. An adapter that keeps its own watermark, as SimpleFIN does, decides its own reach. |
 | `zero_amount_rows` | Whether $0 rows are kept or refused — see below. **No default.** |
 | `currency_scope` | Whether the provider states a currency per `"account"` or per `"transaction"` — see [Currency](#currency). **No default.** |
 | `offers_realtime_balances` | Whether `fetch_balances` can ask for a live balance rather than the provider's cached one. `True` puts a per-connection switch in the connection's settings — see [Balances](#balances). |
@@ -136,7 +136,7 @@ history re-walk, which is the expensive part.
 
 So a provider declaring `stable_external_id = False` gets the connect dialog's *"what is this
 connecting?"* question, and the answer travels as `adopt_connection_id`, which **re-points the surviving
-row** — swapping only `external_id` and `credential_enc` — rather than inserting and migrating. Nothing
+row** — swapping its handle and credential — rather than inserting and migrating. Nothing
 keyed to `connection_id` moves, which is why nothing keyed to it is lost.
 
 **The question is asked before the provider call, and that ordering is forced.** A claim or an exchange is
@@ -158,8 +158,8 @@ the headers, the rows keyed by them, a content hash, and the few things only the
 and `run_import_parsed` does everything after it, format-agnostic: account resolution, `ColumnMap`,
 amount and date parsing, duplicate detection, categorization, the batch/undo contract, the
 imported-category workspace. None of that learns what the file was. For CSV the front end is
-`parse_csv_text` (`decode → _detect_header_row_index → csv.DictReader`), and the preview and the import
-both call it, so the preview reads exactly the rows the import will — a preview that read different rows
+`parse_csv_text` (`_detect_header_row_index → csv.DictReader`, over text both callers decode the same
+way), and the preview and the import both call it, so the preview reads exactly the rows the import will — a preview that read different rows
 would be worse than none, because it is trusted. The second front end is the PayPal statement reader
 (`services/paypal_statement.py`), which turns a PDF into rows under fixed column names and so skips the
 mapping stage altogether (`routers/import_export/paypal_statement.py`).
@@ -187,12 +187,7 @@ naming because none of them announces itself — each fails as wrong data rather
 **What else only the front end can know.** Which source the rows come from (`source`) is what its
 declarations are read by — see [Zero-amount rows](#zero-amount-rows). Recognizing a source (`source_kind`) is decided where the
 file can be seen. A column's evidence role (below) is measured from a CSV, but a front end that cannot
-measure it — a month's statement is a handful of rows — declares it (`evidence_roles`). And a row can
-belong to another currency without saying so: a PayPal card deposit that paid for a payment in pounds is
-itself in dollars, so the front end names it (`currency_refusals`) and it is refused with the payment.
-Where the source also recorded the conversion that paid it, the front end restates the payment in the
-ledger's currency instead (`currency_conversions`, with the rows that recorded the conversion as
-`absorbed_rows`), and the deposit is then an ordinary leg.
+measure it — a month's statement is a handful of rows — declares it (`evidence_roles`).
 
 **Source recognition is a header-only sniff.** `sniff_paypal_activity(headers)` tests whether a marker
 set is a subset of the file's cleaned header keys — no row inspection, because the header is the stable
@@ -456,6 +451,14 @@ takes an optional currency column; a row it names in another currency is refused
 import's rejected rows, and an unmapped column means the whole file is in the ledger's currency. A new
 file importer whose format can mix currencies should do the same rather than import at face value.
 
+**Where the source also recorded what a foreign row cost in the ledger's currency, the row is restated
+at that amount rather than refused**, and the rows that recorded the conversion are not imported
+separately, since what they say is now on the row they paid for (`services/paypal_conversions.py`). A
+row that belongs to a foreign payment without stating a currency (a card deposit that funded it) goes
+with the payment: an ordinary leg when the payment is restated, refused with it otherwise, since imported
+alone it would pair away the card charge that is then the only record of the payment. Anything ambiguous
+is refused like any other foreign row.
+
 ## Balances
 
 An adapter reports each account's balance as the **household's position**: positive for money held,
@@ -707,8 +710,8 @@ request address that arrives from outside — a setup token the user pastes, an 
 credential read back out of the vault — could otherwise aim the server's own request anywhere, including an
 address on the private network, and an error message that quotes the reply turns that into a way to read
 it. SimpleFIN keeps its list in `SIMPLEFIN_BRIDGE_HOSTS` (the real-account Bridge and the demo one) and
-checks it at three points: before a claim is sent, before a returned access URL is stored, and inside
-`_http`, which every request passes through, so a future call that forgets its own check still cannot reach
+checks it before a claim is sent, before a returned access URL is stored, before a stored one is used,
+and inside `_http`, which every request passes through, so a future call that forgets its own check still cannot reach
 another host. The list is the place to extend if SimpleFIN moves or adds a server.
 
 **Redirects are refused, not followed.** A followed redirect carries the `Authorization` header to an address

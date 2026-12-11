@@ -23,6 +23,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- A Plaid sync that skips a transaction in another currency says so on the connection card, including a
+  single foreign charge in an account held in the ledger's currency, which was skipped without a word.
 - Amazon items files from AZAD 1.16.28 import again; that release split the price into unit and total
   price columns. Digital-order items, whose price AZAD writes twice, now get their price. A file from an
   AZAD release whose format Luma can't read is refused with a note naming the missing column instead of

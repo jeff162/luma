@@ -716,24 +716,26 @@ def _currency_warnings(conn, connection_id: str, unsupported: dict, ledger_curre
     messages, unmapped = [], []
     for r in rows:
         external_account_id = r["external_account_id"]
+        dropped = unsupported.get(external_account_id)
         # The stored currency where there is one, the pull's own finding otherwise — which covers an
         # account discovered mid-sync, or one whose stored value predates the column.
-        currency = (r["provider_currency"] or "").strip() or unsupported.get(external_account_id)
-        if not currency or currency_matches(ledger_currency, currency):
-            continue
+        stated = (r["provider_currency"] or "").strip() or dropped
         if r["mapping_mode"] in (None, "skip") or not r["account_id"]:
             # Nothing of an unmapped account is imported whatever its rows are denominated in, so the
             # stated currency is a fair note for the log under either scope.
-            unmapped.append(f"{external_account_id} ({currency})")
+            if stated and not currency_matches(ledger_currency, stated):
+                unmapped.append(f"{external_account_id} ({stated})")
             continue
         name = r["provider_name"] or external_account_id
         if not per_transaction:
-            messages.append(
-                f"{name} is held in {currency}, so its transactions were not imported — every amount in "
-                f"Luma is {ledger_currency}."
-            )
+            if stated and not currency_matches(ledger_currency, stated):
+                messages.append(
+                    f"{name} is held in {stated}, so its transactions were not imported — every amount in "
+                    f"Luma is {ledger_currency}."
+                )
             continue
-        dropped = unsupported.get(external_account_id)
+        # Only what this pull dropped. The account's stated currency is no guide here: one stated in the
+        # ledger's currency still carries the occasional foreign row, which is exactly the row to report.
         if dropped and not currency_matches(ledger_currency, dropped):
             messages.append(
                 f"Some {name} transactions are in {dropped}, so they were not imported — every amount "

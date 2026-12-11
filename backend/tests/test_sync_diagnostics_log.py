@@ -403,7 +403,12 @@ class SyncDiagnosticsLogTests(unittest.TestCase):
     def test_a_provider_that_states_currency_per_row_names_the_rows_not_the_account(self):
         # One foreign-currency charge in an otherwise dollar wallet. A per-transaction provider drops only
         # that row and the account keeps filling, so "held in GBP, so its transactions were not imported"
-        # — the account-level wording — told the user something false about everything else in it.
+        # — the account-level wording — told the user something false about everything else in it. The
+        # account is stated in dollars, as Plaid records it from its balances, so nothing about the account
+        # itself says a row was dropped.
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE connection_account SET provider_currency = 'USD' WHERE external_account_id = ?",
+                         (self.EXTERNAL_ACCOUNT_ID,))
         adapter = _FakeAdapter(pages=[{
             "added": [self._txn("usd-1")], "has_more": False, "update_status": _DONE,
             "unsupported_currency": {self.EXTERNAL_ACCOUNT_ID: "GBP"},
