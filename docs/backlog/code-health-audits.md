@@ -16,7 +16,7 @@ Three passes to repeat every so often. None changes what users see:
 | Audit | Next scope |
 | --- | --- |
 | [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | the **backend**, a second pass; the frontend has had two |
-| [Doc conformance](#doc-conformance) (does the code do what a doc says) | the topic docs not yet covered (**`scale-and-limits.md`**, `building-a-connector.md`, `operations.md`), and the read-path lock rule for GET routes that take a path parameter; `architecture.md`, `data-model.md` and `security-model.md` are fully covered |
+| [Doc conformance](#doc-conformance) (does the code do what a doc says) | the topic docs not yet covered (**`building-a-connector.md`**, `operations.md`); `architecture.md`, `data-model.md`, `security-model.md` and `scale-and-limits.md` are fully covered, and the read-path lock rule is held by a test over every GET route |
 | [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | never run; the **page-load reads** first |
 
 Verify each change with `cd frontend && npm run lint` and `npm run build`, plus
@@ -125,7 +125,8 @@ moved on), **UNVERIFIABLE** (say what would settle it).
 - **A claim about every route is checked over every route.** A syntax-tree walk of the routers finds
   shapes (an `async def` that works on the event loop, a swallowed exception on a caller's connection),
   and tracing each connection while every GET route runs against the demo ledger settles a claim about
-  what a request does with the write lock.
+  what a request does with the write lock (`backend/tests/test_read_path_write_lock.py` does this for the
+  read-path rule, and its tracer is the one to reuse).
 
 ### Where defects turn up
 

@@ -77,7 +77,8 @@ If the list gets slow, memoize the card render first, so that one edit stops re-
   per imported file, not per transaction.
 - **A card's counts are taken for the whole history at once**: a few grouped queries, the ones over
   `txn` reading only flagged rows through partial indexes, so an old import with nothing left to look at
-  costs next to nothing.
+  costs next to nothing. A marketplace card adds a few lookups of its own (an Amazon card reads its
+  cached reconciliation count, its newest date and its account name), per file rather than per transaction.
 - **A page that needs only a total gets its own endpoint** rather than summing the history: the Rules
   page's rule-suggestion count reads `GET /import-export/rule-suggestion-work`.
 - **The rendered history is bounded per source**: an expanded data source shows its recent cards and
@@ -110,7 +111,8 @@ A scan lists the folder and opens only the entries whose `(size, mtime)` moved; 
   these are read on every page load.
 - **An import has a file-size ceiling** (`MAX_IMPORT_FILE_BYTES`), whether the file was dropped on the
   Import page or found in a watched folder. Every importer reads its file into memory whole. A watched
-  file over it is parked; an upload over it is refused before more than the ceiling is read.
+  file over it is parked; an upload over it is refused having held no more than the ceiling in memory,
+  though the server has by then received the whole upload into a temporary file.
 
 ## Bulk operations must not accumulate
 
@@ -152,21 +154,33 @@ representation — the cost is finding the matches, not combining them.
 `/tasks` has no timer. It is fetched on every route change, on every successful write anywhere in
 the app that changes data (the `luma:data-mutated` broadcast, which a saved preference does not raise:
 `signalDataMutated` in `lib/api.js`), and on each background catch-up (`architecture.md` →
-*Data flow*), so each of its conditions runs at that cadence. Two do work that is not constant-time:
+*Data flow*), so each of its conditions runs at that cadence. Those that do work that is not
+constant-time fall into three kinds, by what keeps them affordable:
 
-- **Amazon reconciliation** runs a whole report per completed Amazon batch. Its count is cached against
-  `recon_epoch` (`services/reconciliation_attention.py`), so the report reruns only after a write to a
-  table it reads.
-- **Reimbursement reminders** load the whole outstanding report: every transaction holding money in the
-  receivable group, and every open reimbursement record, read in a fixed number of queries.
+- **Cached against an epoch, so recomputed only after a write they depend on.** Amazon reconciliation
+  runs a whole report per completed Amazon batch, and the wallet reconciliation one analysis for every
+  wallet; both counts are cached against `recon_epoch` (`services/reconciliation_attention.py`). The
+  balance reconciliation is cached against `balance_history_epoch` (below).
+- **Windowed, so the cost follows recent activity.** The rule amount checks read the last 90 days
+  (`services/rule_range_drift.py`), and the transfer ties the recurring detection window.
+- **Recomputed whole on every check.** The recurring charge findings read every series and its members.
+  Reimbursement reminders load the whole outstanding report: every transaction holding money in the
+  receivable group, and the reimbursement records those rows belong to, read in a fixed number of
+  queries.
+
+The recomputed and windowed checks are not cached because every edit changes the data and is followed by
+a check, so a cached result would rarely be reused. Measured 2026-12-10 on a copy of a real ledger at
+~22k transactions: about 20 ms each for the recurring findings and the transfer ties, 10 ms for the
+reminders, 7 ms for the amount checks; the cached ones cost under a millisecond once filled.
 
 Someone who does not use reimbursements pays a few small lookups, because the receivable group ships
-empty and `outstanding` returns before touching `txn`. Keep that property when extending either condition: the
-cost should follow use, not ledger size.
+empty and `outstanding` returns before touching `txn`. Keep that property when extending that condition:
+the cost should follow use, not ledger size.
 
 The transactions holding receivable money include the members of completed reimbursements, which stay
-in the group. They are excluded before the per-row work but are still scanned. Revisit if that scan
-shows up in a mutation's latency; the fix is a due-query that never assembles the report.
+in the group. Their records are loaded and summarized with the open ones and dropped afterwards; only the
+pass over unclaimed money skips them. Revisit if that shows up in a mutation's latency; the fix is a
+due-query that never assembles the report.
 
 ## Balance history is read whole once per change
 
@@ -256,7 +270,9 @@ the first are in `architecture.md` → *Database concurrency*; the query budget 
 - **The requests every page makes may not issue more queries as the ledger grows**
   (`backend/tests/test_query_budget.py`). Each is run against a small ledger and one ten times larger,
   and both must take the same number of queries.
-- **A page that only reads may not keep the write lock** (`backend/tests/test_read_path_write_lock.py`).
+- **A GET request may not keep the write lock past its own write, nor write again with nothing changed**
+  (`backend/tests/test_read_path_write_lock.py`). Every GET route runs twice against the demo ledger with
+  each connection traced; the exceptions are listed in the test with their reasons.
 - **`npm run ui:stress` runs the browser tests with ten sessions** and reports how the server held up.
   It is a measurement, not a pass or fail check, and some tests are expected to fail along the way. Run
   it before a release and after changing anything every page asks for, Tasks above all, or how the
@@ -295,9 +311,8 @@ another window to attach to it:
    each stack to see which requests take the time.
 
 In a profile of that run, the Tasks check is the largest single user of Python's turn, about 40%, mostly
-the recurring charge findings and the rule amount checks. Both are recomputed on every check rather than
-cached, because every edit changes the data and is followed by a check, so a cached result would rarely
-be reused.
+the recurring charge findings and the rule amount checks (*The Tasks list is recomputed on every
+mutation* says why neither is cached).
 
 ## Measuring performance
 
