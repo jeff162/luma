@@ -6,8 +6,8 @@ Three passes to repeat every so often. None changes what users see:
 
 - **Duplicated code.** Find places where one small change has to be made in many near-identical spots,
   and merge them before they drift apart.
-- **Docs against code.** Check that the code actually does what a topic doc claims, claim by claim, and
-  fix whichever side is wrong.
+- **Docs against code.** Check that the code actually does what a topic doc claims, claim by claim: a
+  passage that only retells the code is cut, and a broken goal or contract is a question for the user.
 - **Recomputed on every request.** Find what is worked out afresh on each page load or mutation at a cost
   that grows with the ledger, and decide for each whether it should be stored instead.
 
@@ -16,7 +16,7 @@ Three passes to repeat every so often. None changes what users see:
 | Audit | Next scope |
 | --- | --- |
 | [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | the **backend**, a second pass; the frontend has had two |
-| [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass starting with the doc changed most since its first |
+| [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on each doc once it has had its [documentation review](documentation-review.md), so no claim is checked that the review would cut |
 | [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | never run; the **page-load reads** first |
 
 Verify each change with `cd frontend && npm run lint` and `npm run build`, plus
@@ -105,15 +105,22 @@ than hunting for bugs directly. It matters most for a doc whose statements are i
 code has quietly stopped keeping means wrong numbers or a wrong relationship between transactions, with
 nothing to notice it.
 
-Findings are fixed, or folded back into the doc as corrections, in the same pass. The point is that the
-doc and the code agree afterwards, so there is no standing finding list to carry.
+**Only a statement of intent is checked.** A doc earns its text with the goal, a concern, a contract or
+invariant, or a design pattern and why it helps ([`documentation-review.md`](documentation-review.md)).
+A passage that only retells the code (names walked through in order, column lists, counts, thresholds,
+which stage does a step) is not checked: it is cut, or moved to a comment at the code site once the code
+and its callers are confirmed to agree with it.
+
+**Mismatches go to the user, collected and asked once** (`AGENTS.md` → *When the docs and the code
+disagree*), and the agreed fixes are made in the same pass. The point is that the doc and the code agree
+afterwards, so there is no standing finding list to carry.
 
 ### The method
 
 Per claim, one of five verdicts: **ENFORCED** (name the schema constraint, the validation, or the one
 code path that writes the field), **CONVENTION ONLY** (true today; name the write paths that could break
 it), **VIOLATED** (name the path, the inputs and what ends up in the database), **DOC STALE** (the code
-moved on), **UNVERIFIABLE** (say what would settle it).
+moved on from a stated goal or contract; ask which side to keep), **UNVERIFIABLE** (say what would settle it).
 
 - **Rank by what corrupts silently.** VIOLATED before DOC STALE before CONVENTION ONLY, and within those,
   fields where a wrong value changes a total or a cross-transaction relationship without an error.

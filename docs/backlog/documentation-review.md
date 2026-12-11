@@ -24,8 +24,9 @@ caller, because the contract each one illustrated still held.
 **Where it stands:** not started. The questions above are a first statement and are expected to be
 refined as the review goes. Owed as part of it:
 
-- where the principle is recorded (`docs/README.md`, `AGENTS.md`, each doc's *What belongs here*), and
-  how it changes the *Doc conformance* method in [`code-health-audits.md`](code-health-audits.md)
+- where the principle is recorded (`docs/README.md`, `AGENTS.md`, each doc's *What belongs here*); the
+  *Doc conformance* method in [`code-health-audits.md`](code-health-audits.md) already follows it, and
+  a doc's second conformance pass waits for its review here
 - which docs to take first, and in what order
 - how it changes the handling of a mismatch between a doc and the code (`AGENTS.md` → *When the docs and
   the code disagree*): a mismatch with a stated goal or contract is a question for the user, while a
