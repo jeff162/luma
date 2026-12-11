@@ -144,7 +144,7 @@ from typing import Callable, Iterable, NamedTuple, Optional
 
 from backend.app_logging import log_error
 from backend.json_utils import safe_json_dict
-from backend.services.account_groups import group_accounts_sql
+from backend.services.account_groups import group_account_ids
 from backend.services.categorizer import source_match_text_from_json
 from backend.services.amazon_order_amount import LINK_KIND as AMAZON_ORDER_LINK_KIND
 from backend.services.connection_mapping import provider_account_label
@@ -2132,16 +2132,16 @@ def build_dedupe_context(
                 accounts_with_prior_history.add(str(r["account_id"]))
 
     if relevant_effective_account_ids:
-        ph = _placeholders(relevant_effective_account_ids)
+        members = group_account_ids(conn, relevant_effective_account_ids)
         for r in conn.execute(
             f"""SELECT t.id, t.account_id, t.content_hash, t.date, t.posted_date, t.raw_name,
                        t.merchant_name, t.display_name, t.amount, t.import_evidence_json, t.import_batch_id,
                        COALESCE(a.parent_account_id, a.id) AS effective_account_id
                 FROM   txn t JOIN account a ON a.id = t.account_id
-                WHERE  t.account_id IN {group_accounts_sql(f"IN ({ph})")}
+                WHERE  t.account_id IN ({_placeholders(members)})
                   AND  t.is_pending = 0
                   AND  t.content_hash IS NOT NULL""",
-            list(relevant_effective_account_ids),
+            members,
         ).fetchall():
             if _from_excluded_batch(r):
                 continue

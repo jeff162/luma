@@ -2451,5 +2451,38 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
         self.assertNotIn("aspen tailor", self._stored_review(open_scope)["statuses"])
 
 
+class RedundantSuggestionPruningTests(unittest.TestCase):
+    """A suggestion is redundant when another takes the same action over the same rows with a longer keyword
+    containing its own; only that one is dropped, wherever the two sit in the list."""
+
+    @staticmethod
+    def _suggestion(keyword, rows, category="groceries"):
+        return {"keyword": keyword, "_row_ids": set(rows), "target_category_id": category}
+
+    def _kept(self, suggestions):
+        from backend.routers.import_export.core import _prune_redundant_rule_suggestions
+
+        return [s["keyword"] for s in _prune_redundant_rule_suggestions(suggestions)]
+
+    def test_only_the_most_specific_of_a_chain_over_the_same_rows_survives(self):
+        suggestions = [
+            self._suggestion("aspen", ["r1", "r2"]),
+            self._suggestion("aspen market co", ["r1", "r2"]),
+            self._suggestion("aspen market", ["r1", "r2"]),
+        ]
+        self.assertEqual(self._kept(suggestions), ["aspen market co"])
+        self.assertEqual(self._kept(list(reversed(suggestions))), ["aspen market co"])
+
+    def test_different_rows_or_a_different_action_keep_both(self):
+        self.assertEqual(
+            self._kept([self._suggestion("aspen", ["r1", "r2"]), self._suggestion("aspen market", ["r1"])]),
+            ["aspen", "aspen market"],
+        )
+        self.assertEqual(
+            self._kept([self._suggestion("aspen", ["r1"]), self._suggestion("aspen market", ["r1"], "dining")]),
+            ["aspen", "aspen market"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

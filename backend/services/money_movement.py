@@ -50,7 +50,7 @@ import sqlite3
 from typing import Iterable, Optional
 
 from backend.services import txn_links
-from backend.services.account_groups import effective_account_ids, group_accounts_sql
+from backend.services.account_groups import effective_account_ids, group_account_ids
 from backend.services.categorizer import category_lock_for
 from backend.services.excluded_categories import ensure_excluded_transfers_leaf, find_transfers_group_id
 
@@ -207,9 +207,12 @@ def profile_account_ids(conn: sqlite3.Connection, profile_id: str) -> list[str]:
     carry no account column), so this can be several. These are the accounts as *stored*, which is what
     retyping them needs; anything that goes on to **filter transactions** wants
     `profile_effective_account_ids` instead."""
+    # CROSS JOIN fixes the order: the source's batches, then their rows. Left to choose, the planner walks
+    # the account index for the DISTINCT and reads every transaction; see `oldest_held_pending_date` for why
+    # not bind the batch ids.
     rows = conn.execute(
         """SELECT DISTINCT t.account_id
-           FROM   txn t JOIN import_batch b ON b.id = t.import_batch_id
+           FROM   import_batch b CROSS JOIN txn t ON t.import_batch_id = b.id
            WHERE  b.profile_id = ? AND t.trashed_at IS NULL AND t.account_id IS NOT NULL""",
         (profile_id,),
     ).fetchall()
@@ -289,13 +292,13 @@ def _type_row_counts_for_accounts(conn: sqlite3.Connection, account_ids: list[st
     effective = sorted(set(effective_account_ids(conn, account_ids).values()))
     if not effective:
         return {}
-    eff_placeholders = ",".join("?" for _ in effective)
+    members = group_account_ids(conn, effective)
     rows = conn.execute(
         f"""SELECT t.import_evidence_json, t.category_overridden
             FROM   txn t
             WHERE  t.trashed_at IS NULL
-              AND  t.account_id IN {group_accounts_sql(f"IN ({eff_placeholders})")}""",
-        effective,
+              AND  t.account_id IN ({",".join("?" * len(members))})""",
+        members,
     ).fetchall()
     counts: dict[str, dict] = {}
     for r in rows:

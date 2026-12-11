@@ -22,6 +22,8 @@ The mechanism behind each bound is owned elsewhere:
 - [A watched folder is listed often and read rarely](#a-watched-folder-is-listed-often-and-read-rarely)
 - [Bulk operations must not accumulate](#bulk-operations-must-not-accumulate)
 - [The rule co-match scan reads the whole ledger](#the-rule-co-match-scan-reads-the-whole-ledger)
+- [The rule-suggestions page matches the whole ledger on every visit](#the-rule-suggestions-page-matches-the-whole-ledger-on-every-visit)
+- [Dashboard summaries grow with the ledger and are recomputed](#dashboard-summaries-grow-with-the-ledger-and-are-recomputed)
 - [The Tasks list is recomputed on every mutation](#the-tasks-list-is-recomputed-on-every-mutation)
 - [Balance history is read whole once per change](#balance-history-is-read-whole-once-per-change)
 - [Many sessions on one server](#many-sessions-on-one-server)
@@ -149,6 +151,33 @@ the most observed. If this ever crosses a couple of seconds, the dial is a windo
 larger lever is multi-pattern search (one pass per row finding all keywords) rather than a faster set
 representation — the cost is finding the matches, not combining them.
 
+## The rule-suggestions page matches the whole ledger on every visit
+
+It makes two reads on open, and both grow with the ledger:
+
+- **The pending count on *Categorize*** (`preview_recategorize_count`) runs the rules over every
+  transaction, as the run it predicts does: about 1.5 s on a copy of a real ledger at ~22k transactions,
+  and 3.5 s on a copy with ten times its history. That second figure is low, because the added rows carry
+  no import text and so cost nothing for the rules that match it. **Left uncached on purpose.** The page
+  asks again after each accepted suggestion, which changes the rules, so a stored count would rarely be
+  reused where the cost is paid. An epoch for it would have to watch the rules, rule and transaction tags,
+  accounts, categories and a dozen transaction columns. The page never waits for the count, which loads on
+  its own. If it has to get faster, the lever is the co-match scan's: finding every keyword in one pass per
+  row.
+- **The suggestions** are built from the rows of files trusted for categories: about 140 ms on that
+  ledger and 1.0 s at ten times its history, and their answer changes with most edits, so they are
+  recomputed. Deciding which suggestions make others redundant compares only those that take the same
+  action over the same rows; comparing every pair was quadratic, and took two thirds of a 3 s load at ten
+  times the history.
+
+## Dashboard summaries grow with the ledger and are recomputed
+
+The Dashboard trends (35 ms on the ~22k-row copy, 230 ms at ten times its history) and the category usage
+summary (33 ms and 215 ms) read every transaction in their range. Their answer changes with most edits,
+so a cache would rarely be reused; leave them as they are unless they cross a few hundred milliseconds on
+a real ledger. The other page loads stay small or follow use: balance totals, the rules list and the
+amount checks are small, and the transactions list is paged.
+
 ## The Tasks list is recomputed on every mutation
 
 `/tasks` has no timer. It is fetched on every route change, on every successful write anywhere in
@@ -166,15 +195,22 @@ constant-time fall into three kinds, by what keeps them affordable:
   cached against `balance_history_epoch` (below).
 - **Windowed, so the cost follows recent activity.** The rule amount checks read the last 90 days
   (`services/rule_range_drift.py`), and the transfer ties the recurring detection window.
-- **Recomputed whole on every check.** The recurring charge findings read every series and its members.
-  Reimbursement reminders load the whole outstanding report: every transaction holding money in the
+- **Recomputed whole on every check.** The recurring charge findings read every series and its members,
+  and date each account by its newest row, which `idx_txn_account_date` finds with one seek per account;
+  read as one grouped scan, that date was nearly all of their cost and grew with the ledger. Reimbursement reminders load the whole outstanding report: every transaction holding money in the
   receivable group, and the reimbursement records those rows belong to, read in a fixed number of
   queries.
 
 The recomputed and windowed checks are not cached because every edit changes the data and is followed by
-a check, so a cached result would rarely be reused. Measured 2026-12-10 on a copy of a real ledger at
-~22k transactions: about 20 ms each for the recurring findings and the transfer ties, 10 ms for the
-reminders, 7 ms for the amount checks; the cached ones cost under a millisecond once filled.
+a check, so a cached result would rarely be reused. Measured on a copy of a real ledger at ~22k
+transactions: about 7 ms for the recurring findings and 24 ms for the transfer ties, 10 ms for the
+reminders, 7 ms for the amount checks; the cached ones cost under a millisecond once filled. On a copy
+with ten times its history the recurring findings took 19 ms and the transfer ties stayed at 24 ms.
+
+The owner lens recounts the shown tasks for its owners, and the nav badge sends the lens on every page,
+so that recount runs at the same cadence. It narrows the recurring findings the build worked out rather
+than working them out again; the rest of the recount took about 10 ms on the real ledger and 25 ms at ten
+times its history.
 
 Recomputing the reconciliation counts is the costly step, and it grows with the ledger. Measured
 2026-12-11, the first Tasks read after an amount edit took about 0.9 s on that ledger and 3.8 s on a copy
@@ -347,19 +383,31 @@ build and the DevTools hook each inflate render cost enough to change which cost
   does not.
 - **Filtering by an account group on a joined account reads the whole table.** `COALESCE(a.parent_account_id,
   a.id) = ?` can only be tested after the join, so SQLite walks every transaction to test it, and the cost
-  grows with the ledger rather than with the group. Selecting the rows by their own account id,
-  `t.account_id IN` `group_accounts_sql(...)` (`services/account_groups.py`), reads only the group's rows.
-  Without planner statistics, a query that also has a narrow date window can lose its start from the date
-  index with this form; with them, the planner weighs the two and this form is the faster with or without a
-  date range.
+  grows with the ledger rather than with the group. Selecting the rows by their own account id reads only
+  the group's rows, provided the ids are bound as values: `group_account_ids` (`services/account_groups.py`)
+  reads them first. SQLite costs `t.account_id IN (SELECT …)` as a couple of dozen values whatever the
+  subquery returns, so with accurate statistics, once each account holds more than a few percent of the
+  ledger, that form reads every row. The transaction facets keep the subquery form (`group_accounts_sql`),
+  because their filter builder has no connection; on a copy with ten times a real ledger's history their
+  reads took no longer that way.
+- **Selecting a source's rows through their import batches is written as `import_batch b CROSS JOIN txn t`**
+  (`oldest_held_pending_date`, `profile_account_ids`), which SQLite takes as a fixed order: the batches
+  first, then their rows through the batch index. Left to choose, the planner started from the date or
+  account index and read every transaction, under sampled and full statistics alike: rows per batch vary
+  too widely for an average to estimate a source by. Binding the batch ids as values does not avoid it;
+  on a copy of a real ledger a source with 23 batches already tipped that estimate to the full read.
 - **The query planner needs statistics, and SQLite never gathers them itself.** Without `sqlite_stat1` it
   reads a whole-ledger query through the partial amount index, a lookup per row and several times slower
   than reading the table straight through, and it passes over the account and import-batch indexes where a
-  join could start from them. `refresh_planner_statistics` (`db/database.py`) re-estimates them, bounded by
-  `PLANNER_STATISTICS_ANALYSIS_LIMIT`, at startup, after an import, a sync, a demo load and a restore. A
-  backup leaves the statistics out with SQLite's other `sqlite_%` tables, so a restored ledger relies on
-  that refresh. `PRAGMA optimize` is not enough before SQLite 3.46, where it analyzes only the tables the
-  same connection has already queried.
+  join could start from them. `refresh_planner_statistics` (`db/database.py`) re-counts them at startup,
+  after an import, a sync, a demo load and a restore. The count is full, not sampled: a sampled ANALYZE
+  reports about as many rows per key as it read, whatever the ledger's size, so as history grew the
+  account index looked more selective than a date range and windowed reads walked every account's whole
+  history. A backup leaves the statistics out with SQLite's other `sqlite_%` tables, so a restored ledger
+  relies on that refresh. `PRAGMA optimize` is not enough before SQLite 3.46, where it analyzes only the
+  tables the same connection has already queried.
+- **`LIKE` on a date reads every row.** No index serves `LIKE 'YYYY-MM%'` on a column that is not
+  `NOCASE`, so a month is selected as a range of dates.
 - **A bound is safe only once what falls outside it is reachable.** Paging a list before its archive
   exists hides rows with no way back to them.
 - **Paging `GET /import-export/batches` breaks the callers that read it as an aggregate over all

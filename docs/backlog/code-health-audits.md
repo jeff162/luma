@@ -17,7 +17,7 @@ Three passes to repeat every so often. None changes what users see:
 | --- | --- |
 | [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | the **backend**, a second pass; the frontend has had two |
 | [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on each doc once it has had its [documentation review](documentation-review.md), so no claim is checked that the review would cut |
-| [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | never run; the **page-load reads** first |
+| [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | the page-load reads are done, with their verdicts in `scale-and-limits.md`; the next scope is not chosen yet |
 
 Verify each change with `cd frontend && npm run lint` and `npm run build`, plus
 `backend/venv/bin/python -m pytest backend/tests` for backend changes.
@@ -185,6 +185,30 @@ history was one, for its flag and for the Balances frame, and is now cached (`sc
   reads, so no write site has to remember to clear it.
 - **Record the verdict** in `scale-and-limits.md` beside the existing sections, a deliberate "leave it"
   included, since an unrecorded one gets investigated again.
+
+What the page-load sweep showed about running it:
+
+- **A copy of a real ledger must not watch folders.** A watched folder's purge setting can delete the
+  user's files, so check that every profile on the copy has watching off before starting a server on
+  it, and don't call the watch scan. A copy cannot sync either, since its vault is not open.
+- **Time in process where possible.** A script that imports `backend.load_env_file` first, with
+  `LUMA_ENV_FILE` pointing at an env file whose `DATA_DIR` is the copy, can call a route function or a
+  service directly. Assert that the resolved `DB_PATH` is the copy before doing anything; a script that
+  skips the import silently opens the default database. The dev server runs every page read twice under
+  React's StrictMode, which is not a finding.
+- **Find what an answer reads with SQLite's authorizer** (`conn.set_authorizer`), not by reading the
+  code. It reports every table and column the statements touch, which is what a column-scoped epoch has
+  to list; a traceback in the callback shows which reads are only for display.
+- **Compare old and new output under a fixed `PYTHONHASHSEED`.** Some outputs follow a set's iteration
+  order, which changes between processes. Run the code before the change from `git archive HEAD backend`
+  unpacked elsewhere, against a second copy of the same database.
+- **A cost that grows where the logic is windowed is a query plan.** Compare `EXPLAIN QUERY PLAN` on the
+  two copies before reading the code: the transfer ties grew fourfold over rows outside their window
+  because the planner had switched indexes, misled by sampled statistics.
+- **The larger ledger that worked** repeats every row nine times, each copy shifted back 13 years, then
+  runs `ANALYZE`. Repeating rows a few days apart makes near-identical charges the real ledger never
+  has, and stalled the Amazon matcher (the risk recorded in `scale-and-limits.md` → *The Tasks list is
+  recomputed on every mutation*). Its wallet rows have no pairings, so wallet costs on it run high.
 
 ### Known candidates
 

@@ -1642,32 +1642,26 @@ def _suggestion_is_more_specific(left: dict, right: dict) -> bool:
 
 
 def _prune_redundant_rule_suggestions(suggestions: list[dict]) -> list[dict]:
-    keep_flags = [True] * len(suggestions)
-
+    """Drop a suggestion when another would take the same action over exactly the same rows with a longer
+    keyword containing its own. Only suggestions sharing an action and a row set can make each other redundant,
+    so they are compared within those groups; comparing every pair was quadratic in the suggestions, which
+    grow with imported history. "More specific" is transitive and the most specific keyword of a group is
+    never dropped, so the outcome does not depend on order."""
+    groups: dict[tuple, list[int]] = {}
     for index, suggestion in enumerate(suggestions):
-        if not keep_flags[index]:
-            continue
+        row_ids = suggestion.get("_row_ids")
+        if row_ids:
+            key = (_rule_suggestion_action_signature(suggestion), frozenset(row_ids))
+            groups.setdefault(key, []).append(index)
 
-        suggestion_row_ids = suggestion.get("_row_ids") or set()
-        if not suggestion_row_ids:
-            continue
+    dropped: set[int] = set()
+    for members in groups.values():
+        for index in members:
+            if any(other != index and _suggestion_is_more_specific(suggestions[other], suggestions[index])
+                   for other in members):
+                dropped.add(index)
 
-        for other_index, other in enumerate(suggestions):
-            if index == other_index or not keep_flags[other_index]:
-                continue
-            if _rule_suggestion_action_signature(suggestion) != _rule_suggestion_action_signature(other):
-                continue
-            if suggestion_row_ids != (other.get("_row_ids") or set()):
-                continue
-            if _suggestion_is_more_specific(other, suggestion):
-                keep_flags[index] = False
-                break
-
-    return [
-        suggestion
-        for index, suggestion in enumerate(suggestions)
-        if keep_flags[index]
-    ]
+    return [suggestion for index, suggestion in enumerate(suggestions) if index not in dropped]
 
 
 def _row_rule_keyword(row: dict) -> str:

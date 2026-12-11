@@ -181,15 +181,20 @@ def _load_members(conn: sqlite3.Connection) -> dict[str, list[dict]]:
 
 def _load_freshness(conn: sqlite3.Connection) -> tuple[dict[str, date], date | None]:
     """How current the data is, per effective account and overall — the reference "now" for lateness.
-    Accounts are folded to their group root so a merged child's rows still date its parent."""
+    Accounts are folded to their group root so a merged child's rows still date its parent.
+
+    Asked per account so that `idx_txn_account_date` answers each from that account's newest rows; a
+    grouped MAX over the joined rows reads the whole ledger, on every Tasks check."""
     per_account: dict[str, date] = {}
     newest: date | None = None
     for row in conn.execute(
         """
-        SELECT COALESCE(a.parent_account_id, t.account_id) AS acct, MAX(t.date) AS newest
-        FROM   txn t
-        JOIN   account a ON a.id = t.account_id
-        WHERE  t.trashed_at IS NULL AND t.is_pending = 0
+        SELECT acct, MAX(newest) AS newest
+        FROM   (SELECT COALESCE(a.parent_account_id, a.id) AS acct,
+                       (SELECT MAX(t.date) FROM txn t
+                        WHERE  t.account_id = a.id AND t.trashed_at IS NULL AND t.is_pending = 0) AS newest
+                FROM   account a)
+        WHERE  newest IS NOT NULL
         GROUP  BY acct
         """
     ).fetchall():

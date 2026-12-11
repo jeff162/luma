@@ -24,7 +24,7 @@ from typing import Optional
 
 from backend.db.epochs import BALANCE_HISTORY_EPOCH_KEY, db_meta_epoch
 from backend.services.account_balances import BALANCE_DAY_SQL, NORMAL_BALANCE_SIDE, STALE_AFTER_DAYS
-from backend.services.account_groups import group_accounts_sql
+from backend.services.account_groups import group_account_ids
 from backend.services.balance_reconciliation import shown_discrepancies
 from backend.services.cache_fill import MISS, database_file, fill_once
 from backend.services.signal_dismissals import dismissed_keys
@@ -153,23 +153,25 @@ def connection_seam(conn, root_id: str, before: str) -> Optional[str]:
     None when the group has no such switch before `before`, its first stated balance."""
     # Imported lazily: the router module imports this one's neighbours.
     from backend.routers.sync import SYNC_SOURCE_KIND
+    members = group_account_ids(conn, [root_id])
+    in_group = f"t.account_id IN ({','.join('?' * len(members))})"
     first_synced = conn.execute(
         f"""
         SELECT MIN({BALANCE_DAY_SQL["posted"]})
         FROM txn t
         JOIN import_batch b ON b.id = t.import_batch_id
-        WHERE t.account_id IN {group_accounts_sql("= ?")} AND b.source_kind = ?
+        WHERE {in_group} AND b.source_kind = ?
           AND t.trashed_at IS NULL AND t.is_pending = 0
-        """, (root_id, SYNC_SOURCE_KIND)).fetchone()[0]
+        """, (*members, SYNC_SOURCE_KIND)).fetchone()[0]
     if not first_synced or first_synced > before:
         return None
     earlier = conn.execute(
         f"""
         SELECT 1 FROM txn t
-        WHERE t.account_id IN {group_accounts_sql("= ?")} AND {BALANCE_DAY_SQL["posted"]} < ?
+        WHERE {in_group} AND {BALANCE_DAY_SQL["posted"]} < ?
           AND t.trashed_at IS NULL AND t.is_pending = 0
         LIMIT 1
-        """, (root_id, first_synced)).fetchone()
+        """, (*members, first_synced)).fetchone()
     return (date.fromisoformat(first_synced) - timedelta(days=1)).isoformat() if earlier else None
 
 
@@ -247,18 +249,18 @@ def _read_group_balances(conn, root_ids: list) -> dict:
     # Live, posted rows by posting date, which is what a source's balance counts.
     with_stated = sorted(stated)
     if with_stated:
-        stated_placeholders = ",".join("?" * len(with_stated))
+        members = group_account_ids(conn, with_stated)
         for row in conn.execute(
             f"""
             SELECT COALESCE(a.parent_account_id, a.id) AS root_id, {BALANCE_DAY_SQL["posted"]} AS day,
                    SUM(t.amount) AS amount
             FROM txn t
             JOIN account a ON a.id = t.account_id
-            WHERE t.account_id IN {group_accounts_sql(f"IN ({stated_placeholders})")}
+            WHERE t.account_id IN ({",".join("?" * len(members))})
               AND t.trashed_at IS NULL AND t.is_pending = 0
             GROUP BY root_id, day
             ORDER BY day
-            """, with_stated):
+            """, members):
             ledger.setdefault(row["root_id"], []).append(row)
     return {
         root_id: GroupBalances(stated.get(root_id, []), ledger.get(root_id, []),

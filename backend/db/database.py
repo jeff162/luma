@@ -296,9 +296,13 @@ def compact_if_worthwhile(db_path: str | None = None, *, reason: str) -> int:
     return compact_database(resolved_path, reason=reason)
 
 
-# The rows of each index ANALYZE reads to estimate it. Bounded so a refresh costs a few milliseconds on a
-# ledger of any size, rather than growing with it as a full count does.
-PLANNER_STATISTICS_ANALYSIS_LIMIT = 1000
+def gather_planner_statistics(conn: sqlite3.Connection) -> None:
+    """Count every index in full. A sampled ANALYZE (`PRAGMA analysis_limit`) is not a cheaper estimate of
+    the same thing: it reports about as many rows per key as it sampled, whatever the ledger's size, so the
+    account index read as ~1,000 rows per account at any scale. As history grew that made it look more
+    selective than a date range, and windowed reads began walking every account's whole history. A full count is about 90 ms at ~220k transactions, paid only where the
+    ledger changes in bulk."""
+    conn.execute("ANALYZE")
 
 
 def refresh_planner_statistics(db_path: str | None = None, *, reason: str) -> None:
@@ -318,8 +322,7 @@ def refresh_planner_statistics(db_path: str | None = None, *, reason: str) -> No
     resolved_path = _normalize_db_path(db_path)
     try:
         with get_db(resolved_path) as conn:
-            conn.execute(f"PRAGMA analysis_limit = {PLANNER_STATISTICS_ANALYSIS_LIMIT}")
-            conn.execute("ANALYZE")
+            gather_planner_statistics(conn)
     except sqlite3.Error as exc:
         log_warning(f"[db] planner statistics for {resolved_path} were not refreshed ({reason}): {exc}")
 
@@ -1155,7 +1158,10 @@ def init_db(db_path: str | None = None):
             CREATE INDEX IF NOT EXISTS idx_ui_preference_scope ON ui_preference(scope_id);
 
             CREATE INDEX IF NOT EXISTS idx_txn_date        ON txn(date);
-            CREATE INDEX IF NOT EXISTS idx_txn_account     ON txn(account_id);
+            -- With the date, so "the newest row of each account" is one seek per account rather than a
+            -- read of the whole ledger (recurring_signals._load_freshness, on every Tasks check). The
+            -- account prefix serves every lookup a single-column account index did.
+            CREATE INDEX IF NOT EXISTS idx_txn_account_date ON txn(account_id, date);
             CREATE INDEX IF NOT EXISTS idx_txn_category    ON txn(category_id);
             CREATE INDEX IF NOT EXISTS idx_txn_batch       ON txn(import_batch_id);
             CREATE INDEX IF NOT EXISTS idx_txn_hash        ON txn(content_hash);

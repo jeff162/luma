@@ -58,16 +58,33 @@ def effective_account_id_sql(account_expr: str) -> str:
     return f"COALESCE((SELECT parent_account_id FROM account WHERE id = {account_expr}), {account_expr})"
 
 
+def group_account_ids(conn: sqlite3.Connection, root_ids: Iterable[str]) -> list[str]:
+    """Every account in the groups `root_ids` name, to select their rows from a large table with
+    `t.account_id IN (?, …)`, which reads only those rows through the account index.
+
+    Read first and bound as values rather than written as a subquery, because SQLite costs
+    `IN (SELECT …)` as a couple of dozen values whatever it returns. Once each account holds more than a
+    few percent of the ledger, that guess makes reading every transaction look cheaper than reading one
+    group's, and the planner does. Given the ids, it knows how many accounts it is asked for. Comparing a
+    joined account's root, `COALESCE(a.parent_account_id, a.id) = ?`, is worse still: it can only be
+    tested after the join, so it always reads every row."""
+    roots = sorted({str(root) for root in root_ids if root})
+    if not roots:
+        return []
+    return [row[0] for row in conn.execute(
+        f"SELECT id FROM account WHERE COALESCE(parent_account_id, id) IN ({','.join('?' * len(roots))}) "
+        "ORDER BY id", roots)]
+
+
 def group_accounts_sql(roots: str) -> str:
     """Every account in the groups `roots` selects (`= ?`, `IN (?, ?)`), as a subquery for
-    `t.account_id IN ...` — the form for selecting a group's rows from a large table.
+    `t.account_id IN ...`, for a filter built without a connection (the transaction facets).
 
-    Comparing the row's own account id keeps that table's account index usable, so the query reads only
-    the group's rows. The same filter written on a joined account's root, `COALESCE(a.parent_account_id,
-    a.id) = ?`, can only be tested after the join, and the planner reads every row in the table to test
-    it. A query that also has a selective index of its own to start from (an amount, a narrow date
-    window) gains nothing from this form and may lose that start, so it is for scoping by group alone.
-    """
+    The planner does not know how many accounts the subquery returns, so it may read the whole table
+    rather than the group's rows; :func:`group_account_ids` is the form to use where a connection is at
+    hand. On a copy of a real ledger with ten times its history, the facet reads (the list, the trends and
+    the summaries) took no longer this way than through the account index, since most of their cost is
+    elsewhere. A facet read that turns out otherwise is the reason to give the facets a connection."""
     return f"(SELECT id FROM account WHERE COALESCE(parent_account_id, id) {roots})"
 
 
@@ -88,8 +105,8 @@ def joined_group_owner_sql(member: str = "a", parent: str = "p") -> str:
 
 def owner_accounts_sql(owner_count: int, unowned: bool = False) -> str:
     """Every account whose group is owned by one of `owner_count` owners bound as parameters, or by no one
-    where `unowned`, as a subquery for `t.account_id IN ...` — the form for selecting an owner's rows from
-    a large table, for the reason :func:`group_accounts_sql` gives."""
+    where `unowned`, as a subquery for `t.account_id IN ...`, for a filter built without a connection; see
+    :func:`group_accounts_sql` for what that costs."""
     owned = [f"r.owner_id IN ({','.join('?' * owner_count)})"] if owner_count else []
     if unowned:
         owned.append("r.owner_id IS NULL")

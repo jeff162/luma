@@ -587,8 +587,10 @@ def _uncategorized_task(n: int, not_counted: list[dict]) -> dict | None:
     }
 
 
-def _build_tasks(request: Request | None) -> list[dict]:
-    """Every task that currently applies, before dismissal is taken into account."""
+def _build_tasks(request: Request | None, *, signals: dict | None = None) -> list[dict]:
+    """Every task that currently applies, before dismissal is taken into account. `signals` is
+    `compute_signals`' answer when the caller already has it, so the owner lens narrows the same findings
+    rather than working them out a second time."""
     tasks = []
 
     https_task = _https_setup_task(request)
@@ -718,7 +720,7 @@ def _build_tasks(request: Request | None) -> list[dict]:
         owed_rescan_task = _owed_rescan_task(conn, request)
         if owed_rescan_task:
             tasks.append(owed_rescan_task)
-        tasks.extend(_recurring_signal_tasks(conn))
+        tasks.extend(_recurring_signal_tasks(conn, signals["counts"] if signals else None))
         transfer_ties_task = _transfer_ties_task(conn)
         if transfer_ties_task:
             tasks.append(transfer_ties_task)
@@ -1355,10 +1357,12 @@ _RECURRING_SIGNAL_TASK_IDS = {spec["id"] for spec in _SIGNAL_TASKS}
 _BALANCE_TASK_IDS = {"balances_unreconciled", "balances_unreconciled_lasting"}
 
 
-def _narrow_to_lens(tasks: list[dict], lens: list[str], request: Request | None = None) -> list[dict]:
+def _narrow_to_lens(tasks: list[dict], lens: list[str], request: Request | None = None, *,
+                    signals: dict | None = None) -> list[dict]:
     """Shown tasks recounted over the lens owners' rows; one with nothing left is dropped. Run after
     dismissal, which always judges the whole count: a mark ratcheted down to a narrowed count would bring
-    the task back the moment the lens is switched off."""
+    the task back the moment the lens is switched off. `signals` is the `compute_signals` answer the tasks
+    were built from, when the caller has it."""
     narrowed: list[dict] = []
     narrows_folder_files = not is_admin_or_local(request)
     with get_db() as conn:
@@ -1384,7 +1388,7 @@ def _narrow_to_lens(tasks: list[dict], lens: list[str], request: Request | None 
             elif task["id"] in _RECURRING_SIGNAL_TASK_IDS:
                 if signal_counts is None:
                     shown = series_shown_under_lens(conn, lens)
-                    signal_counts = narrow_signals(compute_signals(conn), shown)["counts"]
+                    signal_counts = narrow_signals(signals or compute_signals(conn), shown)["counts"]
                 fresh = next((t for t in _recurring_signal_tasks(conn, signal_counts) if t["id"] == task["id"]), None)
                 task = _keep_dismissal(task, fresh)
             elif task["id"].startswith(WALLET_PAIRS_TASK_PREFIX):
@@ -1437,12 +1441,17 @@ def get_tasks(
     were judged against; the Tasks page passes it back as `since` for the rest of a visit, so the marks and
     the order hold while it is open."""
     scope_id = _dismissal_scope(request)
-    tasks = _build_tasks(request)
+    lens = split_ids(owner_lens, ",")
+    # Under a lens the recurring findings are worked out once, for the whole count and the narrowed one.
+    signals = None
+    if lens:
+        with get_db() as conn:
+            signals = compute_signals(conn)
+    tasks = _build_tasks(request, signals=signals)
     attention = _track_attention(tasks, scope_id)
     visible, hidden = _apply_dismissals(tasks, scope_id)
-    lens = split_ids(owner_lens, ",")
     if lens:
-        visible = _narrow_to_lens(visible, lens, request)
+        visible = _narrow_to_lens(visible, lens, request, signals=signals)
     # A direct call leaves `since` as its `Query` default, which is not a visit.
     visited_at = since if isinstance(since, str) and since else _visited_at(scope_id)
     visible = _order(visible, attention, visited_at) if scope_id else visible

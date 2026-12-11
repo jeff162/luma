@@ -27,19 +27,20 @@ from backend.services.signal_dismissals import dismissed_keys
 from backend.services.transaction_attributes import AFTER_CLOSE_KEY, ATTRIBUTES_BY_KEY
 from backend.services.transaction_facets import owner_membership
 
-# The accounts closed themselves or in a closed group, so a scan of `txn` starts from its account index. With
-# nothing closed it selects nothing, which is the usual case and keeps the Tasks poll from reading the ledger.
-_CLOSED_ACCOUNTS_SQL = (
-    "(SELECT a.id FROM account a LEFT JOIN account p ON p.id = a.parent_account_id "
-    " WHERE a.closed_on IS NOT NULL OR p.closed_on IS NOT NULL)"
-)
-
-
 def after_close_count(conn, lens: Optional[list[str]] = None) -> int:
-    """Live transactions dated after their account closed, over the lens owners' rows when given."""
-    clauses = ["t.trashed_at IS NULL", f"t.account_id IN {_CLOSED_ACCOUNTS_SQL}",
+    """Live transactions dated after their account closed, over the lens owners' rows when given.
+
+    The closed accounts (closed themselves or in a closed group) are read first and bound as values, so the
+    count reads only their rows through the account index (`account_groups.group_account_ids` says why a
+    subquery would not), and with nothing closed, the usual case, the Tasks poll reads no transactions."""
+    closed = [row[0] for row in conn.execute(
+        "SELECT a.id FROM account a LEFT JOIN account p ON p.id = a.parent_account_id "
+        "WHERE a.closed_on IS NOT NULL OR p.closed_on IS NOT NULL")]
+    if not closed:
+        return 0
+    clauses = ["t.trashed_at IS NULL", f"t.account_id IN ({','.join('?' * len(closed))})",
                ATTRIBUTES_BY_KEY[AFTER_CLOSE_KEY].sql]
-    params: list = []
+    params: list = list(closed)
     member = owner_membership(lens or [])
     if member:
         clauses.append(member[0])

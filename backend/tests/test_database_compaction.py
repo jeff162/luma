@@ -70,14 +70,15 @@ if __name__ == "__main__":
 class RefreshPlannerStatisticsTests(unittest.TestCase):
     """The planner's estimates are a table SQLite keeps only once asked; without them it guesses."""
 
-    def test_the_estimates_are_written_for_the_ledger_tables(self):
+    def test_the_estimates_count_every_row_of_the_ledger_tables(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "ledger.db"
             with closing(sqlite3.connect(db_path)) as conn, conn:
                 conn.execute("CREATE TABLE row (key TEXT)")
                 conn.execute("CREATE INDEX idx_row_key ON row(key)")
-                conn.executemany("INSERT INTO row VALUES (?)", [(str(i % 50),) for i in range(500)])
+                # Two keys over more rows than a sampled ANALYZE reads, which would report ~1,000 per key.
+                conn.executemany("INSERT INTO row VALUES (?)", [(str(i % 2),) for i in range(5000)])
             database.refresh_planner_statistics(str(db_path), reason="test")
             with closing(sqlite3.connect(db_path)) as conn:
                 stats = dict(conn.execute("SELECT idx, stat FROM sqlite_stat1 WHERE tbl = 'row'").fetchall())
-        self.assertEqual(stats["idx_row_key"].split()[0], "500")
+        self.assertEqual(stats["idx_row_key"], "5000 2500")

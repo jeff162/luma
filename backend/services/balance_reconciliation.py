@@ -28,7 +28,7 @@ from typing import Optional
 
 from backend.db.epochs import BALANCE_HISTORY_EPOCH_KEY, db_meta_epoch
 from backend.services.account_balances import BALANCE_DAY_SQL
-from backend.services.account_groups import group_accounts_sql
+from backend.services.account_groups import group_account_ids
 from backend.services.cache_fill import MISS, fill_once
 from backend.services.signal_dismissals import dismissed_keys
 
@@ -226,16 +226,16 @@ def _compute(conn) -> dict:
     if not stated:
         return {}
     rows = {}
-    placeholders = ",".join("?" * len(stated))
+    members = group_account_ids(conn, stated)
     for row in conn.execute(
         f"""
         SELECT COALESCE(a.parent_account_id, a.id) AS root_id, {BALANCE_DAY_SQL["posted"]} AS day, t.date,
                t.amount
         FROM txn t
         JOIN account a ON a.id = t.account_id
-        WHERE t.account_id IN {group_accounts_sql(f"IN ({placeholders})")}
+        WHERE t.account_id IN ({",".join("?" * len(members))})
           AND t.trashed_at IS NULL AND t.is_pending = 0
-        """, list(stated)):
+        """, members):
         rows.setdefault(row["root_id"], []).append(row)
     found = {}
     for root_id, snapshots in stated.items():

@@ -167,6 +167,8 @@ index in [`backlog/README.md`](backlog/README.md).
 - [A watched folder is listed often and read rarely](scale-and-limits.md#a-watched-folder-is-listed-often-and-read-rarely)
 - [Bulk operations must not accumulate](scale-and-limits.md#bulk-operations-must-not-accumulate)
 - [The rule co-match scan reads the whole ledger](scale-and-limits.md#the-rule-co-match-scan-reads-the-whole-ledger)
+- [The rule-suggestions page matches the whole ledger on every visit](scale-and-limits.md#the-rule-suggestions-page-matches-the-whole-ledger-on-every-visit)
+- [Dashboard summaries grow with the ledger and are recomputed](scale-and-limits.md#dashboard-summaries-grow-with-the-ledger-and-are-recomputed)
 - [The Tasks list is recomputed on every mutation](scale-and-limits.md#the-tasks-list-is-recomputed-on-every-mutation)
 - [Balance history is read whole once per change](scale-and-limits.md#balance-history-is-read-whole-once-per-change)
 - [Many sessions on one server](scale-and-limits.md#many-sessions-on-one-server)

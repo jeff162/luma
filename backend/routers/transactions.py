@@ -209,8 +209,10 @@ def append_date_window(clauses, params, *, month, date_start, date_end):
         clauses.append("t.date <= ?")
         params.append(date_end)
     elif month:
-        clauses.append("t.date LIKE ?")
-        params.append(f"{month}%")
+        # Every date beginning with the month, as a range: no index serves `LIKE 'YYYY-MM%'` on a column
+        # that is not NOCASE, so that form reads the whole ledger unless another index starts the query.
+        clauses.append("t.date >= ? AND t.date < ?")
+        params.extend([month, month[:-1] + chr(ord(month[-1]) + 1)])
 
 
 # `require_all_tag_ids` is not a facet: it is an *AND* constraint ("has all of these") that applies
