@@ -15,29 +15,34 @@ table a trigger names exists on fresh and migrated databases alike.
 import sqlite3
 
 
-# The reconciliation reports' attention counts (Amazon's per import batch, the PayPal reconciliation over the
+# The reconciliation reports' attention counts (Amazon's per import batch, the wallet reconciliation over the
 # whole ledger) are surfaced in the import history and the Tasks nag — both read paths, hit often.
 # Computing one runs the whole report, so it is cached and recomputed lazily only when stale (see
 # services/reconciliation_attention.py). "Stale" is a single monotonic epoch in db_meta ('recon_epoch'):
 # any write to a table a report reads bumps it, and a count stamped with an older epoch is recomputed on the
-# next read. Every table the PayPal review's buckets depend on (txn, txn_link and its members, account) is
+# next read. Every table the wallet review's buckets depend on (txn, txn_link and its members, account) is
 # already here.
 #
 # These are triggers, not Python bump calls at each mutation, on purpose: the charge-affecting writes are
 # scattered across many endpoints (every transaction edit, link/unlink, account merge/detach, funding-map
 # change, "not duplicates" assertion), and a single missed site would silently show a stale count — the bug
-# a persisted cache is most prone to. A trigger on each source table makes a miss impossible. Over-
-# invalidation (e.g. a category or tag edit that can't change the count still touches `txn`) is harmless:
-# it only forces one recompute on the next read. The accessor's own cache write targets import_batch, which
-# has no trigger, so there is no feedback loop.
-_RECON_EPOCH_SOURCE_TABLES = {
-    "txn":                    ("INSERT", "UPDATE", "DELETE"),
-    "txn_link":               ("INSERT", "UPDATE", "DELETE"),
-    "txn_link_member":        ("INSERT", "UPDATE", "DELETE"),
-    "account":                ("INSERT", "UPDATE", "DELETE"),
-    "amazon_funding_map":     ("INSERT", "UPDATE", "DELETE"),
-    "amazon_charge_distinct": ("INSERT", "DELETE"),
-    "amazon_charge_reviewed": ("INSERT", "DELETE"),
+# a persisted cache is most prone to. A trigger on each source table makes a miss impossible. The accessor's
+# own cache write targets import_batch, which has no trigger, so there is no feedback loop.
+#
+# A transaction update moves it only for the columns the counts read. Every move recomputes every count, a
+# few seconds on a large ledger, and the edits made most often (categorizing, marking reviewed, notes)
+# change none of them: the reports read a row's category only to describe it. A column a count comes to
+# read must be added here, or the count goes stale after an edit to it.
+_RECON_EPOCH_SOURCES = {
+    "txn": ("account_id", "amount", "date", "trashed_at", "is_pending", "is_split", "merchant_name",
+            "raw_name", "display_name", "import_evidence_json", "import_batch_id", "suspect_duplicate_of",
+            "rejection_reason"),
+    "txn_link":               None,
+    "txn_link_member":        None,
+    "account":                None,
+    "amazon_funding_map":     None,
+    "amazon_charge_distinct": None,
+    "amazon_charge_reviewed": None,
 }
 
 
@@ -63,11 +68,11 @@ def bump_epoch(conn: sqlite3.Connection, key: str) -> None:
 
 
 def _create_recon_epoch_triggers(conn: sqlite3.Connection) -> None:
-    """Create (idempotently) the triggers that bump db_meta 'recon_epoch' on any write to a table a
-    reconciliation report reads. Runs after run_migrations so every referenced table — including the ones a
-    migration adds (amazon_funding_map, amazon_charge_distinct, amazon_charge_reviewed) — and db_meta exist
-    on both fresh and migrated databases."""
-    _create_epoch_triggers(conn, "recon_epoch", _RECON_EPOCH_SOURCE_TABLES)
+    """Create the triggers that bump db_meta 'recon_epoch' on a write a reconciliation count reads. Runs
+    after run_migrations so every referenced table — including the ones a migration adds
+    (amazon_funding_map, amazon_charge_distinct, amazon_charge_reviewed) — and db_meta exist on both fresh
+    and migrated databases."""
+    _create_column_epoch_triggers(conn, "recon_epoch", _RECON_EPOCH_SOURCES)
 
 
 def _bump_recon_epoch(conn: sqlite3.Connection) -> None:

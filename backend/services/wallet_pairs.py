@@ -207,6 +207,11 @@ class _Ledger:
             row["reads_as"] = {t for t in texts if names_wallet(haystack, t)}
         # A form the SQL found inside another word names no wallet.
         self.other_rows = [r for r in self.other_rows if r["reads_as"]]
+        # By amount, so a wallet row is compared only with the rows it could pair with rather than with
+        # every one: over the whole ledger that is the difference between linear and quadratic.
+        self.others_by_cents: dict[int, list[tuple[int, dict]]] = defaultdict(list)
+        for position, row in enumerate(self.other_rows):
+            self.others_by_cents[_cents(row["amount"])].append((position, row))
         self.wallet_by_id = {r["id"]: r for r in self.wallet_rows}
         self.other_by_id = {r["id"]: r for r in self.other_rows}
         # Asked only about rows some reimbursement holds as a member, which are few, rather than the ledger.
@@ -306,8 +311,11 @@ class _Ledger:
         if not targets or day is None:
             return []
         out = []
-        for other in self.other_rows:
-            if _cents(other["amount"]) not in targets or not self.pairable_other(other):
+        # In ledger order, whichever of the targets each was found under.
+        pool = sorted((entry for cents in set(targets) for entry in self.others_by_cents.get(cents, ())),
+                      key=lambda entry: entry[0])
+        for _, other in pool:
+            if not self.pairable_other(other):
                 continue
             if not self.reads_as(other, wallet):
                 continue
@@ -440,7 +448,8 @@ def _analyze(ledger: _Ledger) -> dict:
         if interchangeable:
             auto.extend(zip(by_date(wallet_ids, ledger.wallet_by_id), by_date(other_ids, ledger.other_by_id)))
         else:
-            for wallet_id in wallet_ids:
+            # By date, so the review lists them in the same order every time.
+            for wallet_id in by_date(wallet_ids, ledger.wallet_by_id):
                 choice[wallet_id] = wants[wallet_id]
     return {"auto": auto, "choice": choice, "unmatched": unmatched, "wanted": wanted}
 
@@ -790,29 +799,38 @@ def _unaccounted(ledger: _Ledger, analysis: dict, batch_id: Optional[str],
     return sorted(out, key=lambda i: ledger.other_by_id[i]["date"])
 
 
-LEDGER_ATTENTION_KEY = "wallet_pair_attention"
+COUNTS_KEY = "wallet_pair_counts"
+
+
+def _counts(conn: sqlite3.Connection) -> dict:
+    """Every wallet's and every card's share of the review, from one analysis of the whole ledger, cached
+    against the reconciliation epoch. The Tasks poll asks for the one and the import history for the
+    other, after the same writes, and the analysis is the costly part."""
+    def compute(c: sqlite3.Connection) -> dict:
+        if not has_wallet_account(c):
+            return {"wallets": {}, "cards": {}}
+        ledger = _Ledger(c)
+        analysis = _analyze(ledger)
+        wallets = {}
+        for root in sorted({r["root_id"] for r in ledger.wallet_rows}):
+            n = _attention(ledger, _scoped(ledger, analysis, wallet_root=root))
+            if n:
+                wallets[root] = n
+        cards = {}
+        for batch_id in sorted({r["import_batch_id"] for r in ledger.wallet_rows if r["import_batch_id"]}):
+            scoped = _scoped(ledger, analysis, batch_id)
+            rows = sum(len(scoped[k]) for k in ("matched", "choice", "unmatched", "unaccounted"))
+            if rows:
+                cards[batch_id] = {"rows": rows, "attention_ids": _attention_ids(ledger, scoped)}
+        return {"wallets": wallets, "cards": cards}
+    return ledger_cached(conn, COUNTS_KEY, compute)
 
 
 def wallet_attention_counts(conn: sqlite3.Connection) -> dict[str, int]:
     """Each wallet account's attention count, for its own Tasks entry, as `{account id: n}` with the
     accounts that need nothing left out. A wallet is one account, possibly someone else's, so its review
-    is its own; a row two wallets could own counts for each. One analysis serves every wallet, cached
-    against the reconciliation epoch."""
-    def compute(c: sqlite3.Connection) -> dict:
-        if not has_wallet_account(c):
-            return {}
-        ledger = _Ledger(c)
-        analysis = _analyze(ledger)
-        out = {}
-        for root in sorted({r["root_id"] for r in ledger.wallet_rows}):
-            n = _attention(ledger, _scoped(ledger, analysis, wallet_root=root))
-            if n:
-                out[root] = n
-        return out
-    return ledger_cached(conn, LEDGER_ATTENTION_KEY, compute)
-
-
-CARDS_KEY = "wallet_pair_cards"
+    is its own; a row two wallets could own counts for each."""
+    return _counts(conn)["wallets"]
 
 
 def card_counts(conn: sqlite3.Connection) -> dict[str, dict]:
@@ -821,29 +839,16 @@ def card_counts(conn: sqlite3.Connection) -> dict[str, dict]:
     rows that need the user, and the wallet accounts the card's rows are on. A card whose wallet rows have no other side (a payment from the balance, a hold) has
     nothing to show and is left out, so it offers no way into an empty review. The attention is ids rather
     than a count so a total over several cards can count each row once: a bank row with no wallet record is
-    listed by every card whose dates cover it. One analysis serves every card, cached against the
-    reconciliation epoch."""
-    def compute(c: sqlite3.Connection) -> dict:
-        if not has_wallet_account(c):
-            return {}
-        ledger = _Ledger(c)
-        analysis = _analyze(ledger)
-        out = {}
-        for batch_id in sorted({r["import_batch_id"] for r in ledger.wallet_rows if r["import_batch_id"]}):
-            scoped = _scoped(ledger, analysis, batch_id)
-            rows = sum(len(scoped[k]) for k in ("matched", "choice", "unmatched", "unaccounted"))
-            if rows:
-                out[batch_id] = {"rows": rows, "attention_ids": _attention_ids(ledger, scoped)}
-        return out
-    counts = ledger_cached(conn, CARDS_KEY, compute)
+    listed by every card whose dates cover it."""
+    counts = _counts(conn)["cards"]
     names = _card_wallet_names(conn, counts.keys())
     return {batch_id: {**card, "names": names.get(batch_id, [])} for batch_id, card in counts.items()}
 
 
 def _card_wallet_names(conn: sqlite3.Connection, batch_ids: Iterable[str]) -> dict[str, list[str]]:
     """The names of the wallet accounts each card's rows are on, so the card can say "Venmo" rather than a
-    generic term. Read outside the cached counts because renaming an account does not move the
-    reconciliation epoch, and a cached name would go on showing the old one."""
+    generic term. Read outside the cached counts, which keep only what the analysis decides; the names are
+    a cheap lookup made at each read."""
     batch_ids = list(batch_ids)
     if not batch_ids:
         return {}

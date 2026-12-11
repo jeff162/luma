@@ -6,7 +6,7 @@
 The import history tints each file card by its report's attention count, and the Tasks nag sums them —
 both read paths, hit on every history load and task poll, while computing a count runs the whole report.
 So a count is cached and recomputed only when stale, and "stale" is one monotonic epoch in `db_meta`
-(`recon_epoch`): a trigger bumps it on any write to a table a report reads (see
+(`recon_epoch`): a trigger bumps it on any write a report reads (see
 `epochs._create_recon_epoch_triggers`), and a cached count stamped with an older epoch is recomputed on
 its next read. A clean read is then a single indexed lookup, and a stale count is impossible because no
 write can dodge a trigger. Callers asking for the same stale count together share one computation

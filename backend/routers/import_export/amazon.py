@@ -1467,7 +1467,7 @@ def _added_charge_hint(conn: sqlite3.Connection, charge: dict) -> dict:
     }
 
 
-def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str) -> dict:
+def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str, *, with_hints: bool = True) -> dict:
     """Reconcile the Amazon orders imported in a batch against the ledger's card charges, for the
     reconciliation report. Buckets:
 
@@ -1498,6 +1498,10 @@ def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str) -> dict:
         account + amount, dates within ±3 days) with no order accounting for either — the double import
         the general dedupe can't catch (different post dates / payee text). Carved out of
         ``payment_unmatched`` for per-row review: Discard a copy, or merge keeping the richest.
+
+    Each unaccounted charge also carries what the report offers for adding it to an order
+    (:func:`_added_charge_hint`). A caller that only counts or reads the matches passes
+    ``with_hints=False``: the hints cost a query per charge and are most of the report's work.
     """
     links = conn.execute(
         """SELECT DISTINCT l.id
@@ -1634,7 +1638,8 @@ def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str) -> dict:
     reviewed_ids = _reviewed_charge_ids(conn, [c["id"] for c in unaccounted])
     for c in unaccounted:
         c["reviewed"] = c["id"] in reviewed_ids
-        c.update(_added_charge_hint(conn, c))
+        if with_hints:
+            c.update(_added_charge_hint(conn, c))
     result = {
         "matched": matched,
         "matched_review": matched_review,
@@ -1662,7 +1667,7 @@ def _compute_reconciliation_attention(conn: sqlite3.Connection, batch_id: str) -
     pile, so each is surfaced until the user acknowledges it (Mark reviewed; the escape valve that keeps it
     from nagging forever). Runs the full reconciliation, so it is the expensive path the cache in
     :func:`reconciliation_attention_count` fronts."""
-    recon = amazon_reconciliation(conn, batch_id)
+    recon = amazon_reconciliation(conn, batch_id, with_hints=False)
     return (len(recon["duplicate"]) + len(recon["duplicate_review"])
             + len(recon["matched_review"]) + len(recon["unaccounted_duplicate"])
             + sum(1 for u in recon["amazon_unmatched"] if not u.get("reviewed"))
@@ -1757,7 +1762,7 @@ def amazon_import_detail(conn: sqlite3.Connection, batch_id: str) -> dict:
 
     # Matched card charges grouped by the ledger account they hit (payments view).
     by_account: dict[str, dict] = {}
-    for m in amazon_reconciliation(conn, batch_id)["matched"]:
+    for m in amazon_reconciliation(conn, batch_id, with_hints=False)["matched"]:
         for charge in (m.get("charges") or []):
             acct = charge.get("account") or "—"
             entry = by_account.setdefault(acct, {"account": acct, "count": 0, "total": 0.0})

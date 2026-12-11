@@ -178,10 +178,10 @@ request-driven background work, then compares the epoch with the last value the 
 moved, has those pages re-query in place (`useAfterLedgerChange`), then raises the mutation signal so the
 server-computed counts refresh. The page's own writes are absorbed by re-reading the epoch after each one
 (`lib/ledgerEpoch.js`), so it never reloads to show its own edit. The epoch is separate from
-`recon_epoch`, which watches fewer tables because each of its moves recomputes the reconciliation
+`recon_epoch`, which watches less because each of its moves recomputes the reconciliation
 reports. A third, `rule_reach_epoch`, keeps the owner lens's rule reach
 cached (`data-model.md` → *Owner lens*), and a fourth, `balance_history_epoch`, the balance totals' history
-flags and the per-day ledger the totals are worked from (`services/balance_totals.py`). Both are moved by triggers scoped to the columns their answer reads,
+flags and the per-day ledger the totals are worked from (`services/balance_totals.py`). These three are moved by triggers scoped to the columns their answer reads,
 so the most frequent edits (categorizing, tagging) leave those caches alone. A fifth, `reference_epoch`, moves
 on any write to the category and tag tables; the ledger-epoch read reports it too, and a change marks the
 page's shared category and tag lists stale (`lib/referenceLists.js`), since categories are also created by
@@ -679,7 +679,7 @@ import-batch and undo contracts as a CSV. Matching rules, report buckets and lin
   CSV import and sync paths ahead of PayPal pairing.
 - **The attention count is cached** on `import_batch.recon_attention_count`, because `list_batches` and
   `get_tasks` both read it on every load and computing it runs the whole reconciliation. Staleness is
-  one epoch in `db_meta` (`recon_epoch`), bumped by a trigger on every table the reconciliation reads;
+  one epoch in `db_meta` (`recon_epoch`), bumped by triggers on the tables and transaction columns the reconciliation reads;
   triggers are used because the writes are scattered. The epoch also advances at every start
   (`_bump_recon_epoch` in `db/epochs.py`, run by `init_db`), so a count cached by earlier code is not served to new code.
 - **Every duplicate claim goes through `_duplicate_group`**, which owns the guards: candidates share an

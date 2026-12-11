@@ -159,8 +159,11 @@ constant-time fall into three kinds, by what keeps them affordable:
 
 - **Cached against an epoch, so recomputed only after a write they depend on.** Amazon reconciliation
   runs a whole report per completed Amazon batch, and the wallet reconciliation one analysis for every
-  wallet; both counts are cached against `recon_epoch` (`services/reconciliation_attention.py`). The
-  balance reconciliation is cached against `balance_history_epoch` (below).
+  wallet, which also gives the import history its per-file counts; both are cached against `recon_epoch`
+  (`services/reconciliation_attention.py`). A transaction edit moves that epoch only for the columns the
+  reports read (`db/epochs.py`), so categorizing, marking reviewed and notes leave the counts alone, while
+  an import, a trash, a rename or an amount edit recomputes all of them. The balance reconciliation is
+  cached against `balance_history_epoch` (below).
 - **Windowed, so the cost follows recent activity.** The rule amount checks read the last 90 days
   (`services/rule_range_drift.py`), and the transfer ties the recurring detection window.
 - **Recomputed whole on every check.** The recurring charge findings read every series and its members.
@@ -172,6 +175,17 @@ The recomputed and windowed checks are not cached because every edit changes the
 a check, so a cached result would rarely be reused. Measured 2026-12-10 on a copy of a real ledger at
 ~22k transactions: about 20 ms each for the recurring findings and the transfer ties, 10 ms for the
 reminders, 7 ms for the amount checks; the cached ones cost under a millisecond once filled.
+
+Recomputing the reconciliation counts is the costly step, and it grows with the ledger. Measured
+2026-12-11, the first Tasks read after an amount edit took about 0.9 s on that ledger and 3.8 s on a copy
+with ten times its history; after a categorize, 90 ms and 420 ms. The largest part is the Amazon
+reports, run without the per-charge suggestions the report page shows. What keeps the wallet analysis linear is
+that a wallet row is compared only with the bank and card rows of an amount it could pair with
+(`wallet_pairs._Ledger`).
+
+A risk not measured on real data: on a synthetic ledger built by repeating every row nine times, one to
+nine days later, the Amazon counts did not finish in five minutes. Many charges of one amount a few days
+apart seem to be what the Amazon matcher does not handle at scale.
 
 Someone who does not use reimbursements pays a few small lookups, because the receivable group ships
 empty and `outstanding` returns before touching `txn`. Keep that property when extending that condition:

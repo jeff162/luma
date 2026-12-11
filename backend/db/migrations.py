@@ -117,7 +117,7 @@ from backend.db.epochs import RULE_REACH_EPOCH_KEY, bump_epoch
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 111
+CURRENT_VERSION = 112
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports `db.database`
 # and so this module. It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the
@@ -2947,6 +2947,14 @@ def _classify_series_names(conn):
         detected = bool(occ) and series_display_name(occ, series["period_days"]) == series["display_name"]
         conn.execute("UPDATE recurring_series SET name_source = ? WHERE id = ?",
                      ("detected" if detected else "user", series["id"]))
+
+
+@migration(112)
+def _drop_split_wallet_count_caches(conn):
+    # The wallet counts for Tasks and for the import cards came to be worked out from one analysis and
+    # cached under one key (`wallet_pairs.COUNTS_KEY`), so the two keys they were cached under before are
+    # no longer read.
+    conn.execute("DELETE FROM db_meta WHERE key IN ('wallet_pair_attention', 'wallet_pair_cards')")
 
 
 def get_db_version(conn) -> int:

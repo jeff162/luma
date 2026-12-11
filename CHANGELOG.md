@@ -33,6 +33,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A connection whose credentials the provider refuses while refreshing its accounts is marked for
   reconnecting.
 - Category and tag pickers show categories an import or another device added, without reloading the page.
+- Tasks and the import history no longer pause for a couple of seconds after categorizing a transaction,
+  and recompute their reconciliation counts faster after other edits, most of all with wallet accounts.
 
 ## [0.3.2] - 2026-12-03
 

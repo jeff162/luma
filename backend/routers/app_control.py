@@ -256,8 +256,8 @@ def warm_derived_caches(rule_reach: bool = False):
         ).fetchall()
         for row in amazon_batches:
             reconciliation_attention_count(conn, row["id"])
+        # Fills the import cards' wallet counts too: both come from one analysis.
         wallet_pairs.wallet_attention_counts(conn)
-        wallet_pairs.card_counts(conn)
         if rule_reach:
             rule_owner_reach(conn)
     return {"ok": True}
