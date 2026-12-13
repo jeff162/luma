@@ -4718,7 +4718,9 @@ _HAS_IMPORTED_CATEGORIES_SQL = """EXISTS(
 
 
 def removed_duplicate_count(conn, batch_id: str) -> int:
-    """Rows this batch imported that were later removed as confirmed duplicates (`_REMOVED_DUPLICATE_WHERE`)."""
+    """Rows this batch imported that were later removed as confirmed duplicates (`_REMOVED_DUPLICATE_WHERE`).
+    The file's ledger asks for it because a decision made from another file's report can trash a row of
+    this one."""
     return int(conn.execute(
         f"SELECT COUNT(*) FROM txn WHERE import_batch_id = ? AND {_REMOVED_DUPLICATE_WHERE}",
         (batch_id,),
@@ -5344,7 +5346,8 @@ def rejudge_orphaned_rejections(conn) -> dict[str, list[str]]:
     Remove synced transactions), inside that operation's transaction, and once as the app-load catch-up
     (`DUPLICATE_DETECTION_VERSION`). Files are taken oldest first, each against a context built after the
     previous file's rows came in and without the coverage claims of the files still to come, which do not
-    hold until their own rows are dealt with. An enrichment the row no longer stands behind (it is being
+    hold until their own rows are dealt with: two such files would otherwise each keep the other's row out.
+    An enrichment the row no longer stands behind (it is being
     imported, or now names a different match) is reversed.
 
     Returns the rows imported, by batch, for `finish_restored_rejections` once the caller has committed."""

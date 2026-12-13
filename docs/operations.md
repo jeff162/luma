@@ -60,7 +60,7 @@ result with the recommended practices (`security-model.md` → *Best practices*)
 
 One process. `python -m backend.desktop` (or the packaged executable) serves the interface and the API
 together and opens a browser at it. The bind, the port, the lockfile and the browser are in
-`architecture.md` → *Standalone and server mode*; the one rule an operator meets from them is to use
+`backend/desktop.py`; the one rule an operator meets from them is to use
 the printed `localhost` URL, never the `127.0.0.1` form, or every passkey is silently unavailable.
 
 **Stopping it.** Every way of stopping — *Shut down Luma*, the Dock's Quit, Ctrl+C, closing the terminal,
@@ -398,7 +398,7 @@ apart at a glance; the colour is not part of the name.
 
 **A packaged copy resolves its data directory from how it was distributed, not from its OS** — portable
 keeps it beside the executable, installed uses the per-OS user-data directory (`releasing.md` for which
-artifact is which, `architecture.md` → *Packaged builds* for the mechanism). On a portable copy the folder
+artifact is which, `runtime_config.distribution_form()` for the mechanism). On a portable copy the folder
 *is* the installation, and moving it moves the data.
 
 **The settings are the only record of where the data is.** Neither database names the other, so a moved,

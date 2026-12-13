@@ -11,10 +11,12 @@ backups — including "I am only adding a provider".
 | --- | --- | --- |
 | `README.md` → *Security* | someone deciding whether to run Luma | the model in plain terms: what protects what, what a leak means |
 | `SECURITY.md` | someone reporting a vulnerability | reporting route, supported versions, what is in scope, and the deliberate design properties that are **not** vulnerabilities |
-| `architecture.md` → *Identity, access & deployment model* / *Token vault & transport security* | someone changing the code | the mechanism **as built** — tables, endpoints, constants, call order |
+| `architecture.md` → *Identity, access & deployment model* / *Token vault & transport security* | someone changing the code | how the pieces fit together and the contracts between them |
+| the module docstrings (`services/crypto_service.py`, `transport.py`, `authorization.py`, `services/sign_in_sessions.py`, `services/app_passkey.py`, `services/attempt_limiter.py`) | someone changing that module | the mechanism **as built** — tables, endpoints, constants, call order |
 
 This document holds the reasoning underneath, so a premise is abandoned deliberately rather than by
-accident. Where a fact is about *how it works*, it links to `architecture.md` rather than repeating it.
+accident. Where a fact is about *how it works*, it links to the code or `architecture.md` rather than
+repeating it.
 
 ## Contents
 
@@ -264,7 +266,7 @@ is, because they differ in who owns the link to the institution:
 **With the vault open, the response replaces rather than revokes** (*Respond to an exposure*,
 `services/exposure_response.py`): each connection's credential is reissued where the provider declares it
 can, so the copied credentials die while every connection keeps syncing, and the rest is returned as steps
-for the user (`architecture.md` has the list). It does not replace the vault reset, which remains the only
+for the user. It does not replace the vault reset, which remains the only
 route for a **forgotten** passphrase: there nothing can be decrypted, so nothing can be sent to a provider.
 
 **The app secret is always left to the user, on either path**, read from what is stored rather than from a
@@ -419,7 +421,7 @@ must not.
 
 ## Secret custody
 
-The mechanism is in `architecture.md`. What belongs here is why the shape is what it is, and the rules a
+The mechanism is in `services/crypto_service.py`. What belongs here is why the shape is what it is, and the rules a
 change has to respect.
 
 **A slot holds a keypair, not a wrapped DEK.** A wrap made from someone's own secret can only ever be made

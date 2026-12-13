@@ -99,9 +99,11 @@ one file, not scan a monolith for the paragraph that applies.
 
 - [Periodic code-health audits](code-health-audits.md) — duplicated code (next: the backend), docs
   checked against code (every topic doc once; next, a second pass after each doc's documentation
-  review), and work recomputed on every request at a cost that grows with the ledger (never run).
-- [Topic docs that state intent, not a retelling of the code](documentation-review.md) — review each doc
-  for goals, concerns, contracts and patterns, and cut what only copies the code. Not started.
+  review), and work recomputed on every request at a cost that grows with the ledger (page loads done;
+  next scope not chosen).
+- [Reference docs that state intent, not a retelling of the code](documentation-review.md) — review each
+  reference doc for goals, concerns, decisions, contracts and patterns, and cut what only copies the code.
+  Not started.
 - [Small UI cleanups to batch](cleanup-pass.md) — the import card's rejected count, button labels that
   flash for an instant, and dates in the Stored documents dialog.
 - [Screens that refresh themselves when the data they show changes](query-cache-invalidation.md) —

@@ -3,8 +3,9 @@
 
 """Fictional-but-realistic demo dataset, loaded into an empty tenant DB.
 
-Two consumers share this builder: a prospective user exploring the app before committing their own
-data, and the Playwright E2E suite, which needs a populated, past-onboarding baseline. The data is
+Three consumers share this builder: a prospective user exploring the app before committing their own
+data, the Playwright E2E suite, which needs a populated, past-onboarding baseline, and the README
+screenshots (`npm run screenshots`), which is why the activity is steady and household-sized. The data is
 entirely invented (generic well-known vendors only, fictional owners/accounts — no PII), and shaped to
 exercise the features worth showing: multiple owners and account types, per-account import batches
 (provenance), custom categories and rules, category- and account-level tags that *inherit* onto

@@ -8,6 +8,10 @@ import { localStore, sessionStore } from '../../lib/browserStorage.js'
 import { Card, Button, AppConfirmDialog } from '../ui.jsx'
 import { cornerTabStyle } from '../../lib/cornerTab.js'
 
+// Resets for development, shown only with `LUMA_DEVELOPER_OPTIONS`. Each clears one layer (browser-local
+// state, saved preferences, import memory, the identities) because each affects the next start
+// differently; the reset of all stored state does every one.
+
 function clearBrowserStoredState() {
   localStore.clear()
   sessionStore.clear()

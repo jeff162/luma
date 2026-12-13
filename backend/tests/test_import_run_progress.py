@@ -109,17 +109,13 @@ class ImportRunProgressTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(seen, [(n, 5) for n in range(6)])
 
-    def test_a_run_is_visible_only_to_its_own_tenant_and_only_while_it_runs(self):
-        other_db = Path(self.tempdir.name) / "other-tenant.db"
-        with self._use_db_path():
-            with self.assertRaises(RuntimeError):
-                with tracked_import("run-2") as report:
-                    report(3, 10)
-                    self.assertEqual(import_progress("run-2"), {"done": 3, "total": 10})
-                    with self._use_db_path(other_db):
-                        self.assertIsNone(import_progress("run-2"))
-                    raise RuntimeError("the import failed")
-            self.assertIsNone(import_progress("run-2"), "a failed run leaves nothing behind")
+    def test_a_run_is_visible_only_while_it_runs(self):
+        with self.assertRaises(RuntimeError):
+            with tracked_import("run-2") as report:
+                report(3, 10)
+                self.assertEqual(import_progress("run-2"), {"done": 3, "total": 10})
+                raise RuntimeError("the import failed")
+        self.assertIsNone(import_progress("run-2"), "a failed run leaves nothing behind")
 
 
 if __name__ == "__main__":

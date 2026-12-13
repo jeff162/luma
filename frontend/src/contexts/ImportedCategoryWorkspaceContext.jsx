@@ -89,6 +89,8 @@ export function ImportedCategoryWorkspaceProvider({ children }) {
       .catch(() => { /* keep null on failure; the workspace re-seeds from the live category flags */ })
     return () => { cancelled = true }
   }, [applyDraftValue])
+  // Saves go one at a time, each naming the revision the previous one returned, so this tab never
+  // conflicts with itself; edits made while one is in flight are folded into the next.
   const flushDraftSaves = useCallback(async () => {
     if (savingRef.current) return
     savingRef.current = true

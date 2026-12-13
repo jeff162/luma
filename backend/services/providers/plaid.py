@@ -144,7 +144,9 @@ class PlaidAdapter(ProviderAdapter):
 
     # What Plaid can capture per transaction. `posted_date`, the descriptor, the counterparties and
     # the check number are locked on: duplicate detection reads all four, so letting them be turned off
-    # would silently degrade matching. Location is enrichment and defaults off.
+    # would silently degrade matching. Location is enrichment and defaults off. Plaid's own
+    # `personal_finance_category`, `payment_channel` and `transaction_code` are not captured, because the
+    # app's rules own categorization.
     CAPTURE_FIELDS = [
         {"key": "posted_date",          "label": "Posted date (as well as transaction date)", "locked": True,  "default_on": True},
         {"key": "provider_description", "label": "Original description",                      "locked": True,  "default_on": True},

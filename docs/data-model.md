@@ -787,8 +787,8 @@ as the user's delete, and Restore clears it, since live-row reads require the co
   pointers. A detach, by contrast, leaves the canonical row in place and restores `auto_merge` only.
 - A row hard-rejected at import (`import_batch_duplicate`) was never inserted, so no trash restore
   reaches it. *Import anyway* on its card is the path, and when the import its verdict leaned on leaves
-  the ledger the row is judged again (`rejudge_orphaned_rejections`; `architecture.md` → *Records are
-  revisited*).
+  the ledger the row is judged again (`rejudge_orphaned_rejections`; `architecture.md` → *Duplicate
+  detection*).
 
 ## Categories
 
@@ -2321,7 +2321,7 @@ only answer to what a file left out.
 
 A data source may name a directory on the server (`csv_import_profile.watch_dir`); a file of a kind
 that source takes appearing there — a CSV, or for the PayPal source also a statement PDF — is imported
-unattended. The mechanism is in `architecture.md` → *Import / export*.
+unattended. The mechanism is in `routers/import_export/watch.py`.
 
 **`watch_dir` and `watch_enabled` are separate.** A restore from another instance clears the switch and
 keeps the path, so the person can see what the folder was. Clearing the path clears the switch.
@@ -3037,8 +3037,7 @@ the screen size, shorter side first, plus the orientation on a touch screen (`@m
 `@touch-810x1080-portrait`). It is the screen and not the window, so resizing a window keeps its layout.
 Each save also writes the plain `<key>`, the latest layout from any device, which a screen with no layout
 of its own starts from (`useDeviceLayoutPreference`). Every other preference is shared across devices,
-and a page left open picks up another device's change on its next catch-up (`architecture.md` → *A change
-made elsewhere reaches an open page through the ledger epoch*).
+and a page left open picks up another device's change on its next catch-up (`architecture.md` → *Data flow*).
 
 **A restore keeps preferences only for the users who exist once it is done**: the backup's users when its
 accounts part is restored, this install's users when only the data is. Preferences are keyed by user id

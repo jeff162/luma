@@ -1727,8 +1727,10 @@ def init_db(db_path: str | None = None):
 # `WHEN` clause keeps it to this feature's own links — the other kinds' owners have their own reversal
 # discipline and must not have rows swept out from under a multi-step operation.
 def _create_purchase_link_prune_trigger(conn: sqlite3.Connection) -> None:
-    """Create (idempotently) the trigger that drops a purchase link once its last payment is gone.
-    Runs after run_migrations so both tables exist on fresh and migrated databases alike."""
+    """Create (idempotently) the trigger that drops a purchase link once its last payment is gone, so a
+    purchase cannot outlive its payments. A trigger rather than a call at each delete because the
+    hard-delete sites are scattered. Runs after run_migrations so both tables exist on fresh and migrated
+    databases alike."""
     conn.execute("""
         CREATE TRIGGER IF NOT EXISTS trg_purchase_link_prune
         AFTER DELETE ON txn_link_member

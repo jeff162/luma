@@ -243,10 +243,9 @@ def get_ledger_epoch():
 
 # The derived caches a start leaves stale, filled before a page asks for one, so the first visit to Tasks
 # or to Rules under the owner lens after a start or a write does not wait for a whole-ledger computation.
-# Asked for by the client's catch-up rather than run at start, because there is no tenant to run as until a
-# request names one (as with the watched-folder scan). Each read is a lookup when its cache is current. The
-# rule reach is filled only for a viewer whose lens is on, since nothing else reads it and its scan is
-# the most expensive of them.
+# Asked for by the client's catch-up (`docs/architecture.md` → *Data flow*). Each read is a lookup when its
+# cache is current. The rule reach is filled only for a viewer whose lens is on, since nothing else reads it
+# and its scan is the most expensive of them.
 @router.post("/warm-derived-caches")
 def warm_derived_caches(rule_reach: bool = False):
     with get_db() as conn:

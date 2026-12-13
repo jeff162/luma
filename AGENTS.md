@@ -20,7 +20,7 @@ For workflow changes that touch generated state, persisted review state, imports
 
 Before building or changing shared UI, read `docs/ui-patterns.md` for the conventions that apply across surfaces. It does not specify any one surface: what a page, dialog or card looks like is the code's to say and is free to change, so the document is never a reason not to change one. Update it only when a convention itself changes. An entry can be too narrow or simply describe what the code did; when a fix shows that, update the entry as part of the fix.
 
-Before working on anything that touches provider credentials, the login perimeter, transport, or backups — including adding a data source — read `docs/security-model.md` first. It carries the assumptions the design rests on and the conditions under which one has to be reopened; `architecture.md` carries only the mechanism, which is not enough to tell whether a change is safe.
+Before working on anything that touches provider credentials, the login perimeter, transport, or backups — including adding a data source — read `docs/security-model.md` first. It carries the assumptions the design rests on and the conditions under which one has to be reopened.
 
 Before working on shared systems, persistence, or invariants — same rule — read `docs/architecture.md` and `docs/data-model.md` first. "I'm only investigating" or "I'm only answering a question" is not an exemption: investigations shape later design, and rediscovering the model from code wastes time and tends to miss the *why*.
 
@@ -117,9 +117,9 @@ When working on the codebase:
 
   - `docs/data-model.md` — data semantics, invariants, what each field means and what it is *not* allowed to mean
 
-  - `docs/security-model.md` — the assumptions the security design rests on: what is defended and what deliberately is not, the conditions under which a decision has to be reopened, transport per topology, and secrets in backup. The mechanism as built stays in `architecture.md`
+  - `docs/security-model.md` — the assumptions the security design rests on: what is defended and what deliberately is not, the conditions under which a decision has to be reopened, transport per topology, and secrets in backup
 
-  - `docs/operations.md` — running an instance: the topologies and what each binds to, where data lives and which settings come only from the environment, restore as a destructive operation, and diagnosing. Building the artifacts is `docs/releasing.md`; the mechanism is `architecture.md`
+  - `docs/operations.md` — running an instance: the topologies and what each binds to, where data lives and which settings come only from the environment, restore as a destructive operation, and diagnosing. Building the artifacts is `docs/releasing.md`
 
   - `docs/scale-and-limits.md` — what breaks at volume and what was capped on purpose: fetch limits and the accepted tradeoffs, render windowing and the one list left out of it, import-history retention, and why a bulk operation must never accumulate a whole dataset
 
@@ -164,7 +164,7 @@ The docs record the intended system, so they may lead the code: an accepted desi
 
 ### Obstacles and owed decisions
 
-A reference doc describes the system as designed and the reason for each design choice. **It does not record what was considered and rejected** — not inline, and not in a section of its own — because such an entry is rarely in front of anyone when it would help, the few useful ones are buried by the rest, and git history keeps them all. State the reason beside the design instead ("scanning is request-driven because there is no tenant for a timer to run as"), and where code would look wrong without the explanation, put a comment at that site.
+A reference doc describes the system as designed and the reason for each design choice. It says what matters beyond the code that carries it out: a goal, a decision, a contract or invariant, or how several systems are organized. What one module does and why belongs in that module's comments. **It does not record what was considered and rejected** — not inline, and not in a section of its own — because such an entry is rarely in front of anyone when it would help, the few useful ones are buried by the rest, and git history keeps them all. State the reason beside the design instead ("the epochs are moved by triggers because the writes that move them are scattered"), and where code would look wrong without the explanation, put a comment at that site.
 
 Two kinds of fact still need a home, and where they go depends on which of two shapes the doc is.
 
