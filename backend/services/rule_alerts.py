@@ -30,12 +30,10 @@ from typing import Iterable, Optional
 
 from backend.services.account_groups import joined_group_owner_sql
 from backend.services.categorizer import (
-    PreparedRules,
+    RulePass,
     bump_rule_effect_dates,
-    categorize_transaction,
     load_categorization_rules,
     merchant_matcher,
-    source_match_text_from_json,
 )
 from backend.services.transaction_facets import owner_membership
 
@@ -56,8 +54,7 @@ def record_arrivals(conn: sqlite3.Connection, txn_ids: Iterable[str]) -> None:
     ids = list(dict.fromkeys(i for i in txn_ids if i))
     if not rules or not ids:
         return
-    prepared = PreparedRules(rules)
-    needs_source_text = any(rule["match_source_text"] for rule in rules)
+    rule_pass = RulePass(conn, rules)
     hits: list[tuple[str, str]] = []
     newest_by_rule: dict[str, str] = {}
     for start in range(0, len(ids), _ID_CHUNK):
@@ -75,14 +72,7 @@ def record_arrivals(conn: sqlite3.Connection, txn_ids: Iterable[str]) -> None:
             chunk,
         ).fetchall()
         for row in rows:
-            result = categorize_transaction(
-                row["merchant_name"], row["raw_name"], row["amount"], conn,
-                owner_id=row["owner_id"], account_id=row["account_id"],
-                effective_account_id=row["effective_account_id"],
-                effective_account_type=row["effective_account_type"],
-                rules=prepared, rule_tags_by_id={},
-                source_text=source_match_text_from_json(row["import_evidence_json"]) if needs_source_text else None,
-            )
+            result = rule_pass.categorize_row(conn, row)
             for rule_id in (result or {}).get("matched_rule_ids", ()):
                 hits.append((rule_id, row["id"]))
                 if row["date"] and row["date"] > newest_by_rule.get(rule_id, ""):

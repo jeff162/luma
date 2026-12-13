@@ -692,20 +692,26 @@ def create_category(body: CategoryCreate):
         return _insert_category(conn, body)
 
 
+def _refuse_delete(cat) -> None:
+    """Why a category cannot be deleted, if it cannot: the delete and its preview both refuse through here,
+    so the preview never offers a delete the delete would refuse."""
+    if not cat:
+        raise HTTPException(status_code=404, detail="Not found")
+    if cat["system_key"] == UNASSIGNED_CATEGORY_SYSTEM_KEY:
+        raise HTTPException(status_code=400, detail="The Unassigned group cannot be deleted")
+    if cat["system_key"] == REIMBURSABLE_SYSTEM_KEY:
+        raise HTTPException(status_code=400, detail=REIMBURSABLE_GROUP_LOCKED % "deleted")
+    if cat["system_key"] == TRANSFERS_SYSTEM_KEY:
+        raise HTTPException(status_code=400, detail=TRANSFERS_GROUP_LOCKED % "deleted")
+
+
 @router.get("/{category_id}/delete-preview")
 def delete_category_preview(category_id: str):
     with get_db() as conn:
         cat = conn.execute(
             "SELECT id, name, system_key FROM category WHERE id = ?", (category_id,)
         ).fetchone()
-        if not cat:
-            raise HTTPException(status_code=404, detail="Not found")
-        if cat["system_key"] == UNASSIGNED_CATEGORY_SYSTEM_KEY:
-            raise HTTPException(status_code=400, detail="The Unassigned group cannot be deleted")
-        if cat["system_key"] == REIMBURSABLE_SYSTEM_KEY:
-            raise HTTPException(status_code=400, detail=REIMBURSABLE_GROUP_LOCKED % "deleted")
-        if cat["system_key"] == TRANSFERS_SYSTEM_KEY:
-            raise HTTPException(status_code=400, detail=TRANSFERS_GROUP_LOCKED % "deleted")
+        _refuse_delete(cat)
         affected_ids = _get_affected_category_ids(conn, category_id)
         impact = _collect_delete_impact(conn, affected_ids)
     return {
@@ -722,14 +728,7 @@ def delete_category(category_id: str, body: CategoryDelete | None = None):
         cat = conn.execute(
             "SELECT id, parent_id, system_key FROM category WHERE id = ?", (category_id,)
         ).fetchone()
-        if not cat:
-            raise HTTPException(status_code=404, detail="Not found")
-        if cat["system_key"] == UNASSIGNED_CATEGORY_SYSTEM_KEY:
-            raise HTTPException(status_code=400, detail="The Unassigned group cannot be deleted")
-        if cat["system_key"] == REIMBURSABLE_SYSTEM_KEY:
-            raise HTTPException(status_code=400, detail=REIMBURSABLE_GROUP_LOCKED % "deleted")
-        if cat["system_key"] == TRANSFERS_SYSTEM_KEY:
-            raise HTTPException(status_code=400, detail=TRANSFERS_GROUP_LOCKED % "deleted")
+        _refuse_delete(cat)
         affected_ids = _get_affected_category_ids(conn, category_id)
         placeholders = ",".join("?" for _ in affected_ids)
         replacement_category_id = body.replacement_category_id if body else None

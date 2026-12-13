@@ -62,19 +62,14 @@ from backend.routers.import_export import marketplaces
 from backend.services.connection_names import card_title, connection_display_name
 from backend.services.categorizer import (
     FEATURE_OWNED_CATEGORY_SOURCES,
-    PreparedRules,
-    categorize_transaction,
+    RulePass,
     category_lock_for,
     decide_rule_effects,
     hand_edit_protection,
     extract_source_match_text,
-    load_categorization_rules,
-    load_rule_tags_by_id,
     recategorize_all,
     rule_scalar_effects,
     source_match_text_from_json,
-    effect_rule_ids,
-    bump_rule_effect_dates,
 )
 from backend.services import rule_alerts, rule_conflicts
 from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
@@ -378,6 +373,20 @@ def _get_imported_category_settings(source: dict | None) -> dict:
             "unassigned_account_tokens": source.get("imported_category_unassigned_account_tokens"),
         }
     return _normalize_imported_category_settings(payload)
+
+
+def _updated_imported_category_settings(current: dict, body) -> dict:
+    """`current` with each setting the request names replaced. A request carries the settings under their
+    flat `imported_category_*` names, and one it leaves None is kept as it is."""
+    return {
+        "scope_mode": body.imported_category_scope_mode if body.imported_category_scope_mode is not None
+        else current["scope_mode"],
+        "owner_ids": body.imported_category_owner_ids if body.imported_category_owner_ids is not None
+        else current["owner_ids"],
+        "unassigned_account_tokens": body.imported_category_unassigned_account_tokens
+        if body.imported_category_unassigned_account_tokens is not None
+        else current["unassigned_account_tokens"],
+    }
 
 
 def _store_imported_category_settings(container: dict | None, settings: dict) -> dict:
@@ -2835,11 +2844,7 @@ def apply_rules_to_batch(conn, batch_id: str, *, categorize: bool) -> int:
     provenance*), and every such row's rule tags are re-synced. Either way the pass advances
     `category_rule.last_effect_date` for the rules with a live effect on the batch and records the rule
     conflicts it met, so the stale-rule signal stays current without waiting for a Run categorization."""
-    rules = load_categorization_rules(conn)
-    rules_by_id = {r["id"]: r for r in rules}
-    prepared_rules = PreparedRules(rules)
-    rule_tags_by_id = load_rule_tags_by_id(conn)
-    needs_source_text = any(r["match_source_text"] for r in rules)
+    rule_pass = RulePass(conn)
     rows = conn.execute(
         f"""SELECT t.id, t.date, t.trashed_at, t.merchant_name, t.raw_name, t.amount,
                   {joined_group_owner_sql()} AS owner_id, t.account_id, t.import_evidence_json,
@@ -2853,16 +2858,9 @@ def apply_rules_to_batch(conn, batch_id: str, *, categorize: bool) -> int:
         (batch_id,),
     ).fetchall()
     categorized = 0
-    effect_dates: dict = {}
     results: list = []
     for row in rows:
-        source_text = source_match_text_from_json(row["import_evidence_json"]) if needs_source_text else None
-        result = categorize_transaction(
-            row["merchant_name"], row["raw_name"], row["amount"], conn,
-            owner_id=row["owner_id"], account_id=row["account_id"], effective_account_id=row["effective_account_id"],
-            effective_account_type=row["effective_account_type"], rules=prepared_rules, rule_tags_by_id=rule_tags_by_id,
-            source_text=source_text,
-        )
+        result = rule_pass.categorize_row(conn, row)
         results.append((row["id"], result))
         if categorize and row["category_id"] is None and not row["category_overridden"]:
             cat_id = result["category_id"] if isinstance(result, dict) else result
@@ -2871,12 +2869,8 @@ def apply_rules_to_batch(conn, batch_id: str, *, categorize: bool) -> int:
                 categorized += 1
             sync_rule_tags_for_transaction(conn, row["id"], result.get("tag_ids", []) if isinstance(result, dict) else [])
         # A trashed row is not a live effect, as in `recategorize_all`.
-        txn_date = row["date"] if row["trashed_at"] is None else None
-        if txn_date:
-            for rid in effect_rule_ids(result, rules_by_id, rule_tags_by_id):
-                if rid not in effect_dates or txn_date > effect_dates[rid]:
-                    effect_dates[rid] = txn_date
-    bump_rule_effect_dates(conn, effect_dates)
+        rule_pass.credit(result, row["date"] if row["trashed_at"] is None else None)
+    rule_pass.save_credit(conn)
     rule_conflicts.record(conn, results)
     return categorized
 
@@ -3251,9 +3245,6 @@ class _ImportRun:
     batch_terminal_date: str | None = None
     # Id matches that restate a held row, pruned from the report like the ladder's own restatements.
     id_restatement_rows: set[int] = field(default_factory=set)
-    # The newest transaction date each rule supplies an effect for, flushed after the row loop so imports
-    # keep category_rule.last_effect_date current (drives the stale-rule cleanup).
-    rule_effect_dates: dict = field(default_factory=dict)
 
     def note_terminal_date(self, date: str) -> None:
         """Count a dated row toward the newest date the file reaches, which bounds its coverage."""
@@ -3762,9 +3753,7 @@ class _RowImporter:
     # Every amount the file carries per (source, date, descriptor), for the amount-revision tier.
     incoming_amounts_by_group: dict
     category_assignments: dict
-    rules: PreparedRules
-    rules_by_id: dict
-    rule_tags_by_id: dict
+    rules: RulePass
     unflagged_owner_ids: set
     use_account_col: bool
     headers: list
@@ -3947,12 +3936,10 @@ class _RowImporter:
         # A category the user mapped the file's label to is set by hand, so the rules keep off it
         # (`decide_rule_effects`) while their rename and tags still apply.
         if self.config.apply_categorization:
-            rule_result = categorize_transaction(
-                incoming.raw_desc, incoming.raw_desc, incoming.amount, self.conn,
+            rule_result = self.rules.categorize(
+                self.conn, incoming.raw_desc, incoming.raw_desc, incoming.amount,
                 owner_id=account["owner_id"],
                 account_id=account["id"],
-                rules=self.rules,
-                rule_tags_by_id=self.rule_tags_by_id,
                 source_text=extract_source_match_text(incoming.import_evidence),
             )
             rule_tag_ids = rule_result.get("tag_ids", []) if isinstance(rule_result, dict) else []
@@ -4023,11 +4010,7 @@ class _RowImporter:
             flag_for_review=incoming.account["owner_id"] not in self.unflagged_owner_ids,
         )
         sync_rule_tags_for_transaction(self.conn, txn_id, rule_tag_ids)
-        # The newest date each rule supplies an effect for, so imports keep category_rule.last_effect_date
-        # current (it drives the stale-rule cleanup).
-        for rule_id in effect_rule_ids(rule_result, self.rules_by_id, self.rule_tags_by_id):
-            if rule_id not in self.run.rule_effect_dates or incoming.date > self.run.rule_effect_dates[rule_id]:
-                self.run.rule_effect_dates[rule_id] = incoming.date
+        self.rules.credit(rule_result, incoming.date)
         if incoming.is_pending:
             self.pending_rows[(incoming.account["id"], incoming.date, incoming.raw_desc.lower())] = {
                 "id": txn_id, "content_hash": incoming.content_hash}
@@ -4129,7 +4112,6 @@ def _settle_batch(conn, config: _ImportConfig, run: _ImportRun, *, accounts: _Im
     }
 
     balances_recorded, balance_refusals = _record_file_balances(conn, run.batch_id, run.balance_rows)
-    bump_rule_effect_dates(conn, run.rule_effect_dates)
     conn.execute(
         "UPDATE import_batch SET row_count = ?, skipped_count = ?, deduped_count = ?, updated_count = ? WHERE id = ?",
         (run.imported + run.skipped + run.deduped + run.updated, run.skipped, run.deduped, run.updated, run.batch_id)
@@ -4463,7 +4445,7 @@ def run_import_parsed(
         source_ids = SourceTransactionIds.load(conn, profile_id)
 
         # Rules are stable across an import; loaded once so the per-row matcher doesn't re-query them.
-        rules = load_categorization_rules(conn)
+        rule_pass = RulePass(conn)
         # Which columns to capture as evidence, and each one's role, is a file-level decision (roles come
         # from cardinality across the whole file) — compute once, then apply per row.
         evidence_plan = _build_evidence_column_plan(
@@ -4486,8 +4468,7 @@ def run_import_parsed(
         importer = _RowImporter(
             conn=conn, config=config, run=run, dedupe_context=dedupe_context, source_ids=source_ids,
             pending_rows=existing_pending_rows, incoming_amounts_by_group=incoming_amounts_by_group,
-            category_assignments=category_assignments_cfg, rules=PreparedRules(rules),
-            rules_by_id={r["id"]: r for r in rules}, rule_tags_by_id=load_rule_tags_by_id(conn),
+            category_assignments=category_assignments_cfg, rules=rule_pass,
             unflagged_owner_ids=owners_not_flagging(conn), use_account_col=use_account_col, headers=headers,
         )
         reader = _RowReader(
@@ -4518,6 +4499,7 @@ def run_import_parsed(
         if on_progress:
             on_progress(len(data_rows), len(data_rows))
         footer.withdraw(run)
+        rule_pass.save_credit(conn)
         error_context = _invalid_row_context(run.errors, all_lines)
         rejected = _rejected_report(run, footer)
         import_summary = _settle_batch(
@@ -4578,6 +4560,18 @@ def _recategorize_after_money_movement_change(conn, *, created: int, deleted: in
     return recategorize_all(conn)
 
 
+def _apply_money_movement_change(conn, body: MoneyMovementRulesRequest, account_ids: list[str]) -> tuple[list, dict]:
+    """Add and remove the money-movement rules a batch or a data source asked for, returning the accounts
+    retyped (for the caller to settle once its transaction commits) and the response. Approving a type
+    declares the accounts behind it PayPal (`account_ids`), so they are typed so when generic: the rules
+    are scoped to the PayPal account type."""
+    retyped = ensure_paypal_account_type(conn, account_ids) if body.add else []
+    created = create_money_movement_rules(conn, body.add)
+    deleted = delete_money_movement_rules(conn, body.remove)
+    recategorized = _recategorize_after_money_movement_change(conn, created=created, deleted=deleted)
+    return retyped, {"created": created, "deleted": deleted, "recategorized": recategorized}
+
+
 @router.post("/batches/{batch_id}/money-movement-rules")
 def apply_money_movement_rules(batch_id: str, body: MoneyMovementRulesRequest):
     """Add and/or remove money-movement rules (scoped to the PayPal account *type*) for the given `Type`
@@ -4587,14 +4581,9 @@ def apply_money_movement_rules(batch_id: str, body: MoneyMovementRulesRequest):
         batch = conn.execute("SELECT id FROM import_batch WHERE id = ?", (batch_id,)).fetchone()
         if not batch:
             raise HTTPException(status_code=404, detail="Batch not found")
-        # Approving PayPal money-movement types declares the batch's accounts PayPal, so type them (when
-        # generic) — the now-type-scoped rules match by account type.
-        retyped = ensure_paypal_account_type(conn, batch_account_ids(conn, batch_id)) if body.add else []
-        created = create_money_movement_rules(conn, body.add)
-        deleted = delete_money_movement_rules(conn, body.remove)
-        recategorized = _recategorize_after_money_movement_change(conn, created=created, deleted=deleted)
+        retyped, response = _apply_money_movement_change(conn, body, batch_account_ids(conn, batch_id))
     settle_account_change(retyped)
-    return {"created": created, "deleted": deleted, "recategorized": recategorized}
+    return response
 
 
 @router.get("/profiles/{profile_id}/money-movement-types")
@@ -4626,14 +4615,9 @@ def apply_profile_money_movement_rules(profile_id: str, body: MoneyMovementRules
         profile = conn.execute("SELECT id FROM csv_import_profile WHERE id = ?", (profile_id,)).fetchone()
         if not profile:
             raise HTTPException(status_code=404, detail="Data source not found")
-        # Approving PayPal money-movement types declares the source's accounts PayPal, so type them (when
-        # generic) — the now-type-scoped rules match by account type.
-        retyped = ensure_paypal_account_type(conn, profile_account_ids(conn, profile_id)) if body.add else []
-        created = create_money_movement_rules(conn, body.add)
-        deleted = delete_money_movement_rules(conn, body.remove)
-        recategorized = _recategorize_after_money_movement_change(conn, created=created, deleted=deleted)
+        retyped, response = _apply_money_movement_change(conn, body, profile_account_ids(conn, profile_id))
     settle_account_change(retyped)
-    return {"created": created, "deleted": deleted, "recategorized": recategorized}
+    return response
 
 
 # Combined view of duplicate decisions made for this batch — both the hard-rejects that never
@@ -6156,16 +6140,7 @@ def update_batch_imported_category_usage(batch_id: str, body: BatchImportedCateg
 
         snapshot = safe_json_dict(batch["config_snapshot"])
         snapshot["use_imported_categories"] = bool(body.use_imported_categories)
-        current_settings = _get_imported_category_settings(snapshot)
-        next_settings = {
-            "scope_mode": body.imported_category_scope_mode if body.imported_category_scope_mode is not None else current_settings["scope_mode"],
-            "owner_ids": body.imported_category_owner_ids if body.imported_category_owner_ids is not None else current_settings["owner_ids"],
-            "unassigned_account_tokens": (
-                body.imported_category_unassigned_account_tokens
-                if body.imported_category_unassigned_account_tokens is not None
-                else current_settings["unassigned_account_tokens"]
-            ),
-        }
+        next_settings = _updated_imported_category_settings(_get_imported_category_settings(snapshot), body)
         snapshot[IMPORTED_CATEGORY_SETTINGS_KEY] = _normalize_imported_category_settings(next_settings)
         save_batch_snapshot(conn, batch_id, snapshot)
         _set_batch_imported_category_usage(conn, batch_id, body.use_imported_categories)

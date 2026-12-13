@@ -45,7 +45,7 @@ from pydantic import BaseModel
 from backend.app_logging import log_error
 from backend.db.database import get_db, get_tenant_workflow_state, set_tenant_workflow_state
 from backend.json_utils import safe_json_dict
-from backend.services.account_groups import group_owner_sql
+from backend.services.account_groups import group_owner_sql, joined_group_owner_sql
 from backend.services import amazon_funding, rule_alerts, txn_links
 from backend.services.duplicate_detection import clear_flags_between_amazon_orders
 from backend.services.amazon_order_amount import ADDED_CHARGES_KEY, BASE_AMOUNT_KEY, added_charge_ids
@@ -690,41 +690,35 @@ def _enrich_order_txn(conn: sqlite3.Connection, link: dict, order: AmazonOrder) 
 def _categorize_batch_orders(conn: sqlite3.Connection, batch_id: str) -> None:
     """Run the user's categorization rules over this batch's freshly-created, still-uncategorized order
     rows (the "apply categorizations" option) — the same category + rule-rename + rule-tag apply the CSV
-    importer does. Non-cash orders sit in the excluded funding category (not NULL) and are skipped."""
+    importer does, crediting the rules it applies as the importer does. Non-cash orders sit in the
+    excluded funding category (not NULL) and are skipped."""
     # Imported here (not at module load) to avoid a service→router import cycle; the pass is per-import.
     from backend.services.categorizer import (
         NOTHING_PROTECTED,
-        PreparedRules,
-        categorize_transaction,
+        RulePass,
         decide_rule_effects,
-        load_categorization_rules,
-        load_rule_tags_by_id,
         rule_scalar_effects,
-        source_match_text_from_json,
     )
     from backend.services import rule_conflicts
     from backend.services.transaction_tags import sync_rule_tags_for_transaction
 
-    rules = load_categorization_rules(conn)
-    if not rules:
+    rule_pass = RulePass(conn)
+    if not rule_pass.by_id:
         return
-    prepared_rules = PreparedRules(rules)
-    rule_tags_by_id = load_rule_tags_by_id(conn)
-    needs_source_text = any(rule["match_source_text"] for rule in rules)
     rows = conn.execute(
-        f"""SELECT id, merchant_name, raw_name, display_name, amount, {group_owner_sql("t.account_id")} AS owner_id,
-                  account_id, import_evidence_json
-           FROM   txn t WHERE import_batch_id = ? AND category_id IS NULL""",
+        f"""SELECT t.id, t.date, t.merchant_name, t.raw_name, t.display_name, t.amount,
+                  {joined_group_owner_sql()} AS owner_id, t.account_id, t.import_evidence_json,
+                  COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
+                  COALESCE(p.type, a.type) AS effective_account_type
+           FROM   txn t
+           JOIN   account a ON a.id = t.account_id
+           LEFT   JOIN account p ON p.id = a.parent_account_id
+           WHERE  t.import_batch_id = ? AND t.category_id IS NULL""",
         (batch_id,),
     ).fetchall()
     results = []
     for row in rows:
-        source_text = source_match_text_from_json(row["import_evidence_json"]) if needs_source_text else None
-        result = categorize_transaction(
-            row["merchant_name"], row["raw_name"], row["amount"], conn,
-            owner_id=row["owner_id"], account_id=row["account_id"],
-            rules=prepared_rules, rule_tags_by_id=rule_tags_by_id, source_text=source_text,
-        )
+        result = rule_pass.categorize_row(conn, row)
         results.append((row["id"], result))
         if not result:
             continue
@@ -741,6 +735,8 @@ def _categorize_batch_orders(conn: sqlite3.Connection, batch_id: str) -> None:
         if set_parts:
             conn.execute(f"UPDATE txn SET {', '.join(set_parts)} WHERE id = ?", (*params, row["id"]))
         sync_rule_tags_for_transaction(conn, row["id"], result.get("tag_ids", []))
+        rule_pass.credit(result, row["date"])
+    rule_pass.save_credit(conn)
     rule_conflicts.record(conn, results)
 
 

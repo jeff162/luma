@@ -55,6 +55,7 @@ from backend.routers.import_export.amazon import (
 from backend.services.amazon_import import AmazonItem, AmazonOrder, PaymentLeg, merge
 from backend.services import amazon_funding, txn_links
 from backend.services.categorizer import recategorize_all
+from backend.routers.rules import RuleCreate, create_rule_core
 
 
 def _cash_order(order_id="111-0000000-0000010", last4="4321", amount=37.32, refund=None):
@@ -124,6 +125,23 @@ class AmazonOrdersTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             rows = conn.execute("SELECT * FROM txn WHERE account_id = 'amazon' ORDER BY date DESC").fetchall()
         return [dict(r) for r in rows]
+
+    def test_a_rule_that_categorizes_an_order_row_is_credited_with_its_date(self):
+        # Applying categorizations to the orders is a rule-apply path like any other, so it keeps the
+        # stale-rule cleanup's `last_effect_date` current.
+        self._add_card_charge(37.32, date="2024-11-19")
+        with self._use_db_path(), get_db() as conn:
+            group = conn.execute(
+                "SELECT id FROM category WHERE parent_id IS NULL AND category_type = 'expense' LIMIT 1").fetchone()
+            category_id = str(uuid.uuid4())
+            conn.execute("INSERT INTO category (id, parent_id, name, category_type) VALUES (?, ?, 'Gadgets', 'expense')",
+                         (category_id, group["id"]))
+            rule_id = create_rule_core(conn, RuleCreate(keyword="widget", category_id=category_id))["id"]
+            run_amazon_import(conn, [_cash_order()], account_id="amazon", apply_categorization=True)
+            credited = conn.execute(
+                "SELECT last_effect_date FROM category_rule WHERE id = ?", (rule_id,)).fetchone()["last_effect_date"]
+        self.assertIn(category_id, {row["category_id"] for row in self._amazon_orders()})
+        self.assertEqual(credited, "2024-11-19")
 
     # ---- cash order with a matching card charge ---------------------------------------------------
 

@@ -60,8 +60,8 @@ stays as the rule.
    concern that shows only across modules. A doc copy of a one-module rule goes once anything only the doc
    said is in the comment.
 3. **Does a retelling carry a contract?** Rewrite it as the contract rather than cutting it. "Every
-   apply site and the seed attribute a row through `effect_rule_ids` and `bump_rule_effect_dates`" is the
-   duty that a new apply site credit the rule; "restore refuses with a 409" is "restore never creates a
+   apply site and the seed attribute a row through `effect_rule_ids` and `bump_rule_effect_dates`" (as
+   `data-model.md` once put it) is the duty that a new apply site credit the rule; "restore refuses with a 409" is "restore never creates a
    second live rule for a matcher", and the status code is the retelling.
 4. **Is an identifier a pointer or the content?** One name per claim, to find where the code keeps it,
    stays. Functions walked through in order, column lists, file paths for each step and which stage does

@@ -55,12 +55,8 @@ from backend.services.account_balances import record_provider_balances
 from backend.services.providers.base import ProviderCredentialRejected
 from backend.services.categorizer import (
     NOTHING_PROTECTED,
-    PreparedRules,
-    categorize_transaction,
+    RulePass,
     decide_rule_effects,
-    load_categorization_rules,
-    source_match_text_from_json,
-    load_rule_tags_by_id,
     preview_recategorize_count,
     recategorize_all,
     rule_scalar_effects,
@@ -1034,11 +1030,13 @@ class _SyncRun:
     reports_changed: set[str] = field(default_factory=set)
 
 
-def _owe_touched(conn, run: _SyncRun) -> None:
+def _owe_touched(conn, run: _SyncRun, rules: "_SyncRules") -> None:
     """Record the follow-up owed for the rows touched since the last call: their recurring rescan, rule
-    conflicts, and, for rows new to the ledger, rule alerts. Called before each commit, so the rows a
-    commit makes durable are owed their rescan in that same commit, and a sync that stops partway still
-    leaves the debt for the rows it kept (see `owe_recurring_rescan`)."""
+    conflicts, the credit to the rules that categorized them, and, for rows new to the ledger, rule alerts.
+    Called before each commit, so the rows a commit makes durable are owed their rescan in that same
+    commit, and a sync that stops partway still leaves the debt for the rows it kept (see
+    `owe_recurring_rescan`)."""
+    rules.rule_pass.save_credit(conn)
     fresh = run.touched_ids[run.owed_through:]
     owe_recurring_rescan(conn, fresh)
     rule_conflicts.record_for_txns(conn, fresh)
@@ -1277,24 +1275,15 @@ def _record(conn, run: _SyncRun, pull: _ConnectionPull, *, error=None, became_co
 class _SyncRules:
     """The categorization inputs every inserted row is matched against. Rules are stable across a sync, so
     they are loaded once (`_load_sync_rules`)."""
-    prepared: PreparedRules
-    tags_by_rule: dict
     # A sync captures the same evidence shape an import does (`capture_fields`), so a `match_source_text`
-    # rule has to see it here too — otherwise such a rule reaches synced rows only on a later recategorize
-    # pass, and the same rule behaves differently by how the row arrived. The parse is gated on a
-    # source-text rule actually existing, matching `recategorize_all`, so a ledger with none pays nothing.
-    needs_source_text: bool
+    # rule sees a synced row's evidence as it sees an imported one's; otherwise the same rule would behave
+    # differently by how the row arrived.
+    rule_pass: RulePass
     unflagged_owner_ids: set
 
 
 def _load_sync_rules(conn) -> _SyncRules:
-    rules = load_categorization_rules(conn)
-    return _SyncRules(
-        prepared=PreparedRules(rules),
-        tags_by_rule=load_rule_tags_by_id(conn),
-        needs_source_text=any(rule["match_source_text"] for rule in rules),
-        unflagged_owner_ids=owners_not_flagging(conn),
-    )
+    return _SyncRules(rule_pass=RulePass(conn), unflagged_owner_ids=owners_not_flagging(conn))
 
 
 class _IncomingRow(NamedTuple):
@@ -1561,11 +1550,9 @@ def _insert_row(conn, run: _SyncRun, rules: _SyncRules, pull: _ConnectionPull, t
         del pull.held_rows[t["external_transaction_id"]]
         run.card_dupes[row.held[0]] = run.card_dupes.get(row.held[0], 0) - 1
 
-    result = categorize_transaction(
-        t["merchant_name"], t["raw_name"], t["amount"], conn,
-        owner_id=acc["owner_id"], account_id=acc["id"], rules=rules.prepared,
-        rule_tags_by_id=rules.tags_by_rule,
-        source_text=source_match_text_from_json(row.evidence_json) if rules.needs_source_text else None,
+    result = rules.rule_pass.categorize(
+        conn, t["merchant_name"], t["raw_name"], t["amount"], owner_id=acc["owner_id"], account_id=acc["id"],
+        source_text=rules.rule_pass.source_text(row.evidence_json),
     )
     effects      = decide_rule_effects(result, NOTHING_PROTECTED)    # a new row: nothing set by hand
     cat_id       = effects.category_id
@@ -1596,6 +1583,7 @@ def _insert_row(conn, run: _SyncRun, rules: _SyncRules, pull: _ConnectionPull, t
          0 if acc["owner_id"] in rules.unflagged_owner_ids else 1),
     )
     sync_rule_tags_for_transaction(conn, txn_id, rule_tag_ids)
+    rules.rule_pass.credit(result, t["date"])
     run.added += 1
     _bump(pull.account_tally, t["external_account_id"], "added")
     run.touched_ids.append(txn_id)
@@ -1780,7 +1768,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     # Nothing may be held open across the fetch below. This is the commit the restructure
                     # exists for; on the first pass it also flushes the in-progress marker so the rest of
                     # the app can see that a sync is running.
-                    _owe_touched(conn, run)
+                    _owe_touched(conn, run, sync_rules)
                     conn.commit()
                     # Re-derived per page, from coverage this loop just committed, because that is what a
                     # walking adapter resumes from. Built once per connection it would freeze at the depths
@@ -1893,7 +1881,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     _apply_removed(conn, run, ext_id)
                 # Account discovery talks to the provider, so the drain's last page has to be committed
                 # before it — same rule as the fetch above.
-                _owe_touched(conn, run)
+                _owe_touched(conn, run, sync_rules)
                 conn.commit()
                 run.discovered += _discover_new_provider_accounts(
                     conn, connection, pull.adapter, app_config, credential, pull.seen_unknown, pull.connection_advisories,
@@ -2083,7 +2071,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                  1 if info["skipped"] and not info["count"] else 0),
             )
 
-        _owe_touched(conn, run)
+        _owe_touched(conn, run, sync_rules)
 
         # Persist the sync diagnostics. Written unconditionally: a diagnostic that only records while a
         # flag is on cannot explain a failure that already happened — enabling the flag afterwards yields

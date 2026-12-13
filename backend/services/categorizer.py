@@ -706,6 +706,64 @@ def bump_rule_effect_dates(conn, dates_by_rule) -> None:
         )
 
 
+class RulePass:
+    """The rules one pass applies, loaded once, and the credit the pass owes them.
+
+    Every path that applies the rules to rows goes through one, so each matches a row the same way and
+    each credits the rules it applied (`docs/data-model.md` → *Rule hygiene columns*): the pass calls
+    `credit` for each row it writes and `save_credit` before its transaction commits. `rules` narrows the
+    pass to a subset (the alerting rules); by default it is every live rule."""
+
+    def __init__(self, conn: sqlite3.Connection, rules: Optional[list] = None):
+        rules = load_categorization_rules(conn) if rules is None else rules
+        self.prepared = PreparedRules(rules)
+        self.by_id = {rule["id"]: rule for rule in rules}
+        self.tags_by_rule = load_rule_tags_by_id(conn)
+        # Only pay the per-row evidence parse when at least one rule opts into source-text matching.
+        self.needs_source_text = any(rule["match_source_text"] for rule in rules)
+        self._effect_dates: dict = {}
+
+    def categorize(self, conn: sqlite3.Connection, merchant_name, raw_name, amount, *, owner_id, account_id,
+                   source_text=None, effective_account_id=None, effective_account_type=None):
+        """`categorize_transaction` against this pass's rules, for a row given field by field."""
+        return categorize_transaction(
+            merchant_name, raw_name, amount, conn, owner_id=owner_id, account_id=account_id,
+            effective_account_id=effective_account_id, effective_account_type=effective_account_type,
+            rules=self.prepared, rule_tags_by_id=self.tags_by_rule, source_text=source_text,
+        )
+
+    def source_text(self, evidence_json):
+        """The source text a stored row's evidence offers the rules, or None when no rule reads it."""
+        return source_match_text_from_json(evidence_json) if self.needs_source_text else None
+
+    def categorize_row(self, conn: sqlite3.Connection, row):
+        """`categorize` for a stored row, read from its columns: `merchant_name`, `raw_name`, `amount`,
+        `owner_id`, `account_id`, `effective_account_id`, `effective_account_type` and
+        `import_evidence_json`."""
+        return self.categorize(
+            conn, row["merchant_name"], row["raw_name"], row["amount"],
+            owner_id=row["owner_id"], account_id=row["account_id"],
+            effective_account_id=row["effective_account_id"],
+            effective_account_type=row["effective_account_type"],
+            source_text=self.source_text(row["import_evidence_json"]),
+        )
+
+    def credit(self, result, txn_date: Optional[str]) -> None:
+        """Note the rules that supply a live effect on a row dated `txn_date` (`effect_rule_ids`). A
+        trashed row is not a live effect, so its caller passes None."""
+        if not txn_date:
+            return
+        for rule_id in effect_rule_ids(result, self.by_id, self.tags_by_rule):
+            if txn_date > self._effect_dates.get(rule_id, ""):
+                self._effect_dates[rule_id] = txn_date
+
+    def save_credit(self, conn: sqlite3.Connection) -> None:
+        """Write the credit noted so far, inside the caller's transaction. A pass that commits more than
+        once calls it before each commit; the dates only move forward, so saving twice is harmless."""
+        bump_rule_effect_dates(conn, self._effect_dates)
+        self._effect_dates = {}
+
+
 def category_lock_for(category_source, category_overridden) -> int:
     """The `category_overridden` value to write when a *stashed* categorization is put back — an Amazon or
     wallet link's prior, a reimbursement's captured state, an Undo snapshot, a held duplicate's payload.
@@ -776,26 +834,11 @@ class _RecategorizePass:
     def __init__(self, conn: sqlite3.Connection, retain_unmatched: bool):
         self.conn = conn
         self.retain_unmatched = retain_unmatched
-        rules = load_categorization_rules(conn)
-        self.prepared_rules = PreparedRules(rules)
-        self.rules_by_id = {rule["id"]: rule for rule in rules}
-        self.rule_tags_by_id = load_rule_tags_by_id(conn)
+        self.rules = RulePass(conn)
         self.tag_rows_by_txn = load_rule_tag_sync_rows(conn)
-        # Only pay the per-row evidence parse when at least one rule opts into source-text matching.
-        self.needs_source_text = any(rule["match_source_text"] for rule in rules)
 
     def plan(self, txn) -> _RowPlan:
-        source_text = source_match_text_from_json(txn["import_evidence_json"]) if self.needs_source_text else None
-        result = categorize_transaction(
-            txn["merchant_name"], txn["raw_name"], txn["amount"], self.conn,
-            owner_id=txn["owner_id"],
-            account_id=txn["account_id"],
-            effective_account_id=txn["effective_account_id"],
-            effective_account_type=txn["effective_account_type"],
-            rules=self.prepared_rules,
-            rule_tags_by_id=self.rule_tags_by_id,
-            source_text=source_text,
-        )
+        result = self.rules.categorize_row(self.conn, txn)
         protection = hand_edit_protection(
             txn["category_source"], txn["category_overridden"], txn["display_name_source"])
         effects = decide_rule_effects(result, protection)
@@ -872,7 +915,6 @@ def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] =
         return 0
     rule_pass = _RecategorizePass(conn, retain_unmatched)
     updated = 0
-    effect_dates: dict = {}  # rule_id -> newest txn date it supplies a live effect for (last_effect_date)
     label_fallback_ids: list[str] = []  # reconcile-cleared rows that still carry a file label
     results: list = []  # (txn id, result) for the rule conflicts this pass met (`rule_conflicts`)
     for txn in _recategorize_candidates(conn, txn_ids):
@@ -892,15 +934,10 @@ def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] =
         if plan.changed or tags_changed:
             updated += 1
 
-        # Advance last_effect_date for every rule that supplies a live effect on this row (whether or not
-        # this pass changed it) — the newest transaction date the rule owns. A trashed row is not a live
-        # effect: crediting it would make a rule whose only recent matches are in the trash read as
-        # recently used, which is the judgement the cleanup window and the stale-rule signal rest on.
-        txn_date = txn["date"] if txn["trashed_at"] is None else None
-        if txn_date:
-            for rid in effect_rule_ids(plan.result, rule_pass.rules_by_id, rule_pass.rule_tags_by_id):
-                if rid not in effect_dates or txn_date > effect_dates[rid]:
-                    effect_dates[rid] = txn_date
+        # Credited whether or not this pass changed the row. A trashed row is not: crediting it would make
+        # a rule whose only recent matches are in the trash read as recently used, which is the judgement
+        # the cleanup window and the stale-rule signal rest on.
+        rule_pass.rules.credit(plan.result, txn["date"] if txn["trashed_at"] is None else None)
 
     if label_fallback_ids:
         # Deferred import: the label adoption is the import pipeline's own (it mints the Unassigned leaf a
@@ -909,7 +946,7 @@ def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] =
         from backend.routers.import_export.core import adopt_file_categories
 
         adopt_file_categories(conn, label_fallback_ids)
-    bump_rule_effect_dates(conn, effect_dates)
+    rule_pass.rules.save_credit(conn)
     # Deferred: `rule_conflicts` reads the rules through this module.
     from backend.services import rule_conflicts
 

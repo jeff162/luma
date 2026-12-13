@@ -15,7 +15,7 @@ Three passes to repeat every so often. None changes what users see:
 
 | Audit | Next scope |
 | --- | --- |
-| [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | the **backend**, a second pass; the frontend has had two |
+| [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | each side has had two passes; next, whichever has changed more since |
 | [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on each reference doc once it has had its [documentation review](documentation-review.md), so no claim is checked that the review would cut |
 | [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | the page-load reads are done, with their verdicts in `scale-and-limits.md`; the next scope is not chosen yet |
 
@@ -41,13 +41,20 @@ Preferences*). The output is "do it" or "leave it" for each candidate, not raw h
 
 ### Backend: left alone on purpose
 
-From the first backend pass. Literal copy-paste was low (81 runs of five or more identical lines in about
-79,000), and the repeated decisions it found are merged. The splits of oversized functions and modules
-were a separate pass: `run_import_parsed` is now split into phases, as the sync path was. Each of these
-was judged not worth a helper or a split:
+From two passes. Literal copy-paste is low: the second (jscpd: 34 clones, 0.33% of about 80,000 lines)
+merged the category delete and its preview's refusals, the batch and data-source money-movement applies,
+and the batch and profile imported-category settings updates. jscpd skips a file over 1,000 lines by
+default, which is every large router and service here, so run it with `--max-lines 100000 --max-size
+20mb`. The splits of oversized functions and modules were a separate pass: `run_import_parsed` is now
+split into phases, as the sync path was. Each of these was judged not worth a helper or a split:
 
-- **`RuleCreate` repeats `RulePreview`'s 13 fields.** It could inherit from it; do that when the file is
-  open anyway.
+- **The 423 `vault_locked` refusal**, about fifteen sites in five routers, each with its own message. It is
+  one instance of the `{code, message}` detail used across the routers, and a shared helper could not
+  live in `routers/vault.py`, which `backup.py` cannot import without a cycle through `auth.py`.
+- **Two copies, each of which would be a third-copy extraction:** the rule-finding panels' rules map
+  (overlaps, range drift); the order-keeping id de-dupe in `purchase_links.py` and `reimbursements.py`.
+- **The summary endpoints' repeated scope parameters** (month, date range, account, facets, amount). They
+  are the endpoints' signatures; bundling them into a dependency would change every direct caller.
 - **One-line repeats that differ slightly at each site:** "Transaction not found" lookups, loads of a
   batch's saved import settings, the refusal-message extraction in `watch.py`, the duplicate-candidate
   dicts, and the Tasks link dicts.

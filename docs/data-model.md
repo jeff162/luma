@@ -1264,8 +1264,9 @@ nothing written onto the row would get anyone's attention. A charge on a closed 
 
 - **`last_effect_date`**: the newest transaction date the rule has applied a live effect to, kept as a
   forward-only maximum. It is the transaction's date, never wall-clock, so a re-run cannot drift it.
-  Every apply site and the seed attribute a row through `effect_rule_ids` and `bump_rule_effect_dates`,
-  and a rule alert that fires counts as an effect.
+  Every path that applies the rules credits the rules it applied, through `RulePass`
+  (`services/categorizer.py`), so a new path owes the same; the seed attributes a row the same way, and a
+  rule alert that fires counts as an effect.
   A rule is credited for a row it wins even when an import or a manual edit holds that row's category;
   a rule that always loses to a more specific one reads as never used.
 - **`deleted_at`**: the rules trash. The categorizer and the matcher-identity checks filter
