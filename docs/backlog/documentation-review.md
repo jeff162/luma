@@ -24,6 +24,10 @@ found, one came from a stated goal and caught a real defect (a dropped foreign-c
 nowhere), one from a contract, and six from passages retelling the code. None of those six mattered to a
 caller, because the contract each one illustrated still held.
 
+**Where it stands:** started, and paused while the code-health audits continue. `architecture.md` has
+been through all four steps of the method below: rewritten, with what it moved now in code comments and
+the citations to it repointed. Next is `scale-and-limits.md`.
+
 ## Scope
 
 The reference docs, which describe code that exists: `architecture.md` (taken first, as the one likeliest
