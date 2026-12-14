@@ -214,6 +214,19 @@ class BackupFixtureTestCase(unittest.TestCase):
                 conn.execute("UPDATE account SET parent_account_id = ? WHERE id = ?", (a2, a1))
                 conn.execute("UPDATE account SET exclude_from_balance_totals = 1, closed_on = '2026-04-30' "
                              "WHERE id = ?", (a2,))
+                # A merged wallet group whose root comes first, so the wipe deletes the root while its child
+                # is still there: the child's release fires the wallet-mention triggers under a foreign-key
+                # action (`services/wallet_mentions.py`).
+                wallet_root, wallet_child = str(uuid.uuid4()), str(uuid.uuid4())
+                for acc in (wallet_root, wallet_child):
+                    conn.execute(
+                        """
+                        INSERT INTO account (id, external_account_id, provider, name, display_name, type, owner_id, wallet_match_text)
+                        VALUES (?, ?, 'fixture', 'Wallet', 'Wallet', 'paypal', ?, 'PayPal')
+                        """,
+                        (acc, f"wallet_{acc}", SHARED_OWNER_ID),
+                    )
+                conn.execute("UPDATE account SET parent_account_id = ? WHERE id = ?", (wallet_root, wallet_child))
 
                 # A connection + its account mapping. The connection's credential rides the accounts part
                 # and the rest of the row rides this data backup, which a ledger-only restore reconciles

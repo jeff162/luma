@@ -721,6 +721,18 @@ class WalletPairTests(unittest.IsolatedAsyncioTestCase):
             conn.execute("UPDATE account SET display_name = 'Household PayPal' WHERE id = ?", (self.paypal,))
         self.assertEqual(card_names(), ["Household PayPal"])
 
+    # Deleting a group root releases its merged children through `ON DELETE SET NULL`, and SQLite runs the
+    # triggers that update fires under the foreign-key action's ABORT, not their own `OR IGNORE`. Restore's
+    # wipe deletes every account this way.
+    def test_deleting_the_root_of_a_merged_wallet_group_keeps_its_mentions(self):
+        charge = self._txn(self.card, "2026-08-23", 50.0, "PAYPAL *HARBOR RELIEF")
+        with self._db() as conn:
+            child = self._account(conn, "PayPal Business", "paypal", self.owner)
+            conn.execute("UPDATE account SET parent_account_id = ? WHERE id = ?", (self.paypal, child))
+            conn.execute("DELETE FROM account WHERE id = ?", (self.paypal,))
+            mentions = conn.execute("SELECT txn_id, term FROM txn_wallet_mention").fetchall()
+        self.assertEqual([tuple(m) for m in mentions], [(charge, "paypal")])
+
     def _sync_batch(self, label):
         batch_id = str(uuid.uuid4())
         with self._db() as conn:

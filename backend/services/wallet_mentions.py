@@ -30,6 +30,11 @@ many places, and one missed site would leave a row unfindable with nothing to no
   detached): a term no longer in use loses its rows, and a needle new to the table is looked for in every
   transaction. That pass runs only when the set of needles changes, which a user does rarely.
 
+Their inserts skip the rows already there in their own SQL rather than by `INSERT OR IGNORE`: SQLite runs
+a trigger fired by a foreign key's action under that action's ABORT, which overrides a conflict clause in
+the trigger body, and deleting a group root fires the account trigger through `parent_account_id`'s
+`ON DELETE SET NULL` (as a restore's wipe of every account does).
+
 The triggers are dropped before the migrations and recreated after them at every start, so a migration
 never runs against them and a change to the forms in code takes effect; the start then settles the table
 against the wallets, which is how an existing database is filled the first time.
@@ -71,20 +76,24 @@ def _settle_statements() -> tuple[str, ...]:
     needles = _needles_sql()
     return (
         f"DELETE FROM txn_wallet_mention WHERE term NOT IN (SELECT term FROM ({needles}))",
-        f"""INSERT OR IGNORE INTO txn_wallet_mention (txn_id, term)
-            SELECT t.id, n.term
+        f"""INSERT INTO txn_wallet_mention (txn_id, term)
+            SELECT DISTINCT t.id, n.term
             FROM   ({needles} EXCEPT SELECT term, needle FROM wallet_mention_term) n
             CROSS  JOIN txn t
-            WHERE  instr({haystack_sql("t")}, n.needle) > 0""",
+            WHERE  instr({haystack_sql("t")}, n.needle) > 0
+              AND  NOT EXISTS (SELECT 1 FROM txn_wallet_mention m WHERE m.txn_id = t.id AND m.term = n.term)""",
         f"DELETE FROM wallet_mention_term WHERE (term, needle) NOT IN ({needles})",
-        f"INSERT OR IGNORE INTO wallet_mention_term (term, needle) {needles}",
+        f"""INSERT INTO wallet_mention_term (term, needle)
+            {needles} EXCEPT SELECT term, needle FROM wallet_mention_term""",
     )
 
 
 def _row_mentions_sql(row: str) -> str:
-    return f"""INSERT OR IGNORE INTO txn_wallet_mention (txn_id, term)
-               SELECT {row}.id, w.term FROM wallet_mention_term w
-               WHERE  instr({haystack_sql(row)}, w.needle) > 0;"""
+    return f"""INSERT INTO txn_wallet_mention (txn_id, term)
+               SELECT DISTINCT {row}.id, w.term FROM wallet_mention_term w
+               WHERE  instr({haystack_sql(row)}, w.needle) > 0
+                 AND  NOT EXISTS (SELECT 1 FROM txn_wallet_mention m
+                                  WHERE m.txn_id = {row}.id AND m.term = w.term);"""
 
 
 def remove_wallet_mention_triggers(conn: sqlite3.Connection) -> None:
