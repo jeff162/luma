@@ -152,4 +152,3 @@ Other costs to weigh, each already known:
 - **Amazon's Conditions of Use** prohibit robots and data-extraction tools, which read strictly covers
   AZAD too. A user-started sync running AZAD's code is in the same gray area, except that the sign-in comes
   from Luma's browser with a stored password rather than the user's own session.
-

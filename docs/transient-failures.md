@@ -272,7 +272,7 @@ move leaves no tooltip and no second chance.
 Recorded because it was filed three times as three separate intermittents and someone will otherwise
 re-open it. **All of it is fixed**; the durable half is in `backend/session_signing.py`.
 
-The one bug wore three masks, none of which named it: `cash-flow.spec.js` failing with `Money out · `
+The one bug wore three masks, none of which named it: `cash-flow.spec.js` failing with `/^Money out · /`
 never visible (the frame switched correctly and its data request returned 401), a
 `DELETE /api/import-export/profiles/{id}` answering 401 where the helper asserts `[200, 404]`, and any
 other spec unlucky enough to be mid-request. The cause was the host clock stepping backwards, which
