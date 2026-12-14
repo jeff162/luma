@@ -30,6 +30,7 @@ from backend.services.money_movement import LINK_KIND as WALLET_FUNDING_KIND, MO
 from backend.services.money_movement import money_movement_category_id_if_exists
 from backend.services.excluded_categories import find_reimbursable_group_id
 from backend.services.reimbursements import create_reimbursement
+from backend.services.txn_trash import trash_txns
 from backend.services.wallet_accounts import fill_wallet_match_text
 
 
@@ -539,13 +540,65 @@ class WalletPairTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._report()["matched"][0]["counterpart"]["id"], joint)
         self.assertEqual(self._category_of(sams)[1], "manual")
 
-    def test_a_pending_row_waits_until_it_posts(self):
+    def test_a_pending_card_row_pairs_but_a_pending_wallet_row_waits_until_it_posts(self):
         self._txn(self.paypal, "2026-06-01", 30.0, "Coffee Roasters")
-        charge = self._txn(self.card, "2026-06-01", 30.0, "PAYPAL *ROASTERS", pending=True)
+        self._txn(self.card, "2026-06-01", 30.0, "PAYPAL *ROASTERS", pending=True)
+        self.assertEqual(self._pass()["paired"], 1)
+
+        # Paired now, the card row would be excluded while the pending payment counts in no total.
+        payment = self._txn(self.paypal, "2026-07-01", 40.0, "Lantern Books", pending=True)
+        self._txn(self.card, "2026-07-01", 40.0, "PAYPAL *LANTERN")
         self.assertEqual(self._pass()["paired"], 0)
         with self._db() as conn:
-            conn.execute("UPDATE txn SET is_pending = 0 WHERE id = ?", (charge,))
+            conn.execute("UPDATE txn SET is_pending = 0 WHERE id = ?", (payment,))
         self.assertEqual(self._pass()["paired"], 1)
+
+    def test_a_charge_that_settles_at_another_amount_is_released_and_offered_again(self):
+        self._txn(self.paypal, "2026-06-01", 30.0, "Coffee Roasters", category=self.fun)
+        charge = self._txn(self.card, "2026-06-01", 30.0, "PAYPAL *ROASTERS", category=self.fun, pending=True)
+        self._pass()
+        with self._db() as conn:
+            conn.execute("UPDATE txn SET amount = 36.0, is_pending = 0 WHERE id = ?", (charge,))
+        self.assertEqual(self._pass()["healed"], 1)
+        self.assertEqual(self._category_of(charge), (self.fun, "manual"))
+        self.assertEqual(self._pair_links(), [])
+        # Released, not declined: the same rows pair again once their amounts agree.
+        with self._db() as conn:
+            conn.execute("UPDATE txn SET amount = 30.0 WHERE id = ?", (charge,))
+        self.assertEqual(self._pass()["paired"], 1)
+
+    def test_a_pair_whose_charge_is_trashed_is_released_and_its_wallet_row_pairs_again(self):
+        # A cancelled pending charge, followed by the charge that went through.
+        self._txn(self.paypal, "2026-06-01", 30.0, "Coffee Roasters")
+        cancelled = self._txn(self.card, "2026-06-01", 30.0, "PAYPAL *ROASTERS", pending=True)
+        self._pass()
+        with self._db() as conn:
+            trash_txns(conn, [cancelled])
+        charge = self._txn(self.card, "2026-06-02", 30.0, "PAYPAL *ROASTERS")
+        self.assertEqual(self._pass(), {"paired": 1, "healed": 1})
+        self.assertEqual(self._category_of(charge)[0], self._money_movement())
+
+    def test_a_user_pair_of_different_amounts_stands(self):
+        payment = self._txn(self.paypal, "2026-06-01", 30.0, "Coffee Roasters")
+        charge = self._txn(self.card, "2026-06-01", 31.5, "PAYPAL *ROASTERS")
+        with self._db() as conn:
+            pf.pair_rows(conn, payment, charge)
+        self.assertEqual(self._pass()["healed"], 0)
+        self.assertEqual(len(self._pair_links()), 1)
+
+    def test_a_pair_recorded_without_its_amounts_takes_todays_and_is_then_checked(self):
+        self._txn(self.paypal, "2026-06-01", 30.0, "Coffee Roasters")
+        charge = self._txn(self.card, "2026-06-01", 30.0, "PAYPAL *ROASTERS")
+        self._pass()
+        [link_id] = self._pair_links()
+        with self._db() as conn:
+            metadata = txn_links.get_link(conn, link_id)["metadata"]
+            del metadata["amounts"]
+            txn_links.set_metadata(conn, link_id, metadata)
+        self.assertEqual(self._pass()["healed"], 0)
+        with self._db() as conn:
+            conn.execute("UPDATE txn SET amount = 36.0 WHERE id = ?", (charge,))
+        self.assertEqual(self._pass()["healed"], 1)
 
     def test_rows_outside_the_window_do_not_pair(self):
         self._txn(self.paypal, "2026-06-01", 30.0, "Coffee Roasters")

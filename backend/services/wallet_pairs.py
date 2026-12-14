@@ -51,9 +51,15 @@ to find.
 detail contains the wallet's match text, of the matching amount to the cent, within `PAIR_WINDOW_DAYS`
 either side, on an account whose owner is compatible with the wallet's (the same owner, the shared owner,
 or none recorded) — a household's two PayPal accounts are funded from different accounts, and a
-coincidence of amount between them must not pair. Pending rows wait until they post, a split row is
-already divided by hand, and a row an Amazon order, a wallet leg or a reimbursement already claims is not
-offered.
+coincidence of amount between them must not pair. A split row is already divided by hand, and a row an
+Amazon order, a wallet leg or a reimbursement already claims is not offered.
+
+**A pending bank or card row pairs; a pending wallet row waits until it posts.** A pending row counts in
+no total. A pending bank or card row paired now changes nothing counted, and posts already filed. A
+payment pair on a pending wallet row would exclude the card row while the wallet row counts in no total,
+so the money would count on neither account. A pending row may still settle at another amount or be
+cancelled; every pass checks each pair for that (below), as it does a posted row whose source revises its
+amount.
 
 **Only an unambiguous pairing applies itself.** A wallet row with exactly one candidate that no other
 wallet row also wants is paired. So is a cluster of interchangeable rows — the same amount on both sides,
@@ -68,6 +74,13 @@ with nothing to pair records it as reviewed. A decision that changes what is the
 again (`pair_after_decision`), since settling one row can leave another with a single candidate. Storing
 these as `txn_link` kinds rather than tables means they ride in backups, cascade with their rows, and
 invalidate the reconciliation attention cache through the triggers that already watch `txn_link`.
+
+**A pair stands only on the rows and amounts it was made on.** Each pass releases a pair either of whose
+rows is in the trash, or whose amounts are no longer those recorded on the link when it was made: a
+cancelled charge, a duplicate set aside, or a charge that settled or was revised at another amount. The
+recorded amounts, not equal amounts, are the test, because a pair the user made may join two different
+amounts on purpose. The release restores what the pair changed and records no decision, so the rows are
+offered again on what they now say.
 
 **Reversal restores only what is still the pairing's.** Unpairing — or undoing the import that brought
 either row in — puts a row's category back only while it still holds the category the pairing set with the
@@ -293,8 +306,7 @@ class _Ledger:
         return [], False
 
     def pairable_other(self, row: dict) -> bool:
-        return (not row["is_pending"] and not row["is_split"]
-                and row["id"] not in self.claimed and row["id"] not in self.paired_other)
+        return not row["is_split"] and row["id"] not in self.claimed and row["id"] not in self.paired_other
 
     def reads_as(self, other: dict, wallet: dict) -> bool:
         """Whether a bank or card row names this wallet — what makes it a candidate for that wallet's rows
@@ -491,7 +503,8 @@ def _attach(conn: sqlite3.Connection, wallet: dict, other: dict, *, matched_by: 
     return txn_links.create_link(
         conn, LINK_KIND,
         [(wallet["id"], WALLET_ROLE), (other["id"], COUNTERPART_ROLE)],
-        metadata={"priors": priors, "matched_by": matched_by},
+        metadata={"priors": priors, "matched_by": matched_by,
+                  "amounts": {wallet["id"]: _cents(wallet["amount"]), other["id"]: _cents(other["amount"])}},
     )
 
 
@@ -553,7 +566,7 @@ def _release(conn: sqlite3.Connection, link_id: str) -> Optional[dict]:
 
 def _heal(conn: sqlite3.Connection) -> int:
     """Drop the pairings and decisions whose rows are gone, and release the pairings their accounts no
-    longer allow. Returns the number of links removed.
+    longer allow and those whose rows were trashed or changed amount. Returns the number of links removed.
 
     A member row cascades away with its transaction, but the link itself has no foreign key, so a pairing
     whose wallet row was hard-deleted (emptied from Trash, removed with an account merge) would otherwise go
@@ -564,7 +577,11 @@ def _heal(conn: sqlite3.Connection) -> int:
     an edit has put outside that is released as an unpairing would be, since the exclusion it applied no
     longer has a wallet record behind it. Decisions are kept: they act on nothing meanwhile, and apply again
     if the account is set back. A change of match text releases nothing: it decides what is offered, and a
-    pair already made was made on its own evidence or by the user."""
+    pair already made was made on its own evidence or by the user.
+
+    A pairing on a trashed row, or one whose amounts are not those recorded when it was made, is released
+    too (see the module docstring). A pairing made before amounts were recorded, or restored from a backup
+    that predates them, has today's amounts recorded instead."""
     stale = conn.execute(
         """SELECT l.id, l.kind, COUNT(m.txn_id) AS members
            FROM   txn_link l LEFT JOIN txn_link_member m ON m.link_id = l.id
@@ -604,7 +621,32 @@ def _heal(conn: sqlite3.Connection) -> int:
     ]
     for link_id in disallowed:
         _release(conn, link_id)
-    return len(stale) + len(disallowed)
+
+    rows: dict[str, dict[str, tuple[int, bool]]] = defaultdict(dict)
+    for r in conn.execute(
+        """SELECT m.link_id, t.id, t.amount, t.trashed_at
+           FROM   txn_link l
+           JOIN   txn_link_member m ON m.link_id = l.id
+           JOIN   txn t ON t.id = m.txn_id
+           WHERE  l.kind = ?""",
+        (LINK_KIND,),
+    ):
+        rows[r["link_id"]][r["id"]] = (_cents(r["amount"]), r["trashed_at"] is not None)
+    unsettled = []
+    for link_id, link in txn_links.get_links(conn, rows).items():
+        members = rows[link_id]
+        current = {txn_id: cents for txn_id, (cents, _) in members.items()}
+        metadata = link.get("metadata") or {}
+        recorded = metadata.get("amounts")
+        if any(trashed for _, trashed in members.values()):
+            unsettled.append(link_id)
+        elif not isinstance(recorded, dict):
+            txn_links.set_metadata(conn, link_id, {**metadata, "amounts": current})
+        elif any(recorded.get(txn_id) != cents for txn_id, cents in current.items()):
+            unsettled.append(link_id)
+    for link_id in unsettled:
+        _release(conn, link_id)
+    return len(stale) + len(disallowed) + len(unsettled)
 
 
 def pair_wallet_rows(conn: sqlite3.Connection) -> dict:

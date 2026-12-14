@@ -2640,8 +2640,10 @@ of the movement and links them (`wallet_pair`).
 
 **A candidate** is a row on an account that is not a wallet whose name, raw text or evidence names the
 wallet, with the same amount to the cent, within that module's `PAIR_WINDOW_DAYS`, on an
-account whose owner is compatible (same owner, the shared owner, or none). Pending rows wait until they
-post. Split rows and rows an Amazon order, wallet leg or reimbursement already claims are not offered.
+account whose owner is compatible (same owner, the shared owner, or none). A pending bank or card row is
+offered; a pending wallet row waits until it posts, since a payment pair would exclude the card row while
+the pending wallet row counts in no total. Split rows and rows an Amazon order, wallet leg or
+reimbursement already claims are not offered.
 Two copies of one wallet row (a duplicate inside a merged wallet group) both want the same bank row, so
 neither pairs by itself; dedupe is the fix.
 
@@ -2662,6 +2664,13 @@ until one claims nothing. Two rows cornered on one candidate are a shortage, and
   and source the pairing set.
 - **A pair whose wallet row was hard-deleted is healed at the start of the next pass**: the surviving
   row is restored and the link dropped.
+- **A pair holds only on the rows and amounts it was made on.** The link records both rows' amounts
+  (`amounts`). The next pass releases a pair either of whose rows is in the trash (a cancelled pending
+  charge, a duplicate set aside), or whose amounts differ from those recorded (a charge that settled or
+  was revised at another amount), restoring what it changed and recording no decision, so the rows are
+  offered again. The recorded amounts are the test, not equality, since a pair the user made may join two
+  amounts on purpose. A pair with no amounts recorded (made before they were, or restored from such a
+  backup) has its current amounts recorded.
 - **A pair holds only while its accounts still allow it**: the wallet row on a wallet account, the
   counterpart on one that is not, and their owners compatible as a candidate's must be. Once an edit breaks
   that, the next pass releases it as an unpairing would, restoring what the pairing changed. Declines and
