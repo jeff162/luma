@@ -47,7 +47,7 @@ from backend.services.account_groups import (
 )
 from backend.services.categorizer import rule_matches_row, rule_scope_account_sql, rule_specificity_order_sql
 from backend.services.excluded_categories import money_movement_sql
-from backend.services.link_held_rows import second_record_txn_ids_sql
+from backend.services.link_held_rows import is_second_record_sql
 from backend.services.transaction_facets import UNASSIGNED_OWNER_ID, owner_lens_admits
 from backend.services.transfer_pairs import (
     group_key, pair_money_movements, pairs_by_movement,
@@ -210,7 +210,7 @@ _POOL_SQL = """
     WHERE  t.trashed_at IS NULL
       AND  t.is_pending = 0
       AND  t.date >= ?
-      AND  t.id NOT IN ({second_records})
+      AND  NOT {second_record}
 """
 
 
@@ -218,8 +218,8 @@ def _pool_sql(conn: sqlite3.Connection) -> tuple[str, tuple]:
     """`_POOL_SQL` with its clause binding the rows a link set aside as a second record of money another
     row counts (`services/link_held_rows.py`): the counted row carries the series, and the second record
     would surface the same obligation again as money movement. Its parameters follow the cutoff."""
-    second_records, params = second_record_txn_ids_sql()
-    return _POOL_SQL.format(second_records=second_records, money_movement=money_movement_sql(conn, "c", "pc"),
+    second_record, params = is_second_record_sql("t")
+    return _POOL_SQL.format(second_record=second_record, money_movement=money_movement_sql(conn, "c", "pc"),
                             owner=joined_group_owner_sql()), params
 
 
@@ -274,11 +274,6 @@ def _pool_rows_by_id(conn: sqlite3.Connection, window_months: int, ids) -> list[
         chunk = ids[start:start + 500]
         rows += _pool_rows(conn, window_months, f" AND t.id IN ({','.join('?' * len(chunk))})", chunk)
     return rows
-
-
-def _payee_rows(conn: sqlite3.Connection, window_months: int, payee_keys: set[str]) -> list[dict]:
-    """The pool rows whose payee key is one of `payee_keys`."""
-    return [r for r in _pool_rows(conn, window_months) if r["payee_key"] in payee_keys]
 
 
 def _reference_now(conn: sqlite3.Connection, window_months: int) -> date:
@@ -1362,6 +1357,7 @@ class _ScanCandidates(NamedTuple):
     pool: list[dict]  # the in-scope payees' rows; the whole window on a full scan
     movement_pool: list[dict]  # every money-movement row in the window
     full_pool: list[dict] | None  # the whole window, when the scan is full
+    window_pool: list[dict]  # the whole window, read once whatever the scope
     candidates: list[dict]  # movement candidates, then payee candidates
     transfer_count: int
     reserved: set[str]  # rows a movement candidate takes, which every other holder yields
@@ -1371,12 +1367,15 @@ def _detect_candidates(conn: sqlite3.Connection, window_months: int,
                        payee_keys: set[str] | None) -> _ScanCandidates:
     """Detect movement and payee candidates over the rows the scope can match."""
     ref_now = _reference_now(conn, window_months)
-    full_pool = _pool_rows(conn, window_months) if payee_keys is None else None
+    # Read whole even for a scoped scan: a row's payee key is worked out in Python, so the scope cannot be
+    # put to SQL, and the movements and a rule-backed series need the whole window anyway. Read once, and
+    # every narrower pool is taken from it.
+    window_pool = _pool_rows(conn, window_months)
+    full_pool = window_pool if payee_keys is None else None
     # Movements between two tracked accounts are detected first, and always over every money-movement row
     # in the window: a movement's identity is its two accounts, not a payee, so a pool scoped to one payee
     # holds only part of it and would pair the halves it happens to contain.
-    movement_pool = ([r for r in full_pool if r["money_movement"]] if full_pool is not None
-                     else _pool_rows(conn, window_months, _money_movement_where(conn)))
+    movement_pool = [r for r in window_pool if r["money_movement"]]
     chosen, dismissed = load_transfer_decisions(conn)
     transfer_candidates, paired = detect_transfer_series(
         movement_pool, ref_now, chosen=chosen, dismissed=dismissed)
@@ -1394,7 +1393,7 @@ def _detect_candidates(conn: sqlite3.Connection, window_months: int,
         # never look at the group that has to give the rows up, and the stale series would survive until
         # the next full scan, sitting in the review list beside a Confirm that makes it permanent.
         payee_keys = payee_keys | _payee_keys_holding(conn, paired)
-        pool = _payee_rows(conn, window_months, payee_keys)
+        pool = [r for r in window_pool if r["payee_key"] in payee_keys]
     else:
         pool = full_pool
     # A rule says which rows belong to its series, so a movement never takes one. Every *other* holder
@@ -1416,7 +1415,7 @@ def _detect_candidates(conn: sqlite3.Connection, window_months: int,
     candidates = transfer_candidates + detect_recurring_series(
         [r for r in pool if r["id"] not in paired], ref_now)
     reserved = {i for cand in transfer_candidates for i in cand["member_ids"]}
-    return _ScanCandidates(payee_keys, pool, movement_pool, full_pool, candidates,
+    return _ScanCandidates(payee_keys, pool, movement_pool, full_pool, window_pool, candidates,
                            len(transfer_candidates), reserved)
 
 
@@ -1509,15 +1508,11 @@ def _drop_auto_series(conn: sqlite3.Connection, auto_ids: list[str]) -> None:
         conn.executemany("DELETE FROM recurring_series WHERE id = ?", [(i,) for i in auto_ids])
 
 
-def _reconcile_pool(conn: sqlite3.Connection, window_months: int, found: _ScanCandidates,
-                    user_owned: list) -> list[dict]:
+def _reconcile_pool(found: _ScanCandidates, user_owned: list) -> list[dict]:
     """The rows the in-scope series can match: their payees and the money movements, and the whole window
     once a rule-backed series is among them, since a rule's matches can span any payee."""
-    full_pool = found.full_pool
-    if full_pool is None and any(r["source"] == "rule" and r["rule_id"] for r in user_owned):
-        full_pool = _pool_rows(conn, window_months)
-    if full_pool is not None:
-        return full_pool
+    if found.full_pool is not None or any(r["source"] == "rule" and r["rule_id"] for r in user_owned):
+        return found.window_pool
     pool_ids = {r["id"] for r in found.pool}
     return found.pool + [r for r in found.movement_pool if r["id"] not in pool_ids]
 
@@ -1628,7 +1623,7 @@ def scan_and_store(conn: sqlite3.Connection, *, window_months: int = _WINDOW_MON
     # membership + stats + ended→resume. On a full scan this is *every* survivor (global exclusivity); on a
     # scoped pass reconcile leaves out-of-scope rows claimed by their own series alone.
     reconciled = reconcile_series(
-        conn, series.user_owned, _reconcile_pool(conn, window_months, found, series.user_owned),
+        conn, series.user_owned, _reconcile_pool(found, series.user_owned),
         reserved=found.reserved)
     inserted = _store_candidates(conn, found.candidates, series.covering, reconciled.claimed, series.first_seen)
     _settle_owed_rescans(conn, scope.owed)

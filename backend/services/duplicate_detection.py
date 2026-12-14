@@ -2913,7 +2913,8 @@ def mark_import_suspects(conn: sqlite3.Connection, batch_id: str, *,
     window = CROSS_ACCOUNT_DATE_WINDOW_DAYS
     candidates = _cross_account_candidates(conn, batch_id, window, txn_ids)
     if candidates:
-        never = _never_duplicates(conn)
+        never = _never_duplicates(
+            conn, {i for r in candidates for i in (r["new_id"], r["existing_id"])})
         candidates = [r for r in candidates
                       if not never(r["new_id"], r["new_type"], r["existing_id"], r["existing_type"])]
     if exclude_pairs:
@@ -2963,16 +2964,21 @@ def account_types_can_match(type_a: Optional[str], type_b: Optional[str]) -> boo
     return group_a is None or group_b is None or group_a == group_b
 
 
-def _never_duplicates(conn: sqlite3.Connection) -> Callable[[str, Optional[str], str, Optional[str]], bool]:
+def _never_duplicates(conn: sqlite3.Connection, txn_ids: Optional[Iterable[str]] = None
+                      ) -> Callable[[str, Optional[str], str, Optional[str]], bool]:
     """A test, for both sweeps, of whether two rows (each with its account's effective type) can never be
     a duplicate pair: their account types cannot be one account, the rows are a wallet funding pair, they
     are the charges of two different Amazon orders, they are two different Amazon orders, or a PayPal
-    source gave them different transaction ids (`refuting_ids_by_txn`)."""
+    source gave them different transaction ids (`refuting_ids_by_txn`).
+
+    `txn_ids`, when given, are the only rows the test will be asked about, and the links and orders are
+    read for those alone: an import's sweep tests a handful of candidates, and reading every link and order
+    in the ledger was nearly all of its cost."""
     # Imported here: `services.wallet_pairs` imports this module.
     from backend.services.wallet_pairs import funding_pairs
-    paired = funding_pairs(conn)
-    order_of = amazon_order_of_charge(conn)
-    placed = amazon_order_of_order_row(conn)
+    paired = funding_pairs(conn, txn_ids)
+    order_of = amazon_order_of_charge(conn, txn_ids)
+    placed = amazon_order_of_order_row(conn, txn_ids)
     issued = refuting_ids_by_txn(conn)
 
     def different(lookup: dict[str, str], id_a: str, id_b: str) -> bool:
@@ -3061,19 +3067,18 @@ def restated_source_ids(conn: sqlite3.Connection, *, profile_id: Optional[str] =
             for profile, held in named.items()}
 
 
-def amazon_order_of_order_row(conn: sqlite3.Connection) -> dict[str, str]:
-    """``order txn id → Amazon order id`` for every order an Amazon orders import made a transaction of,
-    read from the order id the import puts in its evidence, whether or not a charge is linked. Two orders
-    are two purchases, however alike their totals and dates."""
-    rows = conn.execute(
-        """SELECT t.id, json_extract(f.value, '$.value') AS order_id
-           FROM   txn t
-           JOIN   import_batch b ON b.id = t.import_batch_id,
-                  json_each(CASE WHEN json_valid(t.import_evidence_json) THEN t.import_evidence_json ELSE '{}' END,
-                            '$.extra_text_fields') f
-           WHERE  b.source_kind = 'marketplace:amazon'
-             AND  json_extract(f.value, '$.header') = 'Amazon Order'"""
-    ).fetchall()
+def amazon_order_of_order_row(conn: sqlite3.Connection, txn_ids: Optional[Iterable[str]] = None) -> dict[str, str]:
+    """``order txn id → Amazon order id`` for every order an Amazon orders import made a transaction of, or
+    for those of ``txn_ids``, read from the order id the import puts in its evidence, whether or not a
+    charge is linked. Two orders are two purchases, however alike their totals and dates."""
+    query = """SELECT t.id, json_extract(f.value, '$.value') AS order_id
+               FROM   txn t
+               JOIN   import_batch b ON b.id = t.import_batch_id,
+                      json_each(CASE WHEN json_valid(t.import_evidence_json) THEN t.import_evidence_json ELSE '{}' END,
+                                '$.extra_text_fields') f
+               WHERE  b.source_kind = 'marketplace:amazon'
+                 AND  json_extract(f.value, '$.header') = 'Amazon Order'"""
+    rows = in_id_chunks(conn, query, "t.id", txn_ids)
     return {r["id"]: str(r["order_id"]) for r in rows if r["order_id"]}
 
 
@@ -3082,19 +3087,28 @@ def amazon_order_of_charge(conn: sqlite3.Connection, txn_ids: Optional[Iterable[
     of ``txn_ids``. Two charges paying two different orders are two payments, so they are never one charge
     imported twice. Two charges of *one* order are not covered: two copies of a charge can add up to an
     order's total and be accepted as its split shipments."""
+    # CROSS JOIN fixes the member side as the outer loop: given a long id list, SQLite otherwise starts
+    # from every link of the kind and probes each one for each id.
     query = """SELECT m.txn_id, m.link_id
-               FROM   txn_link_member m JOIN txn_link l ON l.id = m.link_id
+               FROM   txn_link_member m CROSS JOIN txn_link l ON l.id = m.link_id
                WHERE  l.kind = ? AND m.role = 'charge'"""
-    if txn_ids is None:
-        rows = conn.execute(query, (AMAZON_ORDER_LINK_KIND,)).fetchall()
-    else:
-        ids = list(dict.fromkeys(txn_ids))
-        rows = []
-        for start in range(0, len(ids), 500):
-            chunk = ids[start:start + 500]
-            rows += conn.execute(f"{query} AND m.txn_id IN ({','.join('?' * len(chunk))})",
-                                 (AMAZON_ORDER_LINK_KIND, *chunk)).fetchall()
+    rows = in_id_chunks(conn, query, "m.txn_id", txn_ids, (AMAZON_ORDER_LINK_KIND,))
     return {r["txn_id"]: r["link_id"] for r in rows}
+
+
+def in_id_chunks(conn: sqlite3.Connection, query: str, column: str, ids: Optional[Iterable[str]],
+                 params: tuple = ()) -> list[sqlite3.Row]:
+    """The rows of `query` (whose WHERE clause it extends), all of them when `ids` is None, otherwise only
+    those whose `column` is one of `ids`, asked in chunks SQLite can bind."""
+    if ids is None:
+        return conn.execute(query, params).fetchall()
+    ids = list(dict.fromkeys(ids))
+    rows: list[sqlite3.Row] = []
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        rows += conn.execute(f"{query} AND {column} IN ({','.join('?' * len(chunk))})",
+                             (*params, *chunk)).fetchall()
+    return rows
 
 
 def clear_flags_between_amazon_orders(conn: sqlite3.Connection, charge_id: str) -> int:

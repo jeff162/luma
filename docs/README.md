@@ -172,6 +172,7 @@ index in [`backlog/README.md`](backlog/README.md).
 - [The Tasks list is recomputed on every mutation](scale-and-limits.md#the-tasks-list-is-recomputed-on-every-mutation)
 - [Balance history is read whole once per change](scale-and-limits.md#balance-history-is-read-whole-once-per-change)
 - [The background catch-up is a set of due checks](scale-and-limits.md#the-background-catch-up-is-a-set-of-due-checks)
+- [The passes after an import or a sync](scale-and-limits.md#the-passes-after-an-import-or-a-sync)
 - [Many sessions on one server](scale-and-limits.md#many-sessions-on-one-server)
 - [Measuring performance](scale-and-limits.md#measuring-performance)
 - [Obstacles](scale-and-limits.md#obstacles)

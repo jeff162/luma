@@ -27,6 +27,7 @@ The mechanism behind each bound is owned elsewhere:
 - [The Tasks list is recomputed on every mutation](#the-tasks-list-is-recomputed-on-every-mutation)
 - [Balance history is read whole once per change](#balance-history-is-read-whole-once-per-change)
 - [The background catch-up is a set of due checks](#the-background-catch-up-is-a-set-of-due-checks)
+- [The passes after an import or a sync](#the-passes-after-an-import-or-a-sync)
 - [Many sessions on one server](#many-sessions-on-one-server)
 - [Measuring performance](#measuring-performance)
 - [Obstacles](#obstacles)
@@ -304,6 +305,34 @@ What runs when a step is due:
   only within the date window, walking each amount's rows in date order. Comparing every pair of the
   amount had made it grow with the square of the history: a charge of a fixed amount every month for
   years. About 0.8 s on the real ledger and 6 s at ten times its history.
+
+## The passes after an import or a sync
+
+Once an import or a sync has committed, the request runs its analysis before it answers
+(`architecture.md` → *Database concurrency*): the duplicate sweep, marketplace linking, refund pairing
+(imports only), wallet pairing, the recurring rescan the write owes and the planner statistics. Most
+transaction edits run the recurring rescan the same way. Measured 2026-12-13 on a copy of a real ledger
+at ~22k transactions and on a copy with ten times its history.
+
+Two follow the rows they are given:
+
+- **The recurring rescan of a few payees**, about 140 ms for one edited row at either size. It reads the
+  detection window once and takes its payees from it, since a payee key is worked out in Python and
+  cannot be put to SQL. A row's exclusion as a second record is tested through that row's own link
+  memberships. Built as a list from every link in history, it had grown the rescan to 550 ms at ten
+  times the history.
+- **The duplicate sweep**, 10 ms and 22 ms for a sync card that got two rows. The links and orders its
+  never-pair test reads are read only for the candidate rows.
+
+The rest are linear in the ledger:
+
+- **Wallet pairing**, 130 ms and 1.2–1.5 s, the largest. It reads every row that names a wallet, which is
+  a `LIKE` over every row that is not on a wallet, and runs even when nothing arrived that could pair.
+  Under review (`backlog/code-health-audits.md` → *Known candidates*).
+- **Refund pairing**, 27 ms and 270 ms. It first heals pairings that lost a row and then looks at every
+  unpaired refund, wherever the refund is. Left as it is.
+- **The planner statistics**, 18 ms and 100 ms. A full count, for the reason given under *Obstacles*.
+  Left as it is.
 
 ## Many sessions on one server
 

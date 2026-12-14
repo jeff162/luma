@@ -87,7 +87,7 @@ from backend.db.database import get_shared_owner_id
 from backend.services.account_groups import joined_group_owner_sql
 from backend.services import txn_links
 from backend.services.categorizer import category_lock_for
-from backend.services.duplicate_detection import clear_flag_between
+from backend.services.duplicate_detection import clear_flag_between, in_id_chunks
 from backend.services.excluded_categories import ensure_excluded_transfers_leaf, money_movement_sql
 from backend.services.money_movement import (
     MONEY_MOVEMENT_CATEGORY,
@@ -500,16 +500,31 @@ def _attach(conn: sqlite3.Connection, wallet: dict, other: dict, *, matched_by: 
     )
 
 
-def funding_pairs(conn: sqlite3.Connection) -> set[tuple[str, str]]:
-    """Every paired (wallet row, counterpart row), as id pairs sorted low to high."""
-    rows = conn.execute(
-        """SELECT MIN(p.txn_id, c.txn_id) AS low, MAX(p.txn_id, c.txn_id) AS high
-           FROM   txn_link l
-           JOIN   txn_link_member p ON p.link_id = l.id AND p.role = ?
-           JOIN   txn_link_member c ON c.link_id = l.id AND c.role = ?
-           WHERE  l.kind = ?""",
-        (WALLET_ROLE, COUNTERPART_ROLE, LINK_KIND),
-    ).fetchall()
+def funding_pairs(conn: sqlite3.Connection, txn_ids: Optional[Iterable[str]] = None) -> set[tuple[str, str]]:
+    """Every paired (wallet row, counterpart row), or every pair with a row among `txn_ids`, as id pairs
+    sorted low to high."""
+    params = (WALLET_ROLE, COUNTERPART_ROLE, LINK_KIND)
+    if txn_ids is None:
+        rows = conn.execute(
+            """SELECT MIN(p.txn_id, c.txn_id) AS low, MAX(p.txn_id, c.txn_id) AS high
+               FROM   txn_link l
+               JOIN   txn_link_member p ON p.link_id = l.id AND p.role = ?
+               JOIN   txn_link_member c ON c.link_id = l.id AND c.role = ?
+               WHERE  l.kind = ?""", params).fetchall()
+    else:
+        # A pair is either row's, so each side is asked about separately, starting from that side's rows:
+        # CROSS JOIN fixes the order, since given a long id list SQLite otherwise starts from every link
+        # of the kind and probes each one for each id.
+        ids = list(txn_ids)
+        rows = []
+        for given, other, given_role, other_role in (("p", "c", WALLET_ROLE, COUNTERPART_ROLE),
+                                                      ("c", "p", COUNTERPART_ROLE, WALLET_ROLE)):
+            query = f"""SELECT MIN(p.txn_id, c.txn_id) AS low, MAX(p.txn_id, c.txn_id) AS high
+                        FROM   txn_link_member {given}
+                        CROSS  JOIN txn_link l ON l.id = {given}.link_id
+                        JOIN   txn_link_member {other} ON {other}.link_id = l.id AND {other}.role = ?
+                        WHERE  {given}.role = ? AND l.kind = ?"""
+            rows += in_id_chunks(conn, query, f"{given}.txn_id", ids, (other_role, given_role, LINK_KIND))
     return {(r["low"], r["high"]) for r in rows}
 
 

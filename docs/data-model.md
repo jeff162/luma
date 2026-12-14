@@ -1466,7 +1466,7 @@ manually created series are always `variable`; for a rule-backed one the rule ow
 - **An auto candidate is skipped when a user-owned series covers it**: same payee and category with an
   overlapping account scope, where NULL covers every account.
 - **A row a link set aside as a second record of counted money is not a member of anything**
-  (`second_record_txn_ids_sql`, `services/link_held_rows.py`): an Amazon order's card charge, and the
+  (`is_second_record_sql`, `services/link_held_rows.py`): an Amazon order's card charge, and the
   excluded card or bank side of a PayPal payment pair. The counted row carries the series; the charge
   would surface the same obligation again as money movement, and transfer pairing cannot absorb it
   because both rows go the same direction. A PayPal transfer pair's legs and a wallet funding leg stay in
