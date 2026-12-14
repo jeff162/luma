@@ -1276,6 +1276,27 @@ class AmazonOrdersTests(unittest.TestCase):
         # The matched charge is not double-reported in the reverse scan (it's linked).
         self.assertEqual(len(recon["payment_unmatched"]), 1)
 
+    def test_reverse_scan_skips_another_owners_card_unless_an_order_paid_with_it(self):
+        # The funding map serves every Amazon account, so an unmatched charge on someone else's card must
+        # not be reported as unaccounted on this one's import, until one of its orders names that card.
+        with self._use_db_path(), get_db() as conn:
+            conn.executemany("INSERT INTO owner (id, name) VALUES (?, ?)", [("sam", "Sam"), ("robin", "Robin")])
+            conn.execute("UPDATE account SET owner_id = 'sam' WHERE id = 'amazon'")
+            conn.execute(
+                """INSERT INTO account (id, external_account_id, provider, name, display_name, type, owner_id)
+                   VALUES ('robins', 'p_robins', 'fixture', 'Robin Card', 'Robin Card', 'credit', 'robin')""")
+            amazon_funding.upsert_funding_source(conn, last4="8888", network="Test Card",
+                                                 funding_account_id="robins")
+        self._add_card_charge(37.32)
+        stray = self._add_card_charge(19.99, date="2024-11-20", account_id="robins")
+        with self._use_db_path(), get_db() as conn:
+            batch_id = run_amazon_import(conn, [_cash_order()], account_id="amazon",
+                                         filename="orders.csv")["batch_id"]
+            self.assertEqual(amazon_reconciliation(conn, batch_id)["payment_unmatched"], [])
+            batch_id = run_amazon_import(conn, [_cash_order(order_id="paid-with-robins", last4="8888", amount=5.00)],
+                                         account_id="amazon", filename="more-orders.csv")["batch_id"]
+            self.assertIn(stray, [c["id"] for c in amazon_reconciliation(conn, batch_id)["payment_unmatched"]])
+
     def test_unaccounted_charge_counts_toward_attention_until_reviewed(self):
         # A reverse-scan ('Unaccounted charge') charge counts toward attention until acknowledged; Mark
         # reviewed keeps it listed but clears its attention weight, and un-acknowledging restores it.

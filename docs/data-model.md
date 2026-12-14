@@ -2527,8 +2527,11 @@ not survive a restore is dropped, not turned into "untracked".
   charges. Accepting links the set; dismissing stores `split_suggestion_dismissed` on the link
 - **amazon_unmatched**: an order with no candidate charge. `no_charge_reviewed` on the link acknowledges
   it, and linking a charge clears the flag
-- **payment_unmatched**: Amazon-looking charges on the cards Amazon uses, in the batch's date range,
-  that no order links. `amazon_charge_reviewed` acknowledges one, and linking clears it
+- **payment_unmatched**: Amazon-looking charges in the batch's date range that no order links, on the
+  cards the batch's orders point at (a matched charge's account, a mapped instrument's) and the mapped
+  funding cards its Amazon account's owner may hold: the same owner, or either side shared or unowned.
+  The funding map serves every Amazon account, so without the owner scope one person's unmatched charges
+  are reported on another's import. `amazon_charge_reviewed` acknowledges one, and linking clears it
 - **unaccounted_duplicate**: reverse-scan charges that look like copies of *each other* — same account
   and amount, dates close — with no order accounting for either. Carved out of `payment_unmatched`,
   because this is the double import the general dedupe cannot catch

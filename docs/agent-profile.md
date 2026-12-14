@@ -25,7 +25,7 @@ instruction and fix the drift.
   is gone.
 
 - Read a code comment or a test as a record of what the code does, not of what the user wants. A design
-  claim binds only when it traces to the user (`docs/`, the instruction files, a decision they recorded);
+  claim binds only when it traces to the user (the instruction files, a decision they recorded);
   otherwise it is an earlier agent's judgment, so name its source and ask before defending it. Nearly all
   comments here were written by agents, and one claim restated in a comment and pinned by a test reads
   as settled when nobody decided it.

@@ -43,7 +43,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from backend.app_logging import log_error
-from backend.db.database import get_db, get_tenant_workflow_state, set_tenant_workflow_state
+from backend.db.database import SHARED_OWNER_ID, get_db, get_tenant_workflow_state, set_tenant_workflow_state
 from backend.json_utils import safe_json_dict
 from backend.services.account_groups import group_owner_sql, joined_group_owner_sql
 from backend.services import amazon_funding, rule_alerts, txn_links
@@ -1195,31 +1195,44 @@ def _txn_summary(conn: sqlite3.Connection, txn_id: str) -> Optional[dict]:
     return txn_summaries(conn, [txn_id]).get(txn_id)
 
 
-def _charge_accounts(conn: sqlite3.Connection, seed_accounts) -> set:
-    """The accounts Amazon charges land on: the given seed (this batch's matched-charge accounts) plus every
-    globally-mapped funding account. The shared search space for the reverse scan and duplicate detection.
+def _owner_may_hold(amazon_owner: Optional[str], card_owner: Optional[str]) -> bool:
+    """Whether a card's charges can be the purchases of an Amazon account with ``amazon_owner``: the same
+    owner, or either side shared or unowned, which says nothing about whose purchases they are."""
+    return (not amazon_owner or not card_owner or card_owner == amazon_owner
+            or SHARED_OWNER_ID in (amazon_owner, card_owner))
+
+
+def _charge_accounts(conn: sqlite3.Connection, amazon_account_id: Optional[str], seed_accounts) -> set:
+    """The accounts this batch's Amazon charges can land on: the seed (the accounts this batch's orders
+    point at — their matched charges and their mapped instruments, whoever owns them) plus every funding
+    account in the map that the Amazon account's owner may hold (:func:`_owner_may_hold`). The search space
+    for the reverse scan and the split-charge suggestion.
+
+    Scoped by owner because the map serves every Amazon account: unscoped, one person's unmatched charges
+    are reported as unaccounted on another person's import.
 
     Expanded to whole account *groups* because the pool is expressed as `t.account_id IN (...)`: a mapped
     funding account that has since been merged names a child no charge lands on any more, so without the
     expansion an unmatched order gets neither a split suggestion nor an "unaccounted charge" listing —
     the charge is simply invisible to the report (see ``services/account_groups.py``)."""
     accounts = set(seed_accounts)
+    amazon_owner = _account_owner(conn, amazon_account_id) if amazon_account_id else None
     for r in conn.execute(
-        "SELECT DISTINCT funding_account_id FROM amazon_funding_map WHERE funding_account_id IS NOT NULL"
+        f"""SELECT DISTINCT f.funding_account_id, {group_owner_sql('f.funding_account_id')} AS owner_id
+            FROM   amazon_funding_map f
+            WHERE  f.funding_account_id IS NOT NULL"""
     ).fetchall():
-        accounts.add(r["funding_account_id"])
+        if _owner_may_hold(amazon_owner, r["owner_id"]):
+            accounts.add(r["funding_account_id"])
     return account_group_member_ids(conn, accounts)
 
 
-def _amazon_charge_pool(conn, order_dates: list[str], seed_accounts: set, window_days: int) -> list[dict]:
-    """Unlinked ledger charges that *look* like Amazon, on the cards Amazon charges, within ``window_days``
-    of the batch's order-date range — the shared candidate set for the reverse scan (informational
+def _amazon_charge_pool(conn, order_dates: list[str], accounts: set, window_days: int) -> list[dict]:
+    """Unlinked ledger charges that *look* like Amazon, on ``accounts`` (:func:`_charge_accounts`), within
+    ``window_days`` of the batch's order-date range — the shared candidate set for the reverse scan (informational
     unaccounted charges) and the split-charge suggestion (which uses a wider window)."""
     dates = [d for d in order_dates if d]
-    if not dates:
-        return []
-    accounts = _charge_accounts(conn, seed_accounts)
-    if not accounts:
+    if not dates or not accounts:
         return []
     placeholders = ",".join("?" * len(accounts))
     rows = conn.execute(
@@ -1238,12 +1251,12 @@ def _amazon_charge_pool(conn, order_dates: list[str], seed_accounts: set, window
     return [c for c in (_txn_summary(conn, r["id"]) for r in rows) if c]
 
 
-def _reverse_scan(conn, order_dates: list[str], seed_accounts: set, exclude_ids: "set | frozenset" = frozenset()) -> list[dict]:
+def _reverse_scan(conn, order_dates: list[str], accounts: set, exclude_ids: "set | frozenset" = frozenset()) -> list[dict]:
     """The payment side of the reconciliation: Amazon-looking ledger charges within the batch's date range
     that no Amazon order is linked to. Purely informational — the user may have bought something the export
     missed, or a name that merely resembles Amazon (hence heuristic). ``exclude_ids`` drops charges already
     surfaced in a duplicate group or consumed by an accepted split suggestion."""
-    return [c for c in _amazon_charge_pool(conn, order_dates, seed_accounts, _REVERSE_SCAN_WINDOW_DAYS)
+    return [c for c in _amazon_charge_pool(conn, order_dates, accounts, _REVERSE_SCAN_WINDOW_DAYS)
             if c and c["id"] not in exclude_ids]
 
 
@@ -1510,7 +1523,9 @@ def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str, *, with_hints
     ).fetchall()
 
     order_dates: list[str] = []
-    charge_accounts: set = set()
+    seed_accounts: set = set()   # the accounts this batch's orders point at (see _charge_accounts)
+    amazon_account_id = None
+    funding_by_instrument: dict = {}
     order_rows = []
     for lk in links:
         link = txn_links.get_link(conn, lk["id"])
@@ -1524,10 +1539,19 @@ def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str, *, with_hints
             order["item_count"] = len(parse_item_evidence(safe_json_dict(order["import_evidence_json"])))
         if order and order["date"]:
             order_dates.append(order["date"])
+        if order:
+            amazon_account_id = amazon_account_id or order["account_id"]
+            inst = meta.get("instrument") or {}
+            key = (inst.get("last4"), inst.get("network"))
+            if key not in funding_by_instrument:
+                funding_by_instrument[key] = amazon_funding.resolve_funding_account(
+                    conn, order["account_id"], *key)
+            if funding_by_instrument[key].state == "mapped":
+                seed_accounts.add(funding_by_instrument[key].funding_account_id)
         for cid in charge_ids:
             c = _txn_summary(conn, cid)
             if c:
-                charge_accounts.add(c["account_id"])
+                seed_accounts.add(c["account_id"])
         order_rows.append((lk["id"], meta, order, charge_ids))
 
     consumed: set = set()   # charge ids shown in a duplicate group — kept out of the reverse scan
@@ -1609,6 +1633,7 @@ def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str, *, with_hints
     # charges sums to its total (Amazon often bills a multi-item order as several shipment charges). Surfaced
     # as Matched·review to Accept/Dismiss — never auto-linked; a dismissed order (metadata flag) is skipped.
     # A suggested charge is consumed so it can't be offered to a later order or reappear as unaccounted.
+    charge_accounts = _charge_accounts(conn, amazon_account_id, seed_accounts)
     suggestion_pool = _amazon_charge_pool(conn, order_dates, charge_accounts, _SPLIT_SUGGESTION_WINDOW_DAYS)
     for link_id, meta, order, candidates in unmatched_candidates:
         suggestion = None

@@ -3442,7 +3442,8 @@ export const HELP_TOPICS = [
           </li>
           <li>
             <strong>Unaccounted charge</strong> &mdash; a charge that looks like Amazon, in the import's
-            date range, that no order explains. Usually a purchase the export didn't cover, which{' '}
+            date range, that no order explains. Only cards held by the Amazon account's owner, shared
+            or unowned cards, and cards its orders were paid with are searched. Usually a purchase the export didn't cover, which{' '}
             <strong>Mark reviewed</strong> acknowledges. <strong>Trash</strong> removes one that is a
             duplicate. <strong>Add to order&hellip;</strong> adds it to an order it was part of &mdash; see
             the part paid with card rewards, below.

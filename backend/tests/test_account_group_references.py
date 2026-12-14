@@ -306,7 +306,7 @@ class AmazonFundingScopeSurvivesMergeTests(_GroupFixture):
             )
         self._merge_legacy_into_current()
         with self._use_db_path(), get_db() as conn:
-            self.assertIn(self.current, _charge_accounts(conn, set()))
+            self.assertIn(self.current, _charge_accounts(conn, None, set()))
 
     def test_per_amazon_account_override_survives_merging_the_amazon_account(self):
         amazon_account = self._amazon_account()
