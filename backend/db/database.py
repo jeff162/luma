@@ -1634,6 +1634,9 @@ def init_db(db_path: str | None = None):
             # Advance an existing database in place. init_db's schema is all `CREATE TABLE IF NOT
             # EXISTS`, so structural changes belong in registered migrations, which run here.
             migrated_from = get_db_version(conn)
+            # Lazy: the wallet services reach back into this module.
+            from backend.services.wallet_mentions import remove_wallet_mention_triggers
+            remove_wallet_mention_triggers(conn)
             run_migrations(conn)
         # Partial index over just the small set of still-un-reviewed rows (the filter/count always
         # selects needs_review = 1). It lives here rather than in the schema script above because on a
@@ -1702,6 +1705,9 @@ def init_db(db_path: str | None = None):
             " ON txn(import_batch_id) WHERE suspect_duplicate_of IS NOT NULL"
         )
         install_epochs(conn)
+        # Lazy: the wallet services reach back into this module.
+        from backend.services.wallet_mentions import install_wallet_mentions
+        install_wallet_mentions(conn)
         _create_purchase_link_prune_trigger(conn)
         _create_refund_follow_trigger(conn)
         _create_document_search_index(conn)

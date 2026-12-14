@@ -102,7 +102,7 @@ from backend.services.reconciliation_attention import ledger_cached
 from backend.services.reimbursements import REIMBURSEMENT_LINK_KIND, claimed_txn_ids
 from backend.services.review_flagging import REVIEW_PRIOR_KEY, restore_review_flag
 from backend.services.txn_summaries import txn_summaries
-from backend.services.wallet_accounts import descriptor_forms, match_text_sql, names_wallet, wallet_account_clause
+from backend.services.wallet_accounts import haystack_sql, match_text_sql, names_wallet, wallet_account_clause
 
 LINK_KIND = "wallet_pair"
 DECLINED_KIND = "wallet_pair_declined"
@@ -124,8 +124,7 @@ PICKER_WINDOW_DAYS = 14
 _CLAIMING_KINDS = ("amazon_order", WALLET_FUNDING_KIND)
 
 # The text of a row that a wallet's match text is looked for in.
-_HAYSTACK_SQL = ("LOWER(COALESCE(t.raw_name, '') || ' ' || COALESCE(t.merchant_name, '') || ' ' "
-                 "|| COALESCE(t.display_name, '') || ' ' || COALESCE(t.import_evidence_json, ''))")
+_HAYSTACK_SQL = haystack_sql("t")
 
 
 def _cents(amount) -> int:
@@ -137,11 +136,6 @@ def _day(value) -> Optional[date]:
         return date.fromisoformat(str(value)[:10])
     except (TypeError, ValueError):
         return None
-
-
-def _like_pattern(text: str) -> str:
-    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
 
 
 def has_wallet_account(conn: sqlite3.Connection) -> bool:
@@ -182,10 +176,9 @@ class _Ledger:
         """).fetchall()]
         texts = sorted({r["match_text"] for r in self.wallet_rows if r["match_text"]})
         self.other_rows = []
-        # Narrowed in SQL by every form a wallet's text is looked for as; `names_wallet` then decides.
-        forms = sorted({f for t in texts for f in descriptor_forms(t)})
+        # The rows that may name one of the wallets, from the table that records them
+        # (`services/wallet_mentions.py`), in ledger order; `names_wallet` then decides.
         if texts:
-            reads_as = " OR ".join(f"{_HAYSTACK_SQL} LIKE :t{i} ESCAPE '\\'" for i in range(len(forms)))
             self.other_rows = [dict(r) for r in conn.execute(f"""
                 SELECT t.id, t.account_id, t.date, t.amount, t.is_pending, t.is_split,
                        t.category_id, t.category_source, t.category_overridden, t.needs_review,
@@ -193,15 +186,17 @@ class _Ledger:
                        {_HAYSTACK_SQL} AS haystack,
                        COALESCE(a.parent_account_id, a.id) AS root_id,
                        {joined_group_owner_sql('a', 'pa')} AS owner_id
-                FROM   txn t
+                FROM   (SELECT DISTINCT txn_id FROM txn_wallet_mention
+                        WHERE  term IN ({",".join("?" * len(texts))})) m
+                CROSS  JOIN txn t ON t.id = m.txn_id
                 JOIN   account a ON a.id = t.account_id
                 LEFT   JOIN account pa ON pa.id = a.parent_account_id
                 LEFT   JOIN category cc ON cc.id = t.category_id
                 LEFT   JOIN category pc ON pc.id = cc.parent_id
                 WHERE  t.trashed_at IS NULL
                   AND  NOT {wallet_account_clause('a', 'pa')}
-                  AND  ({reads_as})
-            """, {**{f"t{i}": _like_pattern(f) for i, f in enumerate(forms)}}).fetchall()]
+                ORDER  BY t.rowid
+            """, texts).fetchall()]
         for row in self.other_rows:
             # Which wallets the row names; a candidate must read as its own wallet.
             haystack = row.pop("haystack")

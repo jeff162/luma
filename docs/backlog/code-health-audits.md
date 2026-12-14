@@ -228,17 +228,3 @@ What the page-load sweep showed about running it:
 
 - **The Dashboard's Balances frame** reads every group's balance history on each request; the options are
   in `scale-and-limits.md`.
-- **Wallet pairing reads every row that names a wallet after every import and sync.** `pair_after_ingest`
-  (`services/wallet_pairs.py`) builds the whole `_Ledger`: 130 ms on a copy of a real ledger, 1.2–1.5 s at
-  ten times its history. Nearly all of it is the load. The largest query finds the rows that name a
-  wallet with a `LIKE` over every row not on a wallet account (57 ms, 570 ms), then come the wallet rows
-  and the links. The analysis is the rest (about 20 ms, and 0.3 s at ten times the history), and it only
-  decides for the unpaired wallet rows (387 of 818 on the real ledger) and the rows they could pair
-  with. Two levers, smallest first:
-  - Skip the pass when the write brought nothing that could pair: no row on a wallet account, no row
-    whose text names a wallet, and no removed row for the heal to settle. Most small syncs would then
-    cost nothing. Settings changes already run the pass through `settle_account_change`.
-  - Give the pass a load of its own: the unpaired wallet rows, and for each the rows of a matching
-    amount inside the pair window, sought through `idx_txn_amount_round`, with the wallet-name test in
-    Python. Its cost then follows the unpaired wallet rows. The review keeps the full load, since its
-    unaccounted rows are every row naming a wallet.

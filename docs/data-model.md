@@ -226,6 +226,14 @@ purchase has no same-time mirror on another account, and its later payment is an
 - **`''` is the user saying this wallet has nothing to find**, and is kept. Text is otherwise at least
   three characters, since shorter text matches inside unrelated descriptors.
 - It is read from the group root when that has a value, else from the row's own account, the way type is.
+- **Which rows name a wallet is stored** (`services/wallet_mentions.py`), because wallet pairing and its
+  review would otherwise search the text of every row. `txn_wallet_mention` holds each row whose text
+  contains a wallet's lowercased match text or one of its forms, keyed by that text, and
+  `wallet_mention_term` the texts and forms it covers. It is a superset, confirmed row by row with
+  `names_wallet`, since a form there counts only at the start of a word. Triggers keep it, on the four
+  text columns of `txn` and on an account's type, match text and parent; a text new to the table is
+  looked for in every row. It is derived, is not backed up, and is settled against the wallets at every
+  start.
 
 ### Names and labels
 
@@ -2731,7 +2739,7 @@ one part: either half alone restores and never syncs.
 It covers the whole data database, so a restore reproduces the working app and not only the ledger:
 every table, the user's decisions and preferences included, plus each document file. The exceptions
 are listed with their reasons in `backend/tests/test_backup_restore.py`: `EXCLUDED_TABLES` (among them
-`connection_sync_log`, `import_watch_file`, the `document_fts` index, `db_meta`, and the credential
+`connection_sync_log`, `import_watch_file`, the `document_fts` index, the wallet-mention tables, `db_meta`, and the credential
 tables that ride the other backup) and `EXCLUDED_COLUMNS`.
 `test_backup_carries_every_column_of_every_table` compares each section's columns with the live table,
 because an omitted column restores at its default, which for `txn.trashed_at` would bring every trashed

@@ -314,7 +314,7 @@ Once an import or a sync has committed, the request runs its analysis before it 
 transaction edits run the recurring rescan the same way. Measured 2026-12-13 on a copy of a real ledger
 at ~22k transactions and on a copy with ten times its history.
 
-Two follow the rows they are given:
+Three follow the rows they are given:
 
 - **The recurring rescan of a few payees**, about 140 ms for one edited row at either size. It reads the
   detection window once and takes its payees from it, since a payee key is worked out in Python and
@@ -323,12 +323,14 @@ Two follow the rows they are given:
   times the history.
 - **The duplicate sweep**, 10 ms and 22 ms for a sync card that got two rows. The links and orders its
   never-pair test reads are read only for the candidate rows.
+- **Wallet pairing**, 50 ms and 0.6 s, following the wallets' rows and the rows that name a wallet. Those
+  are found through `txn_wallet_mention` (`data-model.md` → *Type*), kept by triggers as rows are
+  written; it had been a text search over every row, and the pass took 110 ms and 1.2 s. The Tasks
+  review reads the same load, 60 ms and 0.8 s. Storing the mentions costs about 10 µs a written row, and
+  a wallet given text the table has not seen searches every row once, 30 ms and 0.3 s.
 
 The rest are linear in the ledger:
 
-- **Wallet pairing**, 130 ms and 1.2–1.5 s, the largest. It reads every row that names a wallet, which is
-  a `LIKE` over every row that is not on a wallet, and runs even when nothing arrived that could pair.
-  Under review (`backlog/code-health-audits.md` → *Known candidates*).
 - **Refund pairing**, 27 ms and 270 ms. It first heals pairings that lost a row and then looks at every
   unpaired refund, wherever the refund is. Left as it is.
 - **The planner statistics**, 18 ms and 100 ms. A full count, for the reason given under *Obstacles*.

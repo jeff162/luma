@@ -23,6 +23,7 @@ from backend.db import control_database as cdb
 from backend.db import database
 from backend.db import migrations
 from backend.db.database import get_db
+from backend.services.wallet_mentions import remove_wallet_mention_triggers
 from backend.services.ledger_currency import DEFAULT_LEDGER_CURRENCY, currency_matches
 from backend.services import crypto_service as cs
 from backend.services.providers import PlaidAdapter, UnknownProviderError, get_adapter
@@ -134,6 +135,8 @@ class ConnectionMigrationTests(unittest.TestCase):
         # way v20 did for the account handle. A rename must carry the values (they are what makes a sync
         # idempotent) and the UNIQUE constraint (which is what stops a re-pull duplicating a row).
         with database.get_db(db_path=self.data_path) as conn:
+            # A migration runs without the wallet-mention triggers, which read txn's text columns.
+            remove_wallet_mention_triggers(conn)
             conn.execute("DROP TABLE txn")
             conn.execute("""
                 CREATE TABLE txn (
