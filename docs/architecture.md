@@ -484,7 +484,10 @@ server*). So a request should make few calls and fetch few rows:
 
 **An expression in a predicate needs an index on that same expression.** SQLite matches the expression
 textually, so a function around a column opts the query out of every index on the column.
-`idx_txn_amount_round` exists because the cross-account duplicate sweep joins on `ROUND(amount, 2)`.
+`idx_txn_amount_round` exists because the cross-account duplicate sweep joins on `ROUND(amount, 2)`. A
+date window beside it is written as a range on the bare `date` column, which the index's second column
+serves; a window written as `ABS(julianday(t.date) - julianday(?))` is a function too, and reads every
+row of the amount in the ledger's history.
 
 **Commits are durable and cheap.** No `PRAGMA synchronous` is set, so it is `FULL`: each commit fsyncs
 the WAL. That is why the sync path commits per page.

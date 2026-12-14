@@ -76,6 +76,7 @@ pairing's own source; a category the user has chosen since is theirs and is left
 
 from __future__ import annotations
 
+import heapq
 import sqlite3
 from collections import defaultdict
 from datetime import date
@@ -668,6 +669,32 @@ def _scoped(ledger: _Ledger, analysis: dict, batch_id: Optional[str] = None,
     }
 
 
+def _scoped_by_card(ledger: _Ledger, analysis: dict) -> dict[str, dict]:
+    """`_scoped` for every import card at once, as `{batch_id: scoped}`, in one pass over the review rather
+    than one per card: the cards multiply with the imports and each pass reads the whole ledger, so per card
+    the cost grew with imports times history. Only the cards whose wallet rows are in the review appear."""
+    def card_of(wallet_id: str) -> Optional[str]:
+        return ledger.wallet_by_id.get(wallet_id, {}).get("import_batch_id")
+
+    cards: dict[str, dict] = defaultdict(lambda: {"matched": [], "choice": {}, "unmatched": [], "unaccounted": []})
+    for link_id, pair in ledger.pairs.items():
+        if card := card_of(pair["wallet"]):
+            cards[card]["matched"].append((link_id, pair))
+    for p, cands in analysis["choice"].items():
+        if card := card_of(p):
+            cards[card]["choice"][p] = cands
+    for p in analysis["unmatched"]:
+        if card := card_of(p):
+            cards[card]["unmatched"].append(p)
+    spans: dict[tuple[str, str], tuple[str, str]] = {}
+    for row in ledger.wallet_rows:
+        if row["import_batch_id"]:
+            _widen(spans, (row["import_batch_id"], row["root_id"]), row["date"])
+    for card, ids in _unaccounted_in_spans(ledger, analysis, spans).items():
+        cards[card]["unaccounted"] = ids
+    return cards
+
+
 def _attention_ids(ledger: _Ledger, scoped: dict) -> list[str]:
     """What needs the user, as the rows it is about: a wallet row with a choice of candidates, the one bank
     or card row that several wallet rows are cornered on, and each unmatched or unaccounted row not yet
@@ -772,31 +799,69 @@ def _unaccounted(ledger: _Ledger, analysis: dict, batch_id: Optional[str],
     it is. Scoped to one import, the dates are that import's; scoped to one wallet, only that wallet's
     funding accounts are looked at, so a row two wallets could own (a shared card funding both) is listed
     under each."""
+    spans: dict[tuple[None, str], tuple[str, str]] = {}
+    for row in ledger.wallet_rows:
+        if batch_id is not None and row["import_batch_id"] != batch_id:
+            continue
+        if wallet_root is not None and row["root_id"] != wallet_root:
+            continue
+        _widen(spans, (None, row["root_id"]), row["date"])
+    return _unaccounted_in_spans(ledger, analysis, spans).get(None, [])
+
+
+def _widen(spans: dict, key: tuple, day: str) -> None:
+    lo, hi = spans.get(key, (day, day))
+    spans[key] = (min(lo, day), max(hi, day))
+
+
+def _unaccounted_in_spans(ledger: _Ledger, analysis: dict,
+                          spans: dict[tuple[Optional[str], str], tuple[str, str]]) -> dict[Optional[str], list[str]]:
+    """`_unaccounted` for several scopes at once. `spans` maps `(scope, wallet root)` to the first and last
+    date of that scope's rows of that wallet; the answer maps each scope to its rows, oldest first, each
+    listed once per scope however many of its wallets it could belong to.
+
+    The rows are walked in date order against each wallet's spans sorted by their first date, keeping the
+    spans that have begun and not yet ended, so a row meets only the spans that cover it rather than every
+    scope's."""
     funds: dict[str, set[str]] = defaultdict(set)   # funding account root → wallet account roots
     for pair in ledger.pairs.values():
         wallet, other = ledger.wallet_by_id.get(pair["wallet"]), ledger.other_by_id.get(pair["counterpart"])
         if wallet and other:
             funds[other["root_id"]].add(wallet["root_id"])
-    spans: dict[str, tuple[str, str]] = {}
     wallet_of_root: dict[str, dict] = {}
     for row in ledger.wallet_rows:
         wallet_of_root.setdefault(row["root_id"], row)
-        if batch_id is not None and row["import_batch_id"] != batch_id:
-            continue
-        lo, hi = spans.get(row["root_id"], (row["date"], row["date"]))
-        spans[row["root_id"]] = (min(lo, row["date"]), max(hi, row["date"]))
-    out = []
-    for other in ledger.other_rows:
+    pending: dict[str, list[tuple[str, str, Optional[str]]]] = defaultdict(list)   # root → spans by start
+    for (scope, root), (lo, hi) in spans.items():
+        pending[root].append((lo, hi, scope))
+    for root_spans in pending.values():
+        root_spans.sort(key=lambda span: span[0], reverse=True)   # popped from the end, earliest first
+    active: dict[str, list[tuple[str, int, Optional[str]]]] = defaultdict(list)   # root → heap by end
+    order = 0
+    out: dict[Optional[str], list[str]] = defaultdict(list)
+    # Stable, so rows of one date keep the ledger's order, as the per-scope sort by date always did.
+    for other in sorted(ledger.other_rows, key=lambda r: r["date"]):
         if other["id"] in analysis["wanted"] or not ledger.pairable_other(other):
             continue
+        day = other["date"]
+        listed: set[Optional[str]] = set()
         for root in funds.get(other["root_id"], ()):
-            if wallet_root is not None and root != wallet_root:
+            if root not in pending and root not in active:
                 continue
-            span = spans.get(root)
-            if span and span[0] <= other["date"] <= span[1] and ledger.reads_as(other, wallet_of_root[root]):
-                out.append(other["id"])
-                break
-    return sorted(out, key=lambda i: ledger.other_by_id[i]["date"])
+            waiting, heap = pending[root], active[root]
+            while waiting and waiting[-1][0] <= day:
+                lo, hi, scope = waiting.pop()
+                heapq.heappush(heap, (hi, order, scope))
+                order += 1
+            while heap and heap[0][0] < day:
+                heapq.heappop(heap)
+            if not heap or not ledger.reads_as(other, wallet_of_root[root]):
+                continue
+            for _hi, _order, scope in heap:
+                if scope not in listed:
+                    listed.add(scope)
+                    out[scope].append(other["id"])
+    return out
 
 
 COUNTS_KEY = "wallet_pair_counts"
@@ -817,8 +882,9 @@ def _counts(conn: sqlite3.Connection) -> dict:
             if n:
                 wallets[root] = n
         cards = {}
-        for batch_id in sorted({r["import_batch_id"] for r in ledger.wallet_rows if r["import_batch_id"]}):
-            scoped = _scoped(ledger, analysis, batch_id)
+        by_card = _scoped_by_card(ledger, analysis)
+        for batch_id in sorted(by_card):
+            scoped = by_card[batch_id]
             rows = sum(len(scoped[k]) for k in ("matched", "choice", "unmatched", "unaccounted"))
             if rows:
                 cards[batch_id] = {"rows": rows, "attention_ids": _attention_ids(ledger, scoped)}

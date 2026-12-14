@@ -1058,7 +1058,7 @@ def _amount_window_rows(conn, receiving_account_id: str, on_date, window_days: i
            WHERE  ROUND(t.amount, 2) = ROUND(?, 2)
              AND  t.account_id <> ?
              AND  t.trashed_at IS NULL
-             AND  date(t.date) BETWEEN date(?) AND date(?)""",
+             AND  t.date BETWEEN date(?) AND date(?)""",
         (float(amount), receiving_account_id, low, high),
     ).fetchall()
 
@@ -4845,18 +4845,31 @@ def scan_scope_for_cross_account_duplicates(conn: sqlite3.Connection,
         # `window` days apart never pair (so a monthly repeat isn't flagged against itself), a differing
         # explicit check number is discarded (two distinct checks share amount + "Check"), and pairs whose
         # texts don't relate at all are skipped.
+        #
+        # Walked in date order so each row meets only the rows inside the window: a group is every row of
+        # one amount across all history, and a monthly charge of a fixed amount would otherwise make the
+        # pairs grow with the square of the history. A row whose date does not parse is never within the
+        # window of anything. Each pair keeps the orientation its rows have in `members`, which the sort
+        # below breaks ties by.
+        dated = sorted(
+            (day.toordinal(), index, row)
+            for index, row in enumerate(members)
+            if (day := _parse_iso_date(row["date"])) is not None
+        )
         candidates = []
-        for i in range(len(members)):
-            for j in range(i + 1, len(members)):
-                a, b = members[i], members[j]
+        for i in range(len(dated)):
+            day_i, index_i, row_i = dated[i]
+            for j in range(i + 1, len(dated)):
+                day_j, index_j, row_j = dated[j]
+                dist = day_j - day_i
+                if dist > window:
+                    break
+                a, b = (row_i, row_j) if index_i < index_j else (row_j, row_i)
                 if _same_origin(a, b) or _distinct_by_source_id(a, b):
                     continue  # one source does not report a charge twice — a legitimate repeat
                 if _sorted_pair(a["id"], b["id"]) in judged:
                     continue  # the user has already decided these two are not the same charge
                 if never(a["id"], a["account_type"], b["id"], b["account_type"]):
-                    continue
-                dist = _date_distance_days(a["date"], b["date"])
-                if dist > window:
                     continue
                 if are_distinct_checks(a["merchant_name"], b["merchant_name"]):
                     continue

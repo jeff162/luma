@@ -1165,14 +1165,6 @@ def init_db(db_path: str | None = None):
             CREATE INDEX IF NOT EXISTS idx_txn_category    ON txn(category_id);
             CREATE INDEX IF NOT EXISTS idx_txn_batch       ON txn(import_batch_id);
             CREATE INDEX IF NOT EXISTS idx_txn_hash        ON txn(content_hash);
-            -- An EXPRESSION index, and it has to be: the cross-account duplicate sweep pairs rows on
-            -- `ROUND(t2.amount, 2) = ROUND(t1.amount, 2)`, and a function over the column makes a plain
-            -- index on `amount` unusable — so the sweep's inner side was a full scan of `txn` for every
-            -- row it checked, and the pairing is quadratic in the ledger. On a 17.8k-row ledger, sweeping
-            -- a 7.3k-row card took 109 seconds; with this index, 1.0. Partial on `trashed_at IS NULL`
-            -- because every consumer excludes trashed rows, which keeps it to the live ledger.
-            CREATE INDEX IF NOT EXISTS idx_txn_amount_round
-                ON txn(ROUND(amount, 2)) WHERE trashed_at IS NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS idx_tag_name_unique ON tag(LOWER(TRIM(name)));
             CREATE INDEX IF NOT EXISTS idx_tag_sort_order  ON tag(sort_order);
             CREATE INDEX IF NOT EXISTS idx_rule_category   ON category_rule(category_id);
@@ -1651,6 +1643,18 @@ def init_db(db_path: str | None = None):
         # safe for both.
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_txn_needs_review ON txn(needs_review) WHERE needs_review = 1"
+        )
+        # An EXPRESSION index, and it has to be: the cross-account duplicate sweep pairs rows on
+        # `ROUND(t2.amount, 2) = ROUND(t1.amount, 2)`, and a function over the column makes a plain index on
+        # `amount` unusable — so the sweep's inner side was a full scan of `txn` for every row it checked,
+        # and the pairing is quadratic in the ledger. On a 17.8k-row ledger, sweeping a 7.3k-row card took
+        # 109 seconds; with this index, 1.0. Partial on `trashed_at IS NULL` because every consumer excludes
+        # trashed rows, which keeps it to the live ledger. With the date, because nearly every consumer also
+        # wants a few days around a date: without it each lookup reads every row of that amount in the
+        # ledger's history. Created here rather than in the schema script because migration v114 drops the
+        # amount-only form it replaces, which an existing database still has when that script runs.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_txn_amount_round ON txn(ROUND(amount, 2), date) WHERE trashed_at IS NULL"
         )
         # Same deferral as idx_txn_needs_review: txn.recurring_series_id only exists after migration v4
         # on a pre-v4 database, so its partial index is created here (after the migrate branch) where the

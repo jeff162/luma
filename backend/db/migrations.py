@@ -112,13 +112,14 @@ from backend.db.epochs import RULE_REACH_EPOCH_KEY, bump_epoch
 # stores the transaction id on a PayPal file's held rows that predate reading it, and confirms as duplicates
 # the rows whose id a source's duplicate records already hold for a row of another origin. v111 adds
 # `recurring_series.name_source`, whether a series' name follows its charges or is one the user typed. v113
-# replaces `idx_txn_account` with `idx_txn_account_date`, which also finds each account's newest row.
+# replaces `idx_txn_account` with `idx_txn_account_date`, which also finds each account's newest row. v114
+# adds the date to `idx_txn_amount_round`, so a lookup by amount within a few days seeks the window.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 113
+CURRENT_VERSION = 114
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports `db.database`
 # and so this module. It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the
@@ -2964,6 +2965,14 @@ def _replace_txn_account_index(conn):
     # single-column index did, and also each account's newest row, so the old index is only a second copy
     # to keep up on every write.
     conn.execute("DROP INDEX IF EXISTS idx_txn_account")
+
+
+@migration(114)
+def _add_date_to_txn_amount_index(conn):
+    # `idx_txn_amount_round` gains the date as its second column, so a lookup by amount within a few days
+    # seeks the window rather than reading every row of that amount in the ledger's history. `init_db`
+    # creates it in the new form after the migrations, once this has removed the amount-only one.
+    conn.execute("DROP INDEX IF EXISTS idx_txn_amount_round")
 
 
 def get_db_version(conn) -> int:

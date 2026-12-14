@@ -171,6 +171,7 @@ index in [`backlog/README.md`](backlog/README.md).
 - [Dashboard summaries grow with the ledger and are recomputed](scale-and-limits.md#dashboard-summaries-grow-with-the-ledger-and-are-recomputed)
 - [The Tasks list is recomputed on every mutation](scale-and-limits.md#the-tasks-list-is-recomputed-on-every-mutation)
 - [Balance history is read whole once per change](scale-and-limits.md#balance-history-is-read-whole-once-per-change)
+- [The background catch-up is a set of due checks](scale-and-limits.md#the-background-catch-up-is-a-set-of-due-checks)
 - [Many sessions on one server](scale-and-limits.md#many-sessions-on-one-server)
 - [Measuring performance](scale-and-limits.md#measuring-performance)
 - [Obstacles](scale-and-limits.md#obstacles)

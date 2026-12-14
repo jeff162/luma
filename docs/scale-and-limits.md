@@ -26,6 +26,7 @@ The mechanism behind each bound is owned elsewhere:
 - [Dashboard summaries grow with the ledger and are recomputed](#dashboard-summaries-grow-with-the-ledger-and-are-recomputed)
 - [The Tasks list is recomputed on every mutation](#the-tasks-list-is-recomputed-on-every-mutation)
 - [Balance history is read whole once per change](#balance-history-is-read-whole-once-per-change)
+- [The background catch-up is a set of due checks](#the-background-catch-up-is-a-set-of-due-checks)
 - [Many sessions on one server](#many-sessions-on-one-server)
 - [Measuring performance](#measuring-performance)
 - [Obstacles](#obstacles)
@@ -270,6 +271,39 @@ The checkpoint and the rollup read a date range per group, which needs an index 
 (`COALESCE(posted_date, date)`): `idx_txn_date` serves only a range on `date`, and a margin for posting
 lag is not safe in a correctness check, because nothing bounds that lag. Check any of these plans on a
 real ledger (`scripts/query_plan_survey.py`), since the planner picks differently without statistics.
+
+## The background catch-up is a set of due checks
+
+The catch-up (`architecture.md` → *Data flow*) runs on load, on each return to the foreground and on the
+first input after two idle minutes. Each step first asks whether it has anything to do, and the asking
+costs about a millisecond at any ledger size: the ledger epoch, the update check's switch, the watched
+folders, the recurring scan's watermark and the duplicate matcher's version. Measured 2026-12-13 on a copy
+of a real ledger at ~22k transactions and on a copy with ten times its history.
+
+What runs when a step is due:
+
+- **The recurring scan, at most once per 20 hours**, and sooner when an owed rescan is overdue. It reads
+  the detection window, so it follows recent activity rather than history: about 250 ms on that ledger
+  and 370–550 ms at ten times its history. Left as it is.
+- **The cache warm, after a start and after a write the caches depend on.** With the caches current it is
+  a few lookups, 2–4 ms. Cold, on the real ledger with the owner lens on, it took about 1.5 s, and 13 s
+  at ten times its history:
+  - **The Amazon reports**, 0.6 s, are one report per completed Amazon import, so their cost follows the
+    number of Amazon files kept rather than the ledger: about 0.3 s each for the largest, whatever the
+    history. Most of that is the split-charge suggestion search. Each charge lookup seeks its amount and
+    a few days around the order (`idx_txn_amount_round` holds the date too); read by amount alone, it
+    took every row of that amount in the ledger's history.
+  - **The wallet analysis**, 0.2 s and 1.3 s at ten times the history, is linear. The import cards' share
+    of it is worked out in one pass over the rows for every card at once; a pass per card had made it
+    grow with imports times history.
+  - **The rule reach**, 0.7 s, reads the whole ledger and grows linearly with it (3.8 s at ten times
+    its history). It is left as it is: it is filled only for a viewer whose lens is on, and its epoch
+    watches only the columns the matcher reads, so categorizing and tagging leave it alone.
+- **The whole-ledger duplicate scan, after a release changes the duplicate matcher.** It is also what a
+  merge and a connection's account mapping run over the group's accounts. It compares rows of one amount
+  only within the date window, walking each amount's rows in date order. Comparing every pair of the
+  amount had made it grow with the square of the history: a charge of a fixed amount every month for
+  years. About 0.8 s on the real ledger and 6 s at ten times its history.
 
 ## Many sessions on one server
 

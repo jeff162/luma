@@ -17,7 +17,7 @@ Three passes to repeat every so often. None changes what users see:
 | --- | --- |
 | [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | each side has had two passes; next, whichever has changed more since |
 | [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on each reference doc once it has had its [documentation review](documentation-review.md), so no claim is checked that the review would cut |
-| [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | the page-load reads are done, with their verdicts in `scale-and-limits.md`; the next scope is not chosen yet |
+| [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | the page-load reads, `/tasks` and the background catch-up are done, with their verdicts in `scale-and-limits.md`; next, the work a write triggers after its commit (the duplicate sweep, the wallet pairing, the owed rescans), and the Balances frame among the [known candidates](#known-candidates) |
 
 Verify each change with `cd frontend && npm run lint` and `npm run build`, plus
 `backend/venv/bin/python -m pytest backend/tests` for backend changes.
@@ -216,7 +216,13 @@ What the page-load sweep showed about running it:
 - **The larger ledger that worked** repeats every row nine times, each copy shifted back 13 years, then
   runs `ANALYZE`. Repeating rows a few days apart makes near-identical charges the real ledger never
   has, and stalled the Amazon matcher (the risk recorded in `scale-and-limits.md` → *The Tasks list is
-  recomputed on every mutation*). Its wallet rows have no pairings, so wallet costs on it run high.
+  recomputed on every mutation*). Copy the import batches, splits, links and link members with the rows,
+  under mapped ids: with the batches shared, each batch holds ten times its rows and per-batch costs read
+  wrong, and without the links the wallet rows have no pairings. Judged pairs (`suspect_pair_distinct`)
+  are not copied, so a duplicate scan on it flags pairs the user has already dismissed.
+- **Profile a cost that grows faster than the ledger before classifying it.** `cProfile` sorted by own
+  time names the loop; in this sweep each superlinear cost was a loop over one set nested in a loop over
+  another (cards × rows, same-amount pairs across all history).
 
 ### Known candidates
 

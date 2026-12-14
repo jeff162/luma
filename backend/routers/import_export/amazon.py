@@ -195,11 +195,11 @@ def _charge_candidate_ids(conn: sqlite3.Connection, *, amount, match_date, last4
         clauses.append("COALESCE(a.parent_account_id, a.id) != ?")
         params.append(effective_account_id(conn, exclude_account_id))
     if match_date:
-        if forward_only:
-            clauses.append("julianday(t.date) - julianday(?) BETWEEN 0 AND ?")
-        else:
-            clauses.append("ABS(julianday(t.date) - julianday(?)) <= ?")
-        params += [match_date, window_days]
+        # A range on the bare column, so `idx_txn_amount_round` seeks the window within the amount rather
+        # than reading every row of that amount in the ledger's history.
+        clauses.append("t.date BETWEEN date(?, ?) AND date(?, ?)")
+        params += [match_date, "+0 days" if forward_only else f"-{int(window_days)} days",
+                   match_date, f"+{int(window_days)} days"]
     if restrict_account_id:
         clauses.append("COALESCE(a.parent_account_id, a.id) = ?")
         params.append(effective_account_id(conn, restrict_account_id))
@@ -1444,15 +1444,16 @@ def _added_charge_hint(conn: sqlite3.Connection, charge: dict) -> dict:
     summaries = txn_summaries(conn, [r["order_id"] for r in rows])
     candidates = [dict(summaries[r["order_id"]], link_id=r["link_id"]) for r in rows if r["order_id"] in summaries]
     credit = conn.execute(
-        f"""SELECT t.id
+        """SELECT t.id
             FROM   txn t JOIN account a ON a.id = t.account_id
             WHERE  COALESCE(a.parent_account_id, a.id) = ?
               AND  ROUND(t.amount, 2) = ?
               AND  t.trashed_at IS NULL
-              AND  ABS(julianday(t.date) - julianday(?)) <= {int(_CHARGE_DATE_WINDOW_DAYS)}
+              AND  t.date BETWEEN date(?, ?) AND date(?, ?)
             ORDER  BY ABS(julianday(t.date) - julianday(?))
             LIMIT  1""",
-        (root, -round(charge["amount"], 2), day, day),
+        (root, -round(charge["amount"], 2), day, f"-{int(_CHARGE_DATE_WINDOW_DAYS)} days",
+         day, f"+{int(_CHARGE_DATE_WINDOW_DAYS)} days", day),
     ).fetchone()
     same_day = [c for c in candidates if c["date"] == day]
     suggested = same_day[0]["link_id"] if credit and len(same_day) == 1 else None
