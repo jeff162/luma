@@ -95,6 +95,12 @@ one file, not scan a monolith for the paragraph that applies.
 - [Help that points at the screen](in-page-help-explain-mode.md) — an "explain this" mode that outlines
   the controls with help topics, and a guided tour on the same mechanism.
 
+## Running a server
+
+- [A server that brings its own HTTPS proxy](bundled-proxy.md) — Caddy inside every build, run on its own
+  port so a server reaches HTTPS with nothing installed and no root. One check owed first: that macOS
+  loads it.
+
 ## Code health
 
 - [Periodic code-health audits](code-health-audits.md) — duplicated code (two passes on each side), docs

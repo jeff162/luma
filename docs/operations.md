@@ -568,3 +568,6 @@ the section names the folder and the user the server runs as.
   An invariant checker over them needs its own design: which invariants to assert, warning or error, and
   whether anything can be repaired or only reported.
   → [`backlog/data-consistency-checker.md`](backlog/data-consistency-checker.md)
+- **A server needs a proxy installed before it has HTTPS**, and on Linux the proxy beside the executable
+  cannot open 443 as an ordinary user. Shipping Caddy in every build, on a port of its own, removes both.
+  → [`backlog/bundled-proxy.md`](backlog/bundled-proxy.md)
