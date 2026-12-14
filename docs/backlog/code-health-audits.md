@@ -16,8 +16,8 @@ Three passes to repeat every so often. None changes what users see:
 | Audit | Next scope |
 | --- | --- |
 | [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | each side has had two passes; next, whichever has changed more since |
-| [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on each reference doc once it has had its [documentation review](documentation-review.md), so no claim is checked that the review would cut |
-| [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | the page-load reads, `/tasks`, the background catch-up and the passes after an import or a sync are done, with their verdicts in `scale-and-limits.md`; next, the [known candidates](#known-candidates) |
+| [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on each reference doc once it has had its [documentation review](documentation-review.md), so no claim is checked that the review would cut; `architecture.md` is ready for it, scoped under [The second pass on `architecture.md`](#the-second-pass-on-architecturemd) |
+| [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | the page-load reads, `/tasks`, the background catch-up and the passes after an import or a sync are done, and so is the Balances frame, whose history is cached; their verdicts are in `scale-and-limits.md`, and the next scope is not chosen yet |
 
 Verify each change with `cd frontend && npm run lint` and `npm run build`, plus
 `backend/venv/bin/python -m pytest backend/tests` for backend changes.
@@ -168,6 +168,21 @@ moved on from a stated goal or contract; ask which side to keep), **UNVERIFIABLE
 - **The tree moves under a long audit.** Re-grep every doc and code line number against the current tree
   before acting on a finding list, and re-read `git log`.
 
+### The second pass on `architecture.md`
+
+Its documentation review rewrote it as intent, so nearly every passage is a claim to check.
+
+- **Order by what corrupts silently:** *Database concurrency* (the write lock, commits per page, an
+  expression in a predicate needing an index on that expression), *Data flow*, *Rules and
+  categorization*, *Duplicate detection* and *Mapping-time distinctness*, the *Amazon order import
+  contract*, *The two databases, and what separates them*, and the data-provider seam. The cross-platform
+  and packaging sections last, mostly a tally of ENFORCED claims.
+- **Check the claims about every route or query mechanically:** the read-path lock rule with the tracer in
+  `test_read_path_write_lock.py`, and the predicate rule by walking the backend's SQL for a function
+  around an indexed column (`julianday(…)`, `ROUND(…)`) with no index on that expression.
+- **A decision another doc owns** (the vault and transport belong to `security-model.md`) is checked only
+  for citing its home.
+
 ## Recomputation at volume
 
 Much of the app derives on read rather than storing: a recurring finding, an account group or the owner
@@ -175,7 +190,7 @@ lens is worked out when asked for, because a stored copy would go stale with not
 (`architecture.md`). That is right where the cost is small or follows use. It goes wrong where the cost
 grows with the ledger and is paid on every page load for an answer that rarely changes; the balance
 history was one, for its flag and for the Balances frame, and is now cached (`scale-and-limits.md` →
-*Balance history is read whole once per change*). Nobody has swept for the rest.
+*Balance history is read whole once per change*).
 
 ### How to run it
 
@@ -223,8 +238,3 @@ What the page-load sweep showed about running it:
 - **Profile a cost that grows faster than the ledger before classifying it.** `cProfile` sorted by own
   time names the loop; in this sweep each superlinear cost was a loop over one set nested in a loop over
   another (cards × rows, same-amount pairs across all history).
-
-### Known candidates
-
-- **The Dashboard's Balances frame** reads every group's balance history on each request; the options are
-  in `scale-and-limits.md`.

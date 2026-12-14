@@ -99,8 +99,8 @@ one file, not scan a monolith for the paragraph that applies.
 
 - [Periodic code-health audits](code-health-audits.md) — duplicated code (two passes on each side), docs
   checked against code (every topic doc once; next, a second pass after each doc's documentation
-  review), and work recomputed on every request at a cost that grows with the ledger (page loads done;
-  next scope not chosen).
+  review), and work recomputed on every request at a cost that grows with the ledger (page loads,
+  `/tasks`, the background catch-up and the passes after an import or a sync done; next scope not chosen).
 - [Reference docs that state intent, not a retelling of the code](documentation-review.md) — review each
   reference doc for goals, concerns, decisions, contracts and patterns, and cut what only copies the code.
   Paused after `architecture.md`; `scale-and-limits.md` is next.
