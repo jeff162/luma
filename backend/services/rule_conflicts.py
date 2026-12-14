@@ -35,12 +35,9 @@ from typing import Iterable
 from backend.services.account_groups import joined_group_owner_sql
 from backend.services import rule_overlaps
 from backend.services.categorizer import (
-    PreparedRules,
-    categorize_transaction,
+    RulePass,
     load_categorization_rules,
-    load_rule_tags_by_id,
     rule_matches_row,
-    source_match_text_from_json,
 )
 
 # Ids per statement, since one statement can bind only so many values.
@@ -114,20 +111,8 @@ def record_for_txns(conn: sqlite3.Connection, txn_ids: Iterable[str]) -> None:
     rules = load_categorization_rules(conn)
     if len(rules) < 2:
         return
-    prepared_rules = PreparedRules(rules)
-    rule_tags_by_id = load_rule_tags_by_id(conn)
-    needs_source_text = any(rule["match_source_text"] for rule in rules)
-    record(conn, (
-        (row["id"], categorize_transaction(
-            row["merchant_name"], row["raw_name"], row["amount"], conn,
-            owner_id=row["owner_id"], account_id=row["account_id"],
-            effective_account_id=row["effective_account_id"],
-            effective_account_type=row["effective_account_type"],
-            rules=prepared_rules, rule_tags_by_id=rule_tags_by_id,
-            source_text=source_match_text_from_json(row["import_evidence_json"]) if needs_source_text else None,
-        ))
-        for row in rows.values()
-    ))
+    rule_pass = RulePass(conn, rules)
+    record(conn, ((row["id"], rule_pass.categorize_row(conn, row)) for row in rows.values()))
 
 
 def open_conflicts(conn: sqlite3.Connection) -> list[dict]:

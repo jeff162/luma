@@ -39,12 +39,13 @@ from dataclasses import dataclass, field
 from typing import NamedTuple, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from backend.app_logging import log_error
 from backend.db.database import get_db, get_tenant_workflow_state, set_tenant_workflow_state
 from backend.json_utils import safe_json_dict
-from backend.services.account_groups import group_owner_sql
+from backend.services.account_groups import group_owner_sql, joined_group_owner_sql
 from backend.services import amazon_funding, rule_alerts, txn_links
 from backend.services.duplicate_detection import clear_flags_between_amazon_orders
 from backend.services.amazon_order_amount import ADDED_CHARGES_KEY, BASE_AMOUNT_KEY, added_charge_ids
@@ -58,6 +59,8 @@ from backend.services.review_flagging import REVIEW_PRIOR_KEY, flags_new_transac
 from backend.services.rule_suggestion_review import release_rule_suggestion_rows
 from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
 from backend.services.restore_state import require_no_pending_restore
+from backend.services.demo_gate import require_no_demo_data
+from backend.routers.import_export import marketplaces
 from backend.services.txn_summaries import txn_summaries
 from backend.services.txn_trash import trash_txns
 from backend.services.amazon_import import (
@@ -72,7 +75,10 @@ from backend.services.amazon_import import (
     read_export,
 )
 
-from .core import IMPORT_SUMMARY_KEY, _insert_imported_transaction, is_demo_data_loaded, make_hash, make_import_file_hash, read_import_upload
+from .core import (
+    IMPORT_SUMMARY_KEY, _insert_imported_transaction, decode_import_text, make_hash, make_import_file_hash,
+    read_import_upload,
+)
 
 router = APIRouter()
 
@@ -189,11 +195,11 @@ def _charge_candidate_ids(conn: sqlite3.Connection, *, amount, match_date, last4
         clauses.append("COALESCE(a.parent_account_id, a.id) != ?")
         params.append(effective_account_id(conn, exclude_account_id))
     if match_date:
-        if forward_only:
-            clauses.append("julianday(t.date) - julianday(?) BETWEEN 0 AND ?")
-        else:
-            clauses.append("ABS(julianday(t.date) - julianday(?)) <= ?")
-        params += [match_date, window_days]
+        # A range on the bare column, so `idx_txn_amount_round` seeks the window within the amount rather
+        # than reading every row of that amount in the ledger's history.
+        clauses.append("t.date BETWEEN date(?, ?) AND date(?, ?)")
+        params += [match_date, "+0 days" if forward_only else f"-{int(window_days)} days",
+                   match_date, f"+{int(window_days)} days"]
     if restrict_account_id:
         clauses.append("COALESCE(a.parent_account_id, a.id) = ?")
         params.append(effective_account_id(conn, restrict_account_id))
@@ -684,41 +690,35 @@ def _enrich_order_txn(conn: sqlite3.Connection, link: dict, order: AmazonOrder) 
 def _categorize_batch_orders(conn: sqlite3.Connection, batch_id: str) -> None:
     """Run the user's categorization rules over this batch's freshly-created, still-uncategorized order
     rows (the "apply categorizations" option) — the same category + rule-rename + rule-tag apply the CSV
-    importer does. Non-cash orders sit in the excluded funding category (not NULL) and are skipped."""
+    importer does, crediting the rules it applies as the importer does. Non-cash orders sit in the
+    excluded funding category (not NULL) and are skipped."""
     # Imported here (not at module load) to avoid a service→router import cycle; the pass is per-import.
     from backend.services.categorizer import (
         NOTHING_PROTECTED,
-        PreparedRules,
-        categorize_transaction,
+        RulePass,
         decide_rule_effects,
-        load_categorization_rules,
-        load_rule_tags_by_id,
         rule_scalar_effects,
-        source_match_text_from_json,
     )
     from backend.services import rule_conflicts
     from backend.services.transaction_tags import sync_rule_tags_for_transaction
 
-    rules = load_categorization_rules(conn)
-    if not rules:
+    rule_pass = RulePass(conn)
+    if not rule_pass.by_id:
         return
-    prepared_rules = PreparedRules(rules)
-    rule_tags_by_id = load_rule_tags_by_id(conn)
-    needs_source_text = any(rule["match_source_text"] for rule in rules)
     rows = conn.execute(
-        f"""SELECT id, merchant_name, raw_name, display_name, amount, {group_owner_sql("t.account_id")} AS owner_id,
-                  account_id, import_evidence_json
-           FROM   txn t WHERE import_batch_id = ? AND category_id IS NULL""",
+        f"""SELECT t.id, t.date, t.merchant_name, t.raw_name, t.display_name, t.amount,
+                  {joined_group_owner_sql()} AS owner_id, t.account_id, t.import_evidence_json,
+                  COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
+                  COALESCE(p.type, a.type) AS effective_account_type
+           FROM   txn t
+           JOIN   account a ON a.id = t.account_id
+           LEFT   JOIN account p ON p.id = a.parent_account_id
+           WHERE  t.import_batch_id = ? AND t.category_id IS NULL""",
         (batch_id,),
     ).fetchall()
     results = []
     for row in rows:
-        source_text = source_match_text_from_json(row["import_evidence_json"]) if needs_source_text else None
-        result = categorize_transaction(
-            row["merchant_name"], row["raw_name"], row["amount"], conn,
-            owner_id=row["owner_id"], account_id=row["account_id"],
-            rules=prepared_rules, rule_tags_by_id=rule_tags_by_id, source_text=source_text,
-        )
+        result = rule_pass.categorize_row(conn, row)
         results.append((row["id"], result))
         if not result:
             continue
@@ -735,6 +735,8 @@ def _categorize_batch_orders(conn: sqlite3.Connection, batch_id: str) -> None:
         if set_parts:
             conn.execute(f"UPDATE txn SET {', '.join(set_parts)} WHERE id = ?", (*params, row["id"]))
         sync_rule_tags_for_transaction(conn, row["id"], result.get("tag_ids", []))
+        rule_pass.credit(result, row["date"])
+    rule_pass.save_credit(conn)
     rule_conflicts.record(conn, results)
 
 
@@ -1442,15 +1444,16 @@ def _added_charge_hint(conn: sqlite3.Connection, charge: dict) -> dict:
     summaries = txn_summaries(conn, [r["order_id"] for r in rows])
     candidates = [dict(summaries[r["order_id"]], link_id=r["link_id"]) for r in rows if r["order_id"] in summaries]
     credit = conn.execute(
-        f"""SELECT t.id
+        """SELECT t.id
             FROM   txn t JOIN account a ON a.id = t.account_id
             WHERE  COALESCE(a.parent_account_id, a.id) = ?
               AND  ROUND(t.amount, 2) = ?
               AND  t.trashed_at IS NULL
-              AND  ABS(julianday(t.date) - julianday(?)) <= {int(_CHARGE_DATE_WINDOW_DAYS)}
+              AND  t.date BETWEEN date(?, ?) AND date(?, ?)
             ORDER  BY ABS(julianday(t.date) - julianday(?))
             LIMIT  1""",
-        (root, -round(charge["amount"], 2), day, day),
+        (root, -round(charge["amount"], 2), day, f"-{int(_CHARGE_DATE_WINDOW_DAYS)} days",
+         day, f"+{int(_CHARGE_DATE_WINDOW_DAYS)} days", day),
     ).fetchone()
     same_day = [c for c in candidates if c["date"] == day]
     suggested = same_day[0]["link_id"] if credit and len(same_day) == 1 else None
@@ -1461,7 +1464,7 @@ def _added_charge_hint(conn: sqlite3.Connection, charge: dict) -> dict:
     }
 
 
-def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str) -> dict:
+def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str, *, with_hints: bool = True) -> dict:
     """Reconcile the Amazon orders imported in a batch against the ledger's card charges, for the
     reconciliation report. Buckets:
 
@@ -1492,6 +1495,10 @@ def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str) -> dict:
         account + amount, dates within ±3 days) with no order accounting for either — the double import
         the general dedupe can't catch (different post dates / payee text). Carved out of
         ``payment_unmatched`` for per-row review: Discard a copy, or merge keeping the richest.
+
+    Each unaccounted charge also carries what the report offers for adding it to an order
+    (:func:`_added_charge_hint`). A caller that only counts or reads the matches passes
+    ``with_hints=False``: the hints cost a query per charge and are most of the report's work.
     """
     links = conn.execute(
         """SELECT DISTINCT l.id
@@ -1628,7 +1635,8 @@ def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str) -> dict:
     reviewed_ids = _reviewed_charge_ids(conn, [c["id"] for c in unaccounted])
     for c in unaccounted:
         c["reviewed"] = c["id"] in reviewed_ids
-        c.update(_added_charge_hint(conn, c))
+        if with_hints:
+            c.update(_added_charge_hint(conn, c))
     result = {
         "matched": matched,
         "matched_review": matched_review,
@@ -1656,7 +1664,7 @@ def _compute_reconciliation_attention(conn: sqlite3.Connection, batch_id: str) -
     pile, so each is surfaced until the user acknowledges it (Mark reviewed; the escape valve that keeps it
     from nagging forever). Runs the full reconciliation, so it is the expensive path the cache in
     :func:`reconciliation_attention_count` fronts."""
-    recon = amazon_reconciliation(conn, batch_id)
+    recon = amazon_reconciliation(conn, batch_id, with_hints=False)
     return (len(recon["duplicate"]) + len(recon["duplicate_review"])
             + len(recon["matched_review"]) + len(recon["unaccounted_duplicate"])
             + sum(1 for u in recon["amazon_unmatched"] if not u.get("reviewed"))
@@ -1670,7 +1678,7 @@ def reconciliation_attention_count(conn: sqlite3.Connection, batch_id: str) -> i
 
 
 @router.get("/amazon/reconciliation/{batch_id}")
-async def amazon_reconciliation_endpoint(batch_id: str):
+def amazon_reconciliation_endpoint(batch_id: str):
     """The reconciliation report for one Amazon import batch (matched / unmatched / reverse-scan)."""
     with get_db() as conn:
         if not conn.execute("SELECT 1 FROM import_batch WHERE id = ?", (batch_id,)).fetchone():
@@ -1751,7 +1759,7 @@ def amazon_import_detail(conn: sqlite3.Connection, batch_id: str) -> dict:
 
     # Matched card charges grouped by the ledger account they hit (payments view).
     by_account: dict[str, dict] = {}
-    for m in amazon_reconciliation(conn, batch_id)["matched"]:
+    for m in amazon_reconciliation(conn, batch_id, with_hints=False)["matched"]:
         for charge in (m.get("charges") or []):
             acct = charge.get("account") or "—"
             entry = by_account.setdefault(acct, {"account": acct, "count": 0, "total": 0.0})
@@ -1774,7 +1782,7 @@ def amazon_import_detail(conn: sqlite3.Connection, batch_id: str) -> dict:
 
 
 @router.get("/amazon/import-detail/{batch_id}")
-async def amazon_import_detail_endpoint(batch_id: str):
+def amazon_import_detail_endpoint(batch_id: str):
     """The import-detail report for one Amazon batch (orders / items matched / discarded / duplicates / payments)."""
     with get_db() as conn:
         if not conn.execute("SELECT 1 FROM import_batch WHERE id = ?", (batch_id,)).fetchone():
@@ -1850,7 +1858,7 @@ class ManualLinkRequest(BaseModel):
 
 
 @router.post("/amazon/link-charge")
-async def amazon_link_charge_endpoint(body: ManualLinkRequest):
+def amazon_link_charge_endpoint(body: ManualLinkRequest):
     """Manually link an unmatched Amazon order (from the reconciliation report) to a card charge."""
     with get_db() as conn:
         try:
@@ -1865,7 +1873,7 @@ class LinkChargesRequest(BaseModel):
 
 
 @router.post("/amazon/link-charges")
-async def amazon_link_charges_endpoint(body: LinkChargesRequest):
+def amazon_link_charges_endpoint(body: LinkChargesRequest):
     """Link an unmatched Amazon order to several card charges at once (a split order's shipment charges)."""
     with get_db() as conn:
         try:
@@ -1944,7 +1952,7 @@ def remove_order_charge(conn: sqlite3.Connection, link_id: str, charge_txn_id: s
 
 
 @router.post("/amazon/add-order-charge")
-async def amazon_add_order_charge_endpoint(body: ManualLinkRequest):
+def amazon_add_order_charge_endpoint(body: ManualLinkRequest):
     """Add a charge paid with card rewards to a matched order (the reconciliation's Add to order…)."""
     with get_db() as conn:
         try:
@@ -1954,7 +1962,7 @@ async def amazon_add_order_charge_endpoint(body: ManualLinkRequest):
 
 
 @router.post("/amazon/remove-order-charge")
-async def amazon_remove_order_charge_endpoint(body: ManualLinkRequest):
+def amazon_remove_order_charge_endpoint(body: ManualLinkRequest):
     """Take an added charge back off its order."""
     with get_db() as conn:
         try:
@@ -1980,7 +1988,7 @@ class DismissSplitSuggestionRequest(BaseModel):
 
 
 @router.post("/amazon/dismiss-split-suggestion")
-async def amazon_dismiss_split_suggestion_endpoint(body: DismissSplitSuggestionRequest):
+def amazon_dismiss_split_suggestion_endpoint(body: DismissSplitSuggestionRequest):
     """Dismiss a Matched·review split-charge suggestion for an order so it stops re-appearing."""
     with get_db() as conn:
         try:
@@ -2016,7 +2024,7 @@ class MarkNoChargeReviewedRequest(BaseModel):
 
 
 @router.post("/amazon/mark-no-charge-reviewed")
-async def amazon_mark_no_charge_reviewed_endpoint(body: MarkNoChargeReviewedRequest):
+def amazon_mark_no_charge_reviewed_endpoint(body: MarkNoChargeReviewedRequest):
     """Acknowledge (or un-acknowledge) a set of 'No charge found' orders so they drop out of (or rejoin) the
     reconciliation attention count. Bulk by `link_ids`; `reviewed=false` un-acknowledges."""
     with get_db() as conn:
@@ -2386,7 +2394,7 @@ class UnlinkOrderChargesRequest(BaseModel):
 
 
 @router.post("/amazon/unlink-charges")
-async def amazon_unlink_charges_endpoint(body: UnlinkOrderChargesRequest):
+def amazon_unlink_charges_endpoint(body: UnlinkOrderChargesRequest):
     """Detach every card charge from an Amazon order (restoring their categories) so a wrong pairing
     can be corrected — the order goes back to needing a charge."""
     with get_db() as conn:
@@ -2405,7 +2413,7 @@ class TrashDuplicateChargeRequest(BaseModel):
 
 
 @router.post("/amazon/trash-duplicate-charge")
-async def amazon_trash_duplicate_charge_endpoint(body: TrashDuplicateChargeRequest):
+def amazon_trash_duplicate_charge_endpoint(body: TrashDuplicateChargeRequest):
     """Trash one card charge from the reconciliation report, re-matching the order if it's now
     unambiguous. ``as_duplicate`` decides whether it files as a dedupe resolution or an ordinary delete."""
     with get_db() as conn:
@@ -2461,9 +2469,11 @@ def _is_subsequence(short: str, long: str) -> bool:
 def _token_represented(token: str, known: set[str]) -> bool:
     """Whether a token is already conveyed by `known` — exactly, or as a plain abbreviation of a known
     token (or vice versa): the shorter is a subsequence of the longer, ≥4 chars, with ≥2 chars dropped.
-    That folds MKTPLACE↔MARKETPLACE together without collapsing a one-letter substitution (RIDER/RIVER)
-    or a plural (BLUE/BLUES), which a looser fuzzy-ratio match would. Best-effort: it only aims to catch
-    the common near-duplicate phrasings — an unusual case slipping through and being kept is harmless."""
+    Only identifier tokens reach it (`_fold_charge_detail`), so what it folds together is one reference
+    written two ways — 1129988776 conveys the 9988776 of 112-9988776 — without collapsing a one-character
+    substitution or one extra character, which a looser fuzzy-ratio match would. Best-effort: it only aims
+    to catch the common near-duplicate phrasings — an unusual case slipping through and being kept is
+    harmless."""
     if token in known:
         return True
     for k in known:
@@ -2648,7 +2658,7 @@ class MarkChargesDistinctRequest(BaseModel):
 
 
 @router.post("/amazon/charges-not-duplicates")
-async def amazon_charges_not_duplicates_endpoint(body: MarkChargesDistinctRequest):
+def amazon_charges_not_duplicates_endpoint(body: MarkChargesDistinctRequest):
     """Declare a duplicate-charge group 'not duplicates' — never re-flag these pairs."""
     with get_db() as conn:
         try:
@@ -2685,7 +2695,7 @@ class MarkUnaccountedReviewedRequest(BaseModel):
 
 
 @router.post("/amazon/mark-unaccounted-reviewed")
-async def amazon_mark_unaccounted_reviewed_endpoint(body: MarkUnaccountedReviewedRequest):
+def amazon_mark_unaccounted_reviewed_endpoint(body: MarkUnaccountedReviewedRequest):
     """Acknowledge (or un-acknowledge) a set of 'Unaccounted charge' reverse-scan charges so they drop out
     of (or rejoin) the reconciliation attention count. Bulk by `txn_ids`; `reviewed=false` un-acknowledges."""
     with get_db() as conn:
@@ -2697,7 +2707,7 @@ class MergeUnaccountedChargesRequest(BaseModel):
 
 
 @router.post("/amazon/merge-unaccounted-charges")
-async def amazon_merge_unaccounted_charges_endpoint(body: MergeUnaccountedChargesRequest):
+def amazon_merge_unaccounted_charges_endpoint(body: MergeUnaccountedChargesRequest):
     """Merge an unaccounted duplicate-charge group into its richest copy (trashing the rest)."""
     with get_db() as conn:
         try:
@@ -2716,7 +2726,7 @@ class MergeDuplicateChargesRequest(BaseModel):
 
 
 @router.post("/amazon/merge-duplicate-charges")
-async def amazon_merge_duplicate_charges_endpoint(body: MergeDuplicateChargesRequest):
+def amazon_merge_duplicate_charges_endpoint(body: MergeDuplicateChargesRequest):
     """Merge an order's duplicate charges into one composite survivor (trashing the rest) and link it."""
     with get_db() as conn:
         try:
@@ -2849,28 +2859,20 @@ class AmazonDrop:
         return not self.orders and not self.items_by_order
 
 
-async def _read_amazon_uploads(files, known_files: "dict | None" = None) -> AmazonDrop:
-    """Decode + parse the uploaded AZAD files into an :class:`AmazonDrop`. Shared by the scan and import
-    endpoints; files are sniffed by header, so upload order and file names don't matter.
-
-    Each file is content-hashed and one whose hash has been seen already is **skipped** rather than
-    re-processed into a confusing all-duplicates batch. ``known_files`` maps a hash a *completed* import
-    already took to its ``{filename, batch_id}`` (see :func:`_imported_amazon_file_hashes`)."""
-    named_texts = []
-    for upload in files:
-        content = await read_import_upload(upload)
-        try:
-            text = content.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = content.decode("latin-1")
-        named_texts.append((upload.filename, text))
-    return read_amazon_exports(named_texts, known_files)
+async def _read_amazon_uploads(files) -> list[tuple]:
+    """The uploaded files as `(filename, text)` pairs, for :func:`read_amazon_exports` to parse on a worker
+    thread. Shared by the scan and import endpoints."""
+    return [(upload.filename, decode_import_text(await read_import_upload(upload))) for upload in files]
 
 
 def read_amazon_exports(named_texts, known_files: "dict | None" = None) -> AmazonDrop:
-    """The decoding-free half of `_read_amazon_uploads`: `(filename, text)` pairs in, the same
-    :class:`AmazonDrop` out. Kept separate so an in-process caller (the demo loader) parses files exactly
-    as an upload is.
+    """Parse AZAD files, as `(filename, text)` pairs, into an :class:`AmazonDrop`. Files are sniffed by
+    header, so upload order and file names don't matter. The upload endpoints and in-process callers (the
+    demo loader) parse through this alike.
+
+    Each file is content-hashed and one whose hash has been seen already is **skipped** rather than
+    re-processed into a confusing all-duplicates batch. ``known_files`` maps a hash a *completed* import
+    already took to its ``{filename, batch_id}`` (see :func:`_imported_amazon_file_hashes`).
 
     A skipped file is reported as ``{filename, reason, matched_filename, matched_batch_id}``, because the
     two ways a hash repeats need different sentences and only one of them is about a past import: a file
@@ -2999,9 +3001,13 @@ async def amazon_scan_endpoint(
     current funding-map state), so the UI can get any unmapped card mapped up front. No ledger changes.
     Already-imported files (matched by content hash) are skipped here too, so the scan reflects exactly
     what an import would take."""
+    return await run_in_threadpool(_scan_amazon_files, await _read_amazon_uploads(files), account_id)
+
+
+def _scan_amazon_files(named_texts: list[tuple], account_id: Optional[str]) -> dict:
     with get_db() as conn:
         known = _imported_amazon_file_hashes(conn)
-    drop = await _read_amazon_uploads(files, known)
+    drop = read_amazon_exports(named_texts, known)
     with get_db() as conn:
         instruments = _scan_instruments(conn, drop.orders, account_id)
     return {
@@ -3026,16 +3032,18 @@ async def amazon_import_endpoint(
     sniffed by header, so upload order doesn't matter and either file alone is accepted (degrading as
     documented). This endpoint owns only the HTTP/multipart envelope and the demo and restore guards; the
     work is :func:`run_amazon_import`, kept callable in-process."""
+    return await run_in_threadpool(
+        _import_amazon_files, await _read_amazon_uploads(files), account_id, apply_categorization,
+    )
+
+
+def _import_amazon_files(named_texts: list[tuple], account_id: str, apply_categorization: bool) -> dict:
     with get_db() as conn:
-        if is_demo_data_loaded(conn):
-            raise HTTPException(status_code=409, detail={
-                "code": "demo_data_loaded",
-                "message": "Clear the demo data before importing your own data.",
-            })
+        require_no_demo_data(conn, "importing your own data")
         require_no_pending_restore(conn, "importing")
         known = _imported_amazon_file_hashes(conn)
 
-    drop = await _read_amazon_uploads(files, known)
+    drop = read_amazon_exports(named_texts, known)
     if drop.is_empty:
         if drop.skipped:
             # Every usable file was skipped — nothing to do, and deliberately *no new batch* (the files
@@ -3080,7 +3088,7 @@ class FundingSourceUpsert(BaseModel):
 
 
 @router.get("/amazon/funding-sources")
-async def list_funding_sources_endpoint():
+def list_funding_sources_endpoint():
     """All funding-source mappings (see :mod:`backend.services.amazon_funding`), for the persistent
     "Amazon funding sources" section under the Amazon upload form."""
     with get_db() as conn:
@@ -3088,7 +3096,7 @@ async def list_funding_sources_endpoint():
 
 
 @router.put("/amazon/funding-sources")
-async def upsert_funding_source_endpoint(body: FundingSourceUpsert):
+def upsert_funding_source_endpoint(body: FundingSourceUpsert):
     """Create or update one instrument's mapping (idempotent per instrument + scope)."""
     last4 = (body.last4 or "").strip()
     if not last4:
@@ -3115,7 +3123,7 @@ async def upsert_funding_source_endpoint(body: FundingSourceUpsert):
 
 
 @router.delete("/amazon/funding-sources/{mapping_id}")
-async def delete_funding_source_endpoint(mapping_id: str):
+def delete_funding_source_endpoint(mapping_id: str):
     """Remove a mapping (returning that instrument to the unmapped state). Backs the section's Undo."""
     with get_db() as conn:
         deleted = amazon_funding.delete_funding_source(conn, mapping_id)
@@ -3145,14 +3153,14 @@ class FundingCategoryRequest(BaseModel):
 
 
 @router.get("/amazon/funding-category")
-async def get_funding_category_endpoint():
+def get_funding_category_endpoint():
     """The category the matched card charge is recategorized into (global setting; see the Amazon import form)."""
     with get_db() as conn:
         return _funding_category_info(conn)
 
 
 @router.put("/amazon/funding-category")
-async def set_funding_category_endpoint(body: FundingCategoryRequest):
+def set_funding_category_endpoint(body: FundingCategoryRequest):
     """Set (or reset to default) the global category used for the excluded Amazon card charge. Applies to
     future imports only."""
     with get_db() as conn:
@@ -3285,13 +3293,13 @@ def _assert_amazon_profile_name(conn: sqlite3.Connection, name: str, *, profile_
 
 
 @router.get("/amazon/profiles")
-async def list_amazon_profiles_endpoint():
+def list_amazon_profiles_endpoint():
     with get_db() as conn:
         return {"profiles": _list_amazon_profiles(conn)}
 
 
 @router.post("/amazon/profiles")
-async def create_amazon_profile_endpoint(body: AmazonProfileBody):
+def create_amazon_profile_endpoint(body: AmazonProfileBody):
     profile_id = str(uuid.uuid4())
     with get_db() as conn:
         name = _assert_amazon_profile_name(conn, body.name)
@@ -3310,7 +3318,7 @@ async def create_amazon_profile_endpoint(body: AmazonProfileBody):
 
 
 @router.patch("/amazon/profiles/{profile_id}")
-async def update_amazon_profile_endpoint(profile_id: str, body: AmazonProfileBody):
+def update_amazon_profile_endpoint(profile_id: str, body: AmazonProfileBody):
     with get_db() as conn:
         if not conn.execute(
             "SELECT 1 FROM csv_import_profile WHERE id = ? AND source_kind = ?", (profile_id, BATCH_SOURCE_KIND)
@@ -3332,7 +3340,7 @@ async def update_amazon_profile_endpoint(profile_id: str, body: AmazonProfileBod
 
 
 @router.delete("/amazon/profiles/{profile_id}")
-async def delete_amazon_profile_endpoint(profile_id: str):
+def delete_amazon_profile_endpoint(profile_id: str):
     """Delete the source. Its cards stay: `import_batch.profile_id` is ON DELETE SET NULL, and a card is
     the provenance of transactions still in the ledger, so it outlives the setting that produced it."""
     with get_db() as conn:
@@ -3343,3 +3351,45 @@ async def delete_amazon_profile_endpoint(profile_id: str):
             raise HTTPException(status_code=404, detail="Source not found")
         # `import_watch_file.profile_id` cascades, so the folder's watermark goes with the source.
     return {"deleted": profile_id}
+
+
+def _annotate_history_card(conn: sqlite3.Connection, card: dict, snapshot: dict) -> None:
+    """The fields an Amazon batch card carries in the import history: an actionable-reconciliation count (a
+    duplicate to merge, or a split suggestion to accept/dismiss) so the card can warn without opening the
+    report, and what the history groups and orders the vendor's cards by."""
+    card["recon_attention_count"] = reconciliation_attention_count(conn, card["id"])
+    # Live "still waiting for its orders file" count for an items-before-orders card, so its
+    # "no matching order" pill resolves to zero once a later orders import attaches the parked items.
+    card["unmatched_item_count"] = unmatched_parked_order_count(conn, card.get("import_summary"))
+    # Newest transaction date the card covers, so the history can order marketplace cards by
+    # data recency (most recent first) rather than import time — a multi-year historical drop
+    # then reads the way it would have if each year had been imported as it happened. Falls back
+    # to the newest date among an orphan items-only card's still-waiting rows (it has no txns).
+    newest = conn.execute(
+        "SELECT MAX(date) AS d FROM txn WHERE import_batch_id = ? AND trashed_at IS NULL", (card["id"],)
+    ).fetchone()["d"]
+    if not newest:
+        dates = [x.get("date") for x in (card.get("import_summary") or {}).get("discarded_items") or []
+                 if isinstance(x, dict) and x.get("date")]
+        newest = max(dates) if dates else None
+    card["newest_txn_date"] = newest
+    # The Amazon account the card imported into, which the history groups its cards by. Read
+    # from the snapshot rather than from the card's rows because an items-only card has none
+    # and still belongs under its account; cards imported before this was recorded were
+    # backfilled from their rows, and the handful that had none stay unattributed.
+    amazon_account_id = snapshot.get("amazon_account_id") or None
+    card["amazon_account_id"] = amazon_account_id
+    card["amazon_account_name"] = None
+    if amazon_account_id:
+        row = conn.execute(
+            "SELECT COALESCE(display_name, name) AS n FROM account WHERE id = ?", (amazon_account_id,)
+        ).fetchone()
+        card["amazon_account_name"] = row["n"] if row else None
+
+
+marketplaces.register(marketplaces.MarketplaceVendor(
+    source_kind=BATCH_SOURCE_KIND,
+    link_after_ingest=match_orders_after_ingest,
+    reverse_batch_links=reverse_batch_amazon_links,
+    annotate_history_card=_annotate_history_card,
+))

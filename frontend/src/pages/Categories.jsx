@@ -4,6 +4,8 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { reloadCategories } from '../lib/useCategories.js'
+import { useTags } from '../lib/useTags.js'
 import { PageHeader, Spinner, EmptyState, CategoryMarker, Button, AppConfirmDialog, AppNoticeDialog, Tooltip, RefreshButton, SearchInput, FilterChip, IconButton, TOUCH_GRIP_WIDTH, TouchResizeMark } from '../components/ui.jsx'
 import { useCoarsePointer } from '../lib/deviceLayout.js'
 import { useBulkTransactionEditing, BulkEditChrome } from '../lib/useBulkTransactionEditing.jsx'
@@ -414,7 +416,7 @@ export default function Categories() {
   const [emptyCleanup, setEmptyCleanup] = useState({ groups: [], categories: [] })
   const [pendingEmptyCleanup, setPendingEmptyCleanup] = useState(false)
   const [emptyCleanupSaving, setEmptyCleanupSaving] = useState(false)
-  const [availableTags, setAvailableTags] = useState([])
+  const { tags: availableTags, addTag } = useTags()
   const [tagPickerOpenForId, setTagPickerOpenForId] = useState(null)
   const [categoryUsage, setCategoryUsage] = useState({})
   const [uncategorizedExpenseTxnCount, setUncategorizedExpenseTxnCount] = useState(0)
@@ -498,7 +500,7 @@ export default function Categories() {
     const seq = ++loadCategoriesSeqRef.current
     const [nextTree, nextFlat, nextUsage, nextInactive, nextEmptyCleanup, uncategorizedExpenseResult, uncategorizedIncomeResult] = await Promise.all([
       api.getCategoryTree(),
-      api.getCategories(),
+      reloadCategories(),
       api.getCategoryUsageSummary(),
       api.getInactiveCategories(),
       api.getEmptyCleanupPreview(),
@@ -550,9 +552,6 @@ export default function Categories() {
     window.addEventListener('luma:categories-changed', onCategoriesChanged)
     return () => window.removeEventListener('luma:categories-changed', onCategoriesChanged)
   }, [loadCategories])
-  useEffect(() => {
-    api.getTags().then(rows => setAvailableTags(Array.isArray(rows) ? rows : [])).catch(() => setAvailableTags([]))
-  }, [])
   useEscapeAction(event => {
     // Escape unwinds the most specific transient UI first so keyboard users can
     // back out one layer at a time instead of losing the whole tree context at once.
@@ -953,13 +952,6 @@ export default function Categories() {
     } finally {
       await loadCategories(categoryId)
     }
-  }
-
-  function handleCategoryTagCreated(tag) {
-    setAvailableTags(prev => {
-      if (prev.some(existing => existing.id === tag.id)) return prev
-      return [...prev, tag]
-    })
   }
 
   async function handleDelete(id) {
@@ -2045,7 +2037,7 @@ export default function Categories() {
                                 allTags={availableTags}
                                 selectedTagIds={new Set(directTagIds)}
                                 onToggleTag={(tag, present) => handleToggleCategoryTag(selected.id, tag, present)}
-                                onTagCreated={handleCategoryTagCreated}
+                                onTagCreated={addTag}
                                 onClose={() => setTagPickerOpenForId(null)}
                                 align="left"
                               />

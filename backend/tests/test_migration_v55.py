@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 
 
 class MigrationV55Tests(unittest.TestCase):
@@ -51,19 +51,19 @@ class MigrationV55Tests(unittest.TestCase):
         ).fetchone()["provider"]
 
     def test_cards_of_a_present_connection_take_its_provider(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.conn.commit()
 
         self.assertEqual(self._provider("live"), "simplefin")
         self.assertIsNone(self._provider("orphaned"))
         self.assertIsNone(self._provider("csv"))
-        self.assertEqual(database.get_db_version(self.conn), database.CURRENT_VERSION)
+        self.assertEqual(migrations.get_db_version(self.conn), migrations.CURRENT_VERSION)
 
     def test_a_restore_of_an_older_backup_fills_them_again(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         # The restored cards arrive without the column filled, so the step has to run after a restore too.
         self.conn.execute("UPDATE import_batch SET provider = NULL")
-        database.run_post_restore_data_init(self.conn, 54)
+        migrations.run_post_restore_data_init(self.conn, 54)
         self.assertEqual(self._provider("live"), "simplefin")
         self.assertIsNone(self._provider("csv"))
 

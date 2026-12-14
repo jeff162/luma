@@ -571,6 +571,23 @@ class WatchRootsTests(_WatchFolderCase):
         with self._server(self.watched):
             self.assertEqual(watch.watch_folder_refusal(str(link)), watch.OUTSIDE_WATCH_ROOTS)
 
+    def test_a_file_link_inside_a_root_that_leads_outside_it_is_not_read(self):
+        self._create_source()
+        self._prove_source()
+        target = self.outside / "january.csv"
+        target.write_text(HEADER + ROW)
+        link = self.watched / "january.csv"
+        os.symlink(target, link)
+        stamp = time.time() - (watch.QUIET_SECONDS + 5)
+        os.utime(link, (stamp, stamp), follow_symlinks=False)
+        os.utime(target, (stamp, stamp))
+        with self._server(self.watched):
+            self._scan(); self._scan()
+        self.assertNotEqual(self._files().get("january.csv", {}).get("state"), watch.WATCH_STATE_IMPORTED)
+        with get_db(str(self.db_path)) as conn:
+            landed = conn.execute("SELECT COUNT(*) FROM txn WHERE raw_name = 'Corner Market'").fetchone()[0]
+        self.assertEqual(landed, 0)
+
     def test_a_folder_saved_before_the_roots_changed_is_neither_read_nor_purged(self):
         self._create_source(purge_mode="on_import")
         self._prove_source()
@@ -762,13 +779,12 @@ class AmazonWatchedFolderTests(unittest.TestCase):
 
     def test_deleting_the_source_keeps_the_cards_it_imported(self):
         # The card is the provenance of transactions still in the ledger, so it outlives the setting.
-        import asyncio
         from backend.routers.import_export.amazon import delete_amazon_profile_endpoint
         self._map_card()
         self._drop("2024-orders.csv")
         self._scan_twice()
         with self._use_db_path():
-            asyncio.run(delete_amazon_profile_endpoint("amz-1"))
+            delete_amazon_profile_endpoint("amz-1")
         with get_db(str(self.db_path)) as conn:
             rows = conn.execute(
                 "SELECT profile_id, row_count FROM import_batch WHERE source_kind = 'marketplace:amazon'"

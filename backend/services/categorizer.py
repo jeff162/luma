@@ -706,6 +706,64 @@ def bump_rule_effect_dates(conn, dates_by_rule) -> None:
         )
 
 
+class RulePass:
+    """The rules one pass applies, loaded once, and the credit the pass owes them.
+
+    Every path that applies the rules to rows goes through one, so each matches a row the same way and
+    each credits the rules it applied (`docs/data-model.md` → *Rule hygiene columns*): the pass calls
+    `credit` for each row it writes and `save_credit` before its transaction commits. `rules` narrows the
+    pass to a subset (the alerting rules); by default it is every live rule."""
+
+    def __init__(self, conn: sqlite3.Connection, rules: Optional[list] = None):
+        rules = load_categorization_rules(conn) if rules is None else rules
+        self.prepared = PreparedRules(rules)
+        self.by_id = {rule["id"]: rule for rule in rules}
+        self.tags_by_rule = load_rule_tags_by_id(conn)
+        # Only pay the per-row evidence parse when at least one rule opts into source-text matching.
+        self.needs_source_text = any(rule["match_source_text"] for rule in rules)
+        self._effect_dates: dict = {}
+
+    def categorize(self, conn: sqlite3.Connection, merchant_name, raw_name, amount, *, owner_id, account_id,
+                   source_text=None, effective_account_id=None, effective_account_type=None):
+        """`categorize_transaction` against this pass's rules, for a row given field by field."""
+        return categorize_transaction(
+            merchant_name, raw_name, amount, conn, owner_id=owner_id, account_id=account_id,
+            effective_account_id=effective_account_id, effective_account_type=effective_account_type,
+            rules=self.prepared, rule_tags_by_id=self.tags_by_rule, source_text=source_text,
+        )
+
+    def source_text(self, evidence_json):
+        """The source text a stored row's evidence offers the rules, or None when no rule reads it."""
+        return source_match_text_from_json(evidence_json) if self.needs_source_text else None
+
+    def categorize_row(self, conn: sqlite3.Connection, row):
+        """`categorize` for a stored row, read from its columns: `merchant_name`, `raw_name`, `amount`,
+        `owner_id`, `account_id`, `effective_account_id`, `effective_account_type` and
+        `import_evidence_json`."""
+        return self.categorize(
+            conn, row["merchant_name"], row["raw_name"], row["amount"],
+            owner_id=row["owner_id"], account_id=row["account_id"],
+            effective_account_id=row["effective_account_id"],
+            effective_account_type=row["effective_account_type"],
+            source_text=self.source_text(row["import_evidence_json"]),
+        )
+
+    def credit(self, result, txn_date: Optional[str]) -> None:
+        """Note the rules that supply a live effect on a row dated `txn_date` (`effect_rule_ids`). A
+        trashed row is not a live effect, so its caller passes None."""
+        if not txn_date:
+            return
+        for rule_id in effect_rule_ids(result, self.by_id, self.tags_by_rule):
+            if txn_date > self._effect_dates.get(rule_id, ""):
+                self._effect_dates[rule_id] = txn_date
+
+    def save_credit(self, conn: sqlite3.Connection) -> None:
+        """Write the credit noted so far, inside the caller's transaction. A pass that commits more than
+        once calls it before each commit; the dates only move forward, so saving twice is harmless."""
+        bump_rule_effect_dates(conn, self._effect_dates)
+        self._effect_dates = {}
+
+
 def category_lock_for(category_source, category_overridden) -> int:
     """The `category_overridden` value to write when a *stashed* categorization is put back — an Amazon or
     wallet link's prior, a reimbursement's captured state, an Undo snapshot, a held duplicate's payload.
@@ -726,12 +784,17 @@ def category_lock_for(category_source, category_overridden) -> int:
 _CANDIDATE_PAGE = 500
 
 
-def _recategorize_candidates(conn: sqlite3.Connection, txn_ids: Optional[list[str]], columns: str):
+def _recategorize_candidates(conn: sqlite3.Connection, txn_ids: Optional[list[str]]):
     """The rows a categorization pass reaches, yielded a page at a time: every row when `txn_ids` is None,
     else those of `txn_ids`. A row with a hand-set or feature-owned category is reached too — its rename and
     tags still apply — and `decide_rule_effects` keeps its category. Keyset-paged on the id, which no pass
     rewrites, so the caller may update rows between pages."""
-    base = f"""SELECT {columns}
+    base = f"""SELECT t.id, t.date, t.merchant_name, t.display_name, t.raw_name, t.amount,
+                      {joined_group_owner_sql()} AS owner_id, t.account_id,
+                      COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
+                      COALESCE(p.type, a.type) AS effective_account_type,
+                      t.category_id, t.category_source, t.category_overridden, t.display_name_source,
+                      t.import_evidence_json, t.imported_category, t.trashed_at
                FROM   txn t
                JOIN   account a ON a.id = t.account_id
                LEFT   JOIN account p ON p.id = a.parent_account_id"""
@@ -748,6 +811,71 @@ def _recategorize_candidates(conn: sqlite3.Connection, txn_ids: Optional[list[st
         if len(page) < _CANDIDATE_PAGE:
             return
         after = page[-1]["id"]
+
+
+class _RowPlan(NamedTuple):
+    """What a recategorize pass would write to one row. `changed` covers the category, its source and the
+    name; the tags are reported by the sync itself (or its dry run)."""
+    result: object                      # categorize_transaction's result, for effect dates and conflicts
+    category_id: Optional[str]
+    category_source: Optional[str]
+    display_name: str
+    renamed_by_rule: bool
+    changed: bool
+    tag_target: set | list
+    falls_back_to_label: bool           # reconcile cleared it and it still carries a file label
+
+
+class _RecategorizePass:
+    """The rules and tag state a recategorize pass loads once, and the one per-row decision both the run
+    (`recategorize_all`) and its count (`preview_recategorize_count`) make, so the count is what a run
+    changes."""
+
+    def __init__(self, conn: sqlite3.Connection, retain_unmatched: bool):
+        self.conn = conn
+        self.retain_unmatched = retain_unmatched
+        self.rules = RulePass(conn)
+        self.tag_rows_by_txn = load_rule_tag_sync_rows(conn)
+
+    def plan(self, txn) -> _RowPlan:
+        result = self.rules.categorize_row(self.conn, txn)
+        protection = hand_edit_protection(
+            txn["category_source"], txn["category_overridden"], txn["display_name_source"])
+        effects = decide_rule_effects(result, protection)
+        matched_tag_ids = result.get("tag_ids", []) if isinstance(result, dict) else []
+        name_effects = rule_scalar_effects(effects, fallback_name=txn["merchant_name"] or txn["raw_name"])
+        # A fallback name (no rule clean_name) is not a rename, so it never restamps.
+        renamed_by_rule = name_effects["renamed_by_rule"]
+        current_name = txn["display_name"] or txn["merchant_name"] or txn["raw_name"]
+        display_name = name_effects["display_name"] if renamed_by_rule else current_name
+
+        # Category: a rule match sets/changes it to 'rule'; a protected category is never touched; on no
+        # match we retain (leave it) or, in a reconcile pass, clear it (a `cleared` row keeps its marker so
+        # a rename/tag-only match doesn't silently drop it — see settle_rejected_suggestion_rows). A
+        # reconcile never clears an `import` row: it is already the fallback a cleared row is about to be
+        # offered.
+        falls_back_to_label = False
+        if effects.category_id is not None:
+            category_id, category_source = effects.category_id, "rule"
+        elif protection.category or self.retain_unmatched or txn["category_source"] == "import":
+            category_id, category_source = txn["category_id"], txn["category_source"]
+        else:
+            category_id = None
+            category_source = "cleared" if txn["category_source"] == "cleared" else None
+            falls_back_to_label = category_source is None and bool(str(txn["imported_category"] or "").strip())
+        changed = (category_id != txn["category_id"] or category_source != txn["category_source"]
+                   or display_name != current_name)
+
+        # Tags follow the category: reconcile syncs to exactly the matched set (dropping rule-tags whose
+        # rule no longer matches); retain is additive — it unions the matched tags with the row's existing
+        # rule-applied tags, so a rule-tag survives its rule the same way the category does.
+        if self.retain_unmatched:
+            existing = {tid for tid, row in self.tag_rows_by_txn.get(txn["id"], {}).items() if row["rule_present"]}
+            tag_target = existing | {str(t) for t in matched_tag_ids if t}
+        else:
+            tag_target = matched_tag_ids
+        return _RowPlan(result, category_id, category_source, display_name, renamed_by_rule, changed,
+                        tag_target, falls_back_to_label)
 
 
 def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] = None,
@@ -785,108 +913,31 @@ def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] =
     only differ on the no-match case."""
     if txn_ids is not None and not txn_ids:
         return 0
-    txns = _recategorize_candidates(conn, txn_ids, f"""
-               t.id,
-               t.date,
-               t.merchant_name,
-               t.display_name,
-               t.raw_name,
-               t.amount,
-               {joined_group_owner_sql()} AS owner_id,
-               t.account_id,
-               COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
-               t.category_id,
-               t.category_source,
-               t.category_overridden,
-               t.display_name_source,
-               t.import_evidence_json,
-               t.imported_category,
-               t.trashed_at,
-               COALESCE(p.type, a.type) AS effective_account_type""")
-
-    rules = load_categorization_rules(conn)
-    prepared_rules = PreparedRules(rules)
-    rules_by_id = {rule["id"]: rule for rule in rules}
-    rule_tags_by_id = load_rule_tags_by_id(conn)
-    tag_rows_by_txn = load_rule_tag_sync_rows(conn)
-    # Only pay the per-row evidence parse when at least one rule actually opts into source-text
-    # matching; the common case (no such rules) stays exactly as cheap as before.
-    needs_source_text = any(rule["match_source_text"] for rule in rules)
+    rule_pass = _RecategorizePass(conn, retain_unmatched)
     updated = 0
-    effect_dates: dict = {}  # rule_id -> newest txn date it supplies a live effect for (last_effect_date)
     label_fallback_ids: list[str] = []  # reconcile-cleared rows that still carry a file label
     results: list = []  # (txn id, result) for the rule conflicts this pass met (`rule_conflicts`)
-    for txn in txns:
-        source_text = source_match_text_from_json(txn["import_evidence_json"]) if needs_source_text else None
-        result = categorize_transaction(
-            txn["merchant_name"], txn["raw_name"], txn["amount"], conn,
-            owner_id=txn["owner_id"],
-            account_id=txn["account_id"],
-            effective_account_id=txn["effective_account_id"],
-            effective_account_type=txn["effective_account_type"],
-            rules=prepared_rules,
-            rule_tags_by_id=rule_tags_by_id,
-            source_text=source_text,
-        )
-        results.append((txn["id"], result))
-        protection = hand_edit_protection(
-            txn["category_source"], txn["category_overridden"], txn["display_name_source"])
-        effects = decide_rule_effects(result, protection)
-        matched_tag_ids = result.get("tag_ids", []) if isinstance(result, dict) else []
-        name_effects = rule_scalar_effects(effects, fallback_name=txn["merchant_name"] or txn["raw_name"])
-        # A fallback name (no rule clean_name) is not a rename, so it never restamps.
-        apply_rule_name = name_effects["renamed_by_rule"]
-        current_name = txn["display_name"] or txn["merchant_name"] or txn["raw_name"]
-        display_name = name_effects["display_name"] if apply_rule_name else current_name
-
-        # Category: a rule match sets/changes it to 'rule'; a protected category is never touched; on no
-        # match we retain (leave it) or, in a reconcile pass, clear it (a `cleared` row keeps its marker so
-        # a rename/tag-only match doesn't silently drop it — see settle_rejected_suggestion_rows). A
-        # reconcile never clears an `import` row: it is already the fallback a cleared row is about to be
-        # offered below.
-        if effects.category_id is not None:
-            next_category_id, next_source = effects.category_id, "rule"
-        elif protection.category or retain_unmatched or txn["category_source"] == "import":
-            next_category_id, next_source = txn["category_id"], txn["category_source"]
-        else:
-            next_category_id = None
-            next_source = "cleared" if txn["category_source"] == "cleared" else None
-            if next_source is None and str(txn["imported_category"] or "").strip():
-                label_fallback_ids.append(txn["id"])
-        category_changed = next_category_id != txn["category_id"] or next_source != txn["category_source"]
-
-        display_name_changed = display_name != current_name
-        if category_changed or display_name_changed:
+    for txn in _recategorize_candidates(conn, txn_ids):
+        plan = rule_pass.plan(txn)
+        results.append((txn["id"], plan.result))
+        if plan.falls_back_to_label:
+            label_fallback_ids.append(txn["id"])
+        if plan.changed:
             set_parts = ["category_id = ?", "display_name = ?", "category_source = ?"]
-            params = [next_category_id, display_name, next_source]
-            if apply_rule_name:
+            if plan.renamed_by_rule:
                 set_parts.append("display_name_source = 'rule'")
             conn.execute(
                 f"UPDATE txn SET {', '.join(set_parts)} WHERE id = ?",
-                (*params, txn["id"]),
+                (plan.category_id, plan.display_name, plan.category_source, txn["id"]),
             )
-
-        # Tags follow the category: reconcile syncs to exactly the matched set (dropping rule-tags whose
-        # rule no longer matches); retain is additive — it unions the matched tags with the row's existing
-        # rule-applied tags, so a rule-tag survives its rule the same way the category does.
-        if retain_unmatched:
-            existing_rule_tags = {tid for tid, row in tag_rows_by_txn.get(txn["id"], {}).items() if row["rule_present"]}
-            tag_target = existing_rule_tags | {str(t) for t in matched_tag_ids if t}
-        else:
-            tag_target = matched_tag_ids
-        tags_changed = sync_rule_tags_for_transaction(conn, txn["id"], tag_target)
-        if category_changed or display_name_changed or tags_changed:
+        tags_changed = sync_rule_tags_for_transaction(conn, txn["id"], plan.tag_target)
+        if plan.changed or tags_changed:
             updated += 1
 
-        # Advance last_effect_date for every rule that supplies a live effect on this row (whether or not
-        # this pass changed it) — the newest transaction date the rule owns. A trashed row is not a live
-        # effect: crediting it would make a rule whose only recent matches are in the trash read as
-        # recently used, which is the judgement the cleanup window and the stale-rule signal rest on.
-        txn_date = txn["date"] if txn["trashed_at"] is None else None
-        if txn_date:
-            for rid in effect_rule_ids(result, rules_by_id, rule_tags_by_id):
-                if rid not in effect_dates or txn_date > effect_dates[rid]:
-                    effect_dates[rid] = txn_date
+        # Credited whether or not this pass changed the row. A trashed row is not: crediting it would make
+        # a rule whose only recent matches are in the trash read as recently used, which is the judgement
+        # the cleanup window and the stale-rule signal rest on.
+        rule_pass.rules.credit(plan.result, txn["date"] if txn["trashed_at"] is None else None)
 
     if label_fallback_ids:
         # Deferred import: the label adoption is the import pipeline's own (it mints the Unassigned leaf a
@@ -895,7 +946,7 @@ def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] =
         from backend.routers.import_export.core import adopt_file_categories
 
         adopt_file_categories(conn, label_fallback_ids)
-    bump_rule_effect_dates(conn, effect_dates)
+    rule_pass.rules.save_credit(conn)
     # Deferred: `rule_conflicts` reads the rules through this module.
     from backend.services import rule_conflicts
 
@@ -904,60 +955,15 @@ def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] =
 
 
 def preview_recategorize_count(conn: sqlite3.Connection) -> int:
-    # The count on the rule-suggestions page's apply button: how many rows a run would change. It must
-    # mirror the real recategorize pass: the same rows, the same hand-edit decision, the same matching.
-    txns = _recategorize_candidates(conn, None, f"""
-               t.id,
-               t.merchant_name,
-               t.display_name,
-               t.raw_name,
-               t.amount,
-               {joined_group_owner_sql()} AS owner_id,
-               t.account_id,
-               COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
-               t.category_id,
-               t.category_source,
-               t.category_overridden,
-               t.display_name_source,
-               t.import_evidence_json,
-               COALESCE(p.type, a.type) AS effective_account_type""")
-
-    rules = load_categorization_rules(conn)
-    prepared_rules = PreparedRules(rules)
-    rule_tags_by_id = load_rule_tags_by_id(conn)
-    tag_rows_by_txn = load_rule_tag_sync_rows(conn)
-    needs_source_text = any(rule["match_source_text"] for rule in rules)
+    """The count on the rule-suggestions page's apply button: how many rows a default (retain) run of
+    `recategorize_all` would change, decided by the same per-row plan."""
+    rule_pass = _RecategorizePass(conn, retain_unmatched=True)
     pending = 0
-    for txn in txns:
-        source_text = source_match_text_from_json(txn["import_evidence_json"]) if needs_source_text else None
-        result = categorize_transaction(
-            txn["merchant_name"], txn["raw_name"], txn["amount"], conn,
-            owner_id=txn["owner_id"],
-            account_id=txn["account_id"],
-            effective_account_id=txn["effective_account_id"],
-            effective_account_type=txn["effective_account_type"],
-            rules=prepared_rules,
-            rule_tags_by_id=rule_tags_by_id,
-            source_text=source_text,
-        )
-        effects = decide_rule_effects(result, hand_edit_protection(
-            txn["category_source"], txn["category_overridden"], txn["display_name_source"]))
-        matched_tag_ids = result.get("tag_ids", []) if isinstance(result, dict) else []
-        name_effects = rule_scalar_effects(effects, fallback_name=txn["merchant_name"] or txn["raw_name"])
-        current_name = txn["display_name"] or txn["merchant_name"] or txn["raw_name"]
-        display_name_changed = name_effects["renamed_by_rule"] and name_effects["display_name"] != current_name
-        # Mirror the pass's default (retain): a no-match row does not change category, and rule-tags are
-        # additive (a no-longer-matched tag is not removed), so only a real set/change is counted.
-        category_would_change = effects.category_id is not None and effects.category_id != txn["category_id"]
-        existing_rule_tags = {tid for tid, row in tag_rows_by_txn.get(txn["id"], {}).items() if row["rule_present"]}
-        tag_target = existing_rule_tags | {str(t) for t in matched_tag_ids if t}
-        if (
-            category_would_change
-            or display_name_changed
-            or would_sync_rule_tags_change(conn, txn["id"], tag_target, existing_rows=tag_rows_by_txn.get(txn["id"], {}))
-        ):
+    for txn in _recategorize_candidates(conn, None):
+        plan = rule_pass.plan(txn)
+        if plan.changed or would_sync_rule_tags_change(
+                conn, txn["id"], plan.tag_target, existing_rows=rule_pass.tag_rows_by_txn.get(txn["id"], {})):
             pending += 1
-
     return pending
 
 

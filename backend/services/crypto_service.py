@@ -34,6 +34,17 @@ key the server always held — so the server could always decrypt at rest, and a
 leaked token set. There is no `off`/plaintext path and no master-key fallback: the vault is the only
 custody. Any ciphertext written under the old model is unrecoverable here by design (a clean break —
 a live connection simply re-links).
+
+**Every function here that changes vault state is laid out so its order can be checked by reading it.**
+All of its refusals come first: whose secret it is, the secret itself, whether access was granted, the
+strength of a new passphrase. Then its writes, then the session it updates (the unlock cache, the proof
+stamp). A function acting on a credential takes the caller's user id and refuses someone else's before
+opening anything. A helper keeps the same order, and one that writes never refuses, so a caller's order is
+never hidden inside one: building a slot, which can refuse, is `_compose_slot`, and storing it is
+`_store_slot`; the writes an unlock makes are gathered in `_keep_slot_current`. Where an operation runs in phases that can fail between
+them (`rotate_dek`, `remove_vault_member`, `_retire_vault`), its docstring says why each point is safe to
+stop at. New code follows this layout, and code that does not is a review finding: the layout is what
+lets a reader confirm a refused request left nothing behind without opening every helper it calls.
 """
 
 import base64
@@ -67,7 +78,7 @@ from backend.db.database import get_db
 #
 # Each slot stores the parameters it was written with, so these can be raised without stranding anything:
 # a passphrase slot written under older ones (including the scrypt slots that predate Argon2id) still
-# opens, and is rewrapped under these the next time its passphrase is typed (`_unlock_with_slot`). The
+# opens, and is rewrapped under these the next time its passphrase is typed (`_keep_slot_current`). The
 # review that keeps them current is in `docs/releasing.md`.
 ARGON2_TIME_COST = 3
 ARGON2_LANES = 4
@@ -160,6 +171,24 @@ class ProofRequired(Exception):
     passphrase or a passkey again — which is why this carries its own type all the way to its own HTTP
     code rather than reusing the locked one.
     """
+
+
+class PasskeyOfAnotherUser(Exception):
+    """The passkey presented is registered to a different user than the one asking.
+
+    Raised before the slot is opened, so a refused request has changed nothing: not the owner's cached
+    unlock, not their proof window, and not the passphrase a passkey can replace. Its own type because
+    the endpoints answer it with 403 — the passkey is genuine, it just isn't the caller's to use."""
+
+
+def _own_passkey_slot(user_id: str, credential_id: str) -> dict:
+    """The caller's slot for this credential, refusing one registered to someone else."""
+    slot = cdb.get_vault_slot_by_credential(credential_id)
+    if not slot:
+        raise VaultLocked("that passkey is not registered with this vault")
+    if slot["user_id"] != user_id:
+        raise PasskeyOfAnotherUser("that passkey belongs to a different user")
+    return slot
 
 
 class IncorrectSecret(ValueError):
@@ -350,8 +379,8 @@ _proved_at: dict[tuple[str, str | None], float] = {}
 def _stamp_proof(user_id: str) -> None:
     """Record that this user has just presented an unlock secret.
 
-    Called only from the four places one is actually verified — `unlock`, `unlock_with_passkey`,
-    `change_passphrase`, `recover_with_code`. Never from a cache read, and never from an operation that
+    Called only from the five places one is actually verified — `unlock`, `unlock_with_passkey`,
+    `change_passphrase`, `recover_with_code`, `set_passphrase_with_passkey`. Never from a cache read, and never from an operation that
     merely *uses* the DEK.
     """
     with _unlock_lock:
@@ -525,7 +554,7 @@ def is_unlocked(user_id: str) -> bool:
 def ready_for_production() -> bool:
     """Every slot in the vault meets the passphrase floor, so the DEK is not recoverable through a weak wrap.
 
-    `_write_slot` refuses to write a weak passphrase, but a slot can still fall below the floor later: the
+    `_compose_slot` refuses to build a weak passphrase slot, but a slot can still fall below the floor later: the
     rule tightens, and a passphrase is re-judged under it each time it is typed
     (`_bring_passphrase_slot_current`). It is also the *invariant* against a future slot **type** — a
     method that reintroduced a weak wrap would be invisible to a check that only ran when the passphrase
@@ -595,7 +624,7 @@ def require_deks(user_id: str) -> list[bytes]:
 # --- Slot lifecycle (set / unlock / change) ------------------------------------------------------
 
 # The slot methods whose secret is *typed by a person* and therefore stretched, each carrying its own
-# KDF parameters. Named once because two places must agree about it forever: `_write_slot`, which
+# KDF parameters. Named once because two places must agree about it forever: `_compose_slot`, which
 # decides whether to mint a salt, and `_slot_kek`, which decides how to derive. A passkey is the
 # exception either way — its PRF output is already uniform key material.
 #
@@ -645,17 +674,20 @@ def _open_slot(slot: dict, secret: str, *, user_id: str) -> tuple[bytes | None, 
     return private_key, deks
 
 
-def _write_slot(
+def _compose_slot(
     user_id: str, *, method: str, secret: str, dek: bytes | None,
     slot_id: str | None = None, label: str | None = None,
     credential_id: str | None = None, prf_salt: str | None = None, rp_id: str | None = None,
     private_key: bytes | None = None, replaces_access: bool = False,
-) -> str:
-    """Write one format-2 slot. `dek=None` leaves it pending a grant.
+) -> dict:
+    """Build one format-2 slot row for `_store_slot`, writing nothing. `dek=None` leaves it pending a grant.
 
-    Every slot in the system is written through here, which is why the passphrase floor is enforced
-    here too: a check on each caller would have to be remembered on the next one, and the one that got
-    missed would be the hole. A slot that gets past it is recorded as meeting the current rule.
+    Every slot in the system is built here, which is why the passphrase floor is enforced here too: a
+    check on each caller would have to be remembered on the next one, and the one that got missed would
+    be the hole. A slot that gets past it is recorded as meeting the current rule.
+
+    Kept apart from the write so a caller's refusals, this one included, visibly come before it changes
+    anything.
     """
     # The floor is a *passphrase* policy, not a KDF one: a recovery code is generated to a fixed entropy
     # by `generate_recovery_code` and has no user-chosen weakness to guard against, and a passkey's secret
@@ -681,8 +713,8 @@ def _write_slot(
     public_key = X25519PrivateKey.from_private_bytes(private_key).public_key().public_bytes(
         Encoding.Raw, PublicFormat.Raw
     )
-    return cdb.upsert_vault_slot(
-        user_id,
+    return dict(
+        user_id=user_id,
         method=method,
         slot_id=slot_id,
         label=label,
@@ -699,6 +731,11 @@ def _write_slot(
         strength_basis=STRENGTH_BASIS,
         replaces_access=replaces_access,
     )
+
+
+def _store_slot(row: dict) -> str:
+    """Write a slot built by `_compose_slot`. Returns its id."""
+    return cdb.upsert_vault_slot(**row)
 
 
 def _rewrap_private_key(slot: dict, secret: str, private_key: bytes, *, user_id: str, keeps_secret: bool,
@@ -751,7 +788,9 @@ def set_passphrase(user_id: str, passphrase: str) -> None:
     else:
         dek = None
 
-    _write_slot(user_id, method="passphrase", secret=passphrase, dek=dek, slot_id=existing["id"] if existing else None)
+    _store_slot(_compose_slot(
+        user_id, method="passphrase", secret=passphrase, dek=dek, slot_id=existing["id"] if existing else None,
+    ))
     # Choosing the secret counts as presenting it — otherwise setting up a vault and immediately adding
     # a passkey would ask for the passphrase that was typed seconds earlier. Safe in both surviving
     # branches: one has no existing access to escalate from, the other writes a slot that opens nothing
@@ -774,16 +813,17 @@ def change_passphrase(user_id: str, old_passphrase: str, new_passphrase: str) ->
     if not slot:
         raise VaultLocked("no passphrase is set for this user")
     private_key, deks = _open_slot(slot, old_passphrase, user_id=user_id)  # verifies the old passphrase
-    _stamp_proof(user_id)
     if slot["format"] == 1:
         # No keypair to rewrap yet — the change is also the conversion.
-        _write_slot(
+        new_slot = _compose_slot(
             user_id, method="passphrase", secret=new_passphrase, dek=deks[0] if deks else None,
             slot_id=slot["id"],
         )
+        _store_slot(new_slot)
     else:
         _require_strong(new_passphrase)
         _rewrap_private_key(slot, new_passphrase, private_key, user_id=user_id, keeps_secret=False)
+    _stamp_proof(user_id)
     if deks:
         _cache_put(user_id, deks)
 
@@ -829,20 +869,40 @@ def unlock(user_id: str, passphrase: str) -> bytes:
     return _unlock_with_slot(slot, passphrase, user_id=user_id)
 
 
-def _unlock_with_slot(slot: dict, secret: str, *, user_id: str) -> bytes:
+def _unlock_with_slot(slot: dict, secret: str, *, user_id: str, rp_id: str | None = None) -> bytes:
+    """Open a slot, keep it current, and hold its DEK for this session. Returns the DEK.
+
+    The choke point both unlock paths pass through, so a passphrase and a passkey ceremony stamp proof
+    identically and neither can be forgotten separately."""
     private_key, deks = _open_slot(slot, secret, user_id=user_id)
     if not deks:
         raise VaultAccessPending("vault access has not been granted for this user yet")
+
+    _keep_slot_current(slot, secret, private_key, deks[0], user_id=user_id, rp_id=rp_id)
+    _cache_put(user_id, deks)
+    _stamp_proof(user_id)
+    return deks[0]
+
+
+def _keep_slot_current(slot: dict, secret: str, private_key: bytes | None, dek: bytes, *, user_id: str,
+                       rp_id: str | None) -> None:
+    """Bring a slot just opened up to today's rules. Writes only, and never refuses.
+
+    Unlock is the one moment the secret is in hand, so it is when a slot can be changed in ways that need
+    it. None of these changes who can open the vault or what the slot opens:
+
+    - a legacy format-1 slot is converted to a keypair slot (`_upgrade_slot_to_keypair`);
+    - a passphrase slot is rewrapped under the current KDF and its strength verdict re-taken
+      (`_bring_passphrase_slot_current`);
+    - a passkey slot records the host name the ceremony just proved it answers at (`rp_id`).
+    """
     if slot["format"] == 1:
-        private_key = _upgrade_slot_to_keypair(slot, secret, deks[0], user_id=user_id)
+        private_key = _upgrade_slot_to_keypair(slot, secret, dek, user_id=user_id)
         slot = cdb.get_vault_slot_by_id(slot["id"])
     if slot["method"] == "passphrase":
         _bring_passphrase_slot_current(slot, secret, private_key, user_id=user_id)
-    _cache_put(user_id, deks)
-    # The choke point both unlock paths pass through, so a passphrase and a passkey ceremony stamp
-    # proof identically and neither can be forgotten separately.
-    _stamp_proof(user_id)
-    return deks[0]
+    if rp_id and slot["rp_id"] != rp_id:
+        cdb.set_vault_slot_rp_id(slot["id"], rp_id)
 
 
 def _bring_passphrase_slot_current(slot: dict, passphrase: str, private_key: bytes, *, user_id: str) -> None:
@@ -1566,7 +1626,7 @@ def rotate_dek(user_id: str, *, reason: str) -> dict:
 # the slot is self-verifying. Checking a signature on top would mean storing credential public keys and
 # running challenge state to prove something already proven, and would pull in a WebAuthn library to do
 # it. What the browser must genuinely provide is a secure context, which is a transport question and is
-# enforced where transport is known (see `routers/auth.py`).
+# enforced where transport is known (see `routers/vault.py`).
 
 def new_passkey_salt() -> str:
     """A fresh PRF input for a registration about to happen.
@@ -1608,32 +1668,26 @@ def register_passkey_slot(user_id: str, *, credential_id: str, prf_output: str,
         require_recent_proof(user_id)
     else:
         dek = None
-    slot_id = _write_slot(
+    slot_id = _store_slot(_compose_slot(
         user_id, method="passkey", secret=prf_output, dek=dek,
         label=(label or "").strip() or "Passkey", credential_id=credential_id, prf_salt=prf_salt,
         rp_id=rp_id,
-    )
+    ))
     return {"slot_id": slot_id, "pending": dek is None}
 
 
-def unlock_with_passkey(credential_id: str, prf_output: str, *, rp_id: str | None = None) -> tuple[str, bytes]:
-    """Open the vault from a passkey ceremony. Returns `(user_id, dek)` — the credential identifies the
-    slot, so the caller does not have to be told which user it belongs to.
+def unlock_with_passkey(user_id: str, credential_id: str, prf_output: str, *, rp_id: str | None = None) -> bytes:
+    """Open this user's vault access from a passkey ceremony and return the DEK.
 
     `rp_id` is the host this ceremony ran under. A passkey answers only at the name it was registered
     for, so a ceremony that opened the slot proves this is that name, and a slot registered before the
-    name was recorded learns it here."""
-    slot = cdb.get_vault_slot_by_credential(credential_id)
-    if not slot:
-        raise VaultLocked("that passkey is not registered with this vault")
-    dek = _unlock_with_slot(slot, prf_output, user_id=slot["user_id"])
-    if rp_id and slot["rp_id"] != rp_id:
-        cdb.set_vault_slot_rp_id(slot["id"], rp_id)
-    return slot["user_id"], dek
+    name was recorded learns it (`_keep_slot_current`)."""
+    slot = _own_passkey_slot(user_id, credential_id)
+    return _unlock_with_slot(slot, prf_output, user_id=user_id, rp_id=rp_id)
 
 
-def set_passphrase_with_passkey(credential_id: str, prf_output: str, new_passphrase: str) -> str:
-    """Prove with a passkey and write the passphrase slot in the same request. Returns the user id.
+def set_passphrase_with_passkey(user_id: str, credential_id: str, prf_output: str, new_passphrase: str) -> None:
+    """Prove with one of this user's passkeys and write their passphrase slot in the same request.
 
     The passkey counterpart of `recover_with_code`, and one request for the same reason: the proof and
     the replacement travel together, so there is no window in which a ceremony has been spent and no
@@ -1649,25 +1703,20 @@ def set_passphrase_with_passkey(credential_id: str, prf_output: str, new_passphr
     """
     if not new_passphrase:
         raise ValueError("a new passphrase is required")
-    slot = cdb.get_vault_slot_by_credential(credential_id)
-    if not slot:
-        raise VaultLocked("that passkey is not registered with this vault")
-    user_id = slot["user_id"]
+    slot = _own_passkey_slot(user_id, credential_id)
 
     _, deks = _open_slot(slot, prf_output, user_id=user_id)  # ValueError when the PRF output is wrong
     if not deks:
         raise VaultAccessPending("vault access has not been granted for this passkey yet")
-    _stamp_proof(user_id)
-
-    # Before any write, so a passphrase below the floor is refused with the old slot untouched and the
-    # attempt simply repeatable — the same ordering property that makes a single recovery code safe.
     existing = cdb.get_vault_slot(user_id, "passphrase")
-    _write_slot(
+    new_slot = _compose_slot(  # refuses a passphrase below the floor
         user_id, method="passphrase", secret=new_passphrase, dek=deks[0],
         slot_id=existing["id"] if existing else None,
     )
+
+    _store_slot(new_slot)
+    _stamp_proof(user_id)
     _cache_put(user_id, deks)
-    return user_id
 
 
 def request_reenrolment(user_id: str, new_passphrase: str) -> dict:
@@ -1697,11 +1746,11 @@ def request_reenrolment(user_id: str, new_passphrase: str) -> dict:
         )
 
     existing = cdb.get_vault_slot(user_id, "passphrase")
-    _write_slot(
+    _store_slot(_compose_slot(
         user_id, method="passphrase", secret=new_passphrase, dek=None,
         slot_id=existing["id"] if existing else None,
         replaces_access=True,
-    )
+    ))
     # The old wrapping is gone either way; dropping every cached DEK keeps each session honest about it.
     lock_everywhere(user_id)
     return {"pending": True}
@@ -1817,7 +1866,7 @@ def issue_recovery_code(user_id: str) -> str:
     dek = require_dek(user_id)
     require_recent_proof(user_id)  # after the DEK, so a locked vault reports itself as locked
     code = generate_recovery_code()
-    _write_slot(user_id, method="recovery", secret=normalize_recovery_code(code), dek=dek)
+    _store_slot(_compose_slot(user_id, method="recovery", secret=normalize_recovery_code(code), dek=dek))
     return code
 
 
@@ -1839,20 +1888,21 @@ def recover_with_code(user_id: str, code: str, new_passphrase: str) -> str:
         raise VaultLocked("no recovery code has been issued for this user")
 
     _, deks = _open_slot(slot, normalize_recovery_code(code), user_id=user_id)  # ValueError on a wrong code
-    _stamp_proof(user_id)
     if not deks:
         # A recovery slot is only ever written with the DEK in hand, so this is a corrupted row rather
         # than the pending-enrollment state the same shape means on a passphrase slot.
         raise VaultLocked("this recovery code no longer carries the workspace key")
-
-    # Before the deletion below, and the reason a failed step here is harmless: a weak passphrase raises
-    # out of `_write_slot` having written nothing, leaving the code live and the attempt repeatable.
     existing = cdb.get_vault_slot(user_id, "passphrase")
-    _write_slot(
+    new_slot = _compose_slot(  # refuses a passphrase below the floor, leaving the code live
         user_id, method="passphrase", secret=new_passphrase, dek=deks[0],
         slot_id=existing["id"] if existing else None,
     )
+
+    # The replacement is stored before the code is spent, so an interruption between the two leaves both
+    # working rather than neither.
+    _store_slot(new_slot)
     cdb.delete_vault_slot(slot["id"])
+    _stamp_proof(user_id)  # before the reissue, which asks for recent proof
     _cache_put(user_id, deks)
     return issue_recovery_code(user_id)
 

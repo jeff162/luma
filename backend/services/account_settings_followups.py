@@ -10,7 +10,8 @@ reads account type, owner and wallet match text). A later edit to those settings
 ingest will revisit the rows. Every write that changes an account's type, owner or match text calls `settle_account_change` once it has
 committed, and every stored result that reads those settings is brought up to date here — so a new one is
 added in this one place rather than at each settings write. A result worked out when read (account groups,
-the owner lens) needs nothing here.
+the owner lens) needs nothing here. Merging or detaching an account calls it too when the account's group
+owner changes, since a row's owner is its group's (`docs/data-model.md` → *Owners*).
 
 **Wallet pairing runs first**, so a pairing the change releases has its row's category restored before the
 rules see it, and a pairing the change makes has its bank row excluded before the rules would recategorize

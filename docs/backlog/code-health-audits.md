@@ -6,8 +6,8 @@ Three passes to repeat every so often. None changes what users see:
 
 - **Duplicated code.** Find places where one small change has to be made in many near-identical spots,
   and merge them before they drift apart.
-- **Docs against code.** Check that the code actually does what a topic doc claims, claim by claim, and
-  fix whichever side is wrong.
+- **Docs against code.** Check that the code actually does what a topic doc claims, claim by claim: a
+  passage that only retells the code is cut, and a broken goal or contract is a question for the user.
 - **Recomputed on every request.** Find what is worked out afresh on each page load or mutation at a cost
   that grows with the ledger, and decide for each whether it should be stored instead.
 
@@ -15,9 +15,9 @@ Three passes to repeat every so often. None changes what users see:
 
 | Audit | Next scope |
 | --- | --- |
-| [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | the **backend**; the frontend has had one pass |
-| [Doc conformance](#doc-conformance) (does the code do what a doc says) | **`architecture.md`**, whose cross-subsystem contracts have never had one; `data-model.md` is fully covered |
-| [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | never run; the **page-load reads** first |
+| [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | each side has had two passes; next, whichever has changed more since |
+| [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on each reference doc once it has had its [documentation review](documentation-review.md), so no claim is checked that the review would cut; `architecture.md` is ready for it, scoped under [The second pass on `architecture.md`](#the-second-pass-on-architecturemd) |
+| [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | the page-load reads, `/tasks`, the background catch-up and the passes after an import or a sync are done, and so is the Balances frame, whose history is cached; their verdicts are in `scale-and-limits.md`, and the next scope is not chosen yet |
 
 Verify each change with `cd frontend && npm run lint` and `npm run build`, plus
 `backend/venv/bin/python -m pytest backend/tests` for backend changes.
@@ -39,25 +39,55 @@ rule of three and divergence risk decide most cases (`docs/collaboration-notes.m
 Preferences*). The output is "do it" or "leave it" for each candidate, not raw hits, and a deliberate
 "leave it" is worth recording here.
 
-### Backend: likely candidates
+### Backend: left alone on purpose
 
-Repeated SQL filter and `WHERE` assembly, per-endpoint serialization shapes, and the tag and category
-chokepoints.
+From two passes. Literal copy-paste is low: the second (jscpd: 34 clones, 0.33% of about 80,000 lines)
+merged the category delete and its preview's refusals, the batch and data-source money-movement applies,
+and the batch and profile imported-category settings updates. jscpd skips a file over 1,000 lines by
+default, which is every large router and service here, so run it with `--max-lines 100000 --max-size
+20mb`. The splits of oversized functions and modules were a separate pass: `run_import_parsed` is now
+split into phases, as the sync path was. Each of these was judged not worth a helper or a split:
+
+- **The 423 `vault_locked` refusal**, about fifteen sites in five routers, each with its own message. It is
+  one instance of the `{code, message}` detail used across the routers, and a shared helper could not
+  live in `routers/vault.py`, which `backup.py` cannot import without a cycle through `auth.py`.
+- **Two copies, each of which would be a third-copy extraction:** the rule-finding panels' rules map
+  (overlaps, range drift); the order-keeping id de-dupe in `purchase_links.py` and `reimbursements.py`.
+- **The summary endpoints' repeated scope parameters** (month, date range, account, facets, amount). They
+  are the endpoints' signatures; bundling them into a dependency would change every direct caller.
+- **One-line repeats that differ slightly at each site:** "Transaction not found" lookups, loads of a
+  batch's saved import settings, the refusal-message extraction in `watch.py`, the duplicate-candidate
+  dicts, and the Tasks link dicts.
+- **`init_db` (about 1,300 lines) and `load_demo_data` (about 540).** Long, but one is a schema script and
+  the other a straight-line demo builder. Splitting them buys little.
+- **`routers/import_export/core.py` as a whole.** `architecture.md` → *Module layout* explains why the
+  import logic stays together. Batch history and account grouping could leave it.
 
 ### Frontend: candidates left open, each with its trigger
+
+From two passes. The second (jscpd: 53 clones, 1.25% of lines) merged the detail panels' trend section
+and total footer, the header of the minimizable reports, and the Settings list sections, and replaced
+the per-surface category and tag fetches with one shared list each (`lib/referenceLists.js`).
 
 - **Row-patch idiom.** `setX(prev => prev.map(t => t.id === id ? { ...t, … } : t))` appears about ten
   times across seven files. A tiny `updateById(list, id, patch)` would do, but each site is already one
   line and some differ. Extract opportunistically.
+- **Two copies, each of which would be a third-copy extraction:** the duplicate report's `ConflictSetCard`
+  and its Settled header; the inline pill rename in `TagsDialog` and the backup recipients, which differ
+  in whether a save can fail; the sync log's `EventRow` and `SyncRow`.
+- **`CategoryImportWorkspace`'s Minimize** sits in a different button group from the other report
+  headers, so `ReportPanelHeader` does not fit it.
+- **`AccountSecuritySection`'s literal `#ef4444`**, the one hard-coded danger colour; change it when the
+  file is open.
 - **The four drill detail panels** (`CategoryDetail` / `AccountDetail` / `PeriodDetail` / `TagDetail`)
   share a trend chart, drill list, child `TransactionDetail` and bulk skeleton, and `detailShared.jsx`
   already factors the chrome, paging and range. A full merge has high divergence risk (AccountDetail's
   source-account column and filter are different). Keep extracting into `detailShared.jsx` instead of a
   mega-component.
-- **Reference-data fetch.** `useState(null)` plus a cancelled-flag `getX()` effect for a whole-list
-  lookup (categories, accounts, owners) in `FilterBar`, `Accounts`, `AmazonImportDialog` and several
-  pages. Only tags have a cache (`useTags`). Add a `useTags`-style hook for an entity when another surface
-  starts refetching it.
+- **Reference-data fetch for accounts and owners.** Categories and tags are shared lists now; accounts
+  and owners are still fetched per surface (`FilterBar` and several pages). Give one a list from
+  `createReferenceList`, with a source table added to `reference_epoch`, when another surface starts
+  refetching it.
 - **Dismiss, undo toast and a "N dismissed" list**, on Recurring signals and Tasks. The storage differs by
   design, so only the presentation would unify. Extract the row / footer / toast trio if a third surface
   grows one.
@@ -67,20 +97,13 @@ chokepoints.
   around it is duplicated. Extract the row when a third source of accounts needs mapping, or when the two
   grids start to drift in what a row offers.
 
-### `useTags()` consumers not migrated
+### Fetches of the category and tag lists left on purpose
 
-The shared `useTags()` hook (`frontend/src/lib/useTags.js`) caches the tag list. These still fetch their
-own:
-
-- `TransactionRow.jsx` `TransactionAmountCell`: **leave it.** It is per row, and a subscribing hook there
-  would mean thousands of listeners; its lazy fetch on open is right.
-- `FilterBar.jsx`: fetches tags with the rest of its reference data (see *Reference-data fetch* above).
-- `pages/Accounts.jsx`, `pages/ImportRuleSuggestions.jsx`: fetch tags inside a page-init `Promise.all`
-  (ImportRuleSuggestions also refetches after rule actions). Migrate only if it simplifies.
-- `pages/Categories.jsx`, `components/TagsDialog.jsx`: each manages its own list and calls
-  `invalidateTags()` after an edit. Migratable, lower value.
-- `components/TransactionDetail.jsx`: has a `providedAvailableTags` override from the host, so a
-  migration has to serve both the fed and self-fetched cases. Worth doing; just more branches.
+- `TransactionRow.jsx` `TransactionAmountCell` fetches tags lazily on open: it is per row, and a
+  subscribing hook there would mean thousands of listeners.
+- `TagsDialog` loads its own list: it is the tag manager, and its edits move `reference_epoch` anyway.
+- `lib/savedFilters.js` asks the server whether a saved filter's categories and tags still exist, so it
+  reads the tables rather than a cache.
 
 ## Doc conformance
 
@@ -89,15 +112,23 @@ than hunting for bugs directly. It matters most for a doc whose statements are i
 code has quietly stopped keeping means wrong numbers or a wrong relationship between transactions, with
 nothing to notice it.
 
-Findings are fixed, or folded back into the doc as corrections, in the same pass. The point is that the
-doc and the code agree afterwards, so there is no standing finding list to carry.
+**Only a statement of intent is checked.** A doc earns its text with the goal, a concern, a decision about
+behavior, a contract or invariant, or a design pattern and why it helps
+([`documentation-review.md`](documentation-review.md)).
+A passage that only retells the code (names walked through in order, column lists, counts, thresholds,
+which stage does a step) is not checked: it is cut, or moved to a comment at the code site once the code
+and its callers are confirmed to agree with it.
+
+**Mismatches go to the user, collected and asked once** (`AGENTS.md` → *When the docs and the code
+disagree*), and the agreed fixes are made in the same pass. The point is that the doc and the code agree
+afterwards, so there is no standing finding list to carry.
 
 ### The method
 
 Per claim, one of five verdicts: **ENFORCED** (name the schema constraint, the validation, or the one
 code path that writes the field), **CONVENTION ONLY** (true today; name the write paths that could break
 it), **VIOLATED** (name the path, the inputs and what ends up in the database), **DOC STALE** (the code
-moved on), **UNVERIFIABLE** (say what would settle it).
+moved on from a stated goal or contract; ask which side to keep), **UNVERIFIABLE** (say what would settle it).
 
 - **Rank by what corrupts silently.** VIOLATED before DOC STALE before CONVENTION ONLY, and within those,
   fields where a wrong value changes a total or a cross-transaction relationship without an error.
@@ -106,6 +137,11 @@ moved on), **UNVERIFIABLE** (say what would settle it).
   opinion about the code.
 - **Never infer from a name.** Build the fixture and run it; that is what separates a real defect from
   several that look identical on a reading.
+- **A claim about every route is checked over every route.** A syntax-tree walk of the routers finds
+  shapes (an `async def` that works on the event loop, a swallowed exception on a caller's connection),
+  and tracing each connection while every GET route runs against the demo ledger settles a claim about
+  what a request does with the write lock (`backend/tests/test_read_path_write_lock.py` does this for the
+  read-path rule, and its tracer is the one to reuse).
 
 ### Where defects turn up
 
@@ -132,6 +168,21 @@ moved on), **UNVERIFIABLE** (say what would settle it).
 - **The tree moves under a long audit.** Re-grep every doc and code line number against the current tree
   before acting on a finding list, and re-read `git log`.
 
+### The second pass on `architecture.md`
+
+Its documentation review rewrote it as intent, so nearly every passage is a claim to check.
+
+- **Order by what corrupts silently:** *Database concurrency* (the write lock, commits per page, an
+  expression in a predicate needing an index on that expression), *Data flow*, *Rules and
+  categorization*, *Duplicate detection* and *Mapping-time distinctness*, the *Amazon order import
+  contract*, *The two databases, and what separates them*, and the data-provider seam. The cross-platform
+  and packaging sections last, mostly a tally of ENFORCED claims.
+- **Check the claims about every route or query mechanically:** the read-path lock rule with the tracer in
+  `test_read_path_write_lock.py`, and the predicate rule by walking the backend's SQL for a function
+  around an indexed column (`julianday(…)`, `ROUND(…)`) with no index on that expression.
+- **A decision another doc owns** (the vault and transport belong to `security-model.md`) is checked only
+  for citing its home.
+
 ## Recomputation at volume
 
 Much of the app derives on read rather than storing: a recurring finding, an account group or the owner
@@ -139,7 +190,7 @@ lens is worked out when asked for, because a stored copy would go stale with not
 (`architecture.md`). That is right where the cost is small or follows use. It goes wrong where the cost
 grows with the ledger and is paid on every page load for an answer that rarely changes; the balance
 history was one, for its flag and for the Balances frame, and is now cached (`scale-and-limits.md` →
-*Balance history is read whole once per change*). Nobody has swept for the rest.
+*Balance history is read whole once per change*).
 
 ### How to run it
 
@@ -153,12 +204,37 @@ history was one, for its flag and for the Balances frame, and is now cached (`sc
 - **Classify each.** Constant or following use: leave it. Growing with the ledger, but the answer
   changes with most edits: leave it, as the Tasks checks are (`scale-and-limits.md`). Growing with the
   ledger, and the answer rarely changes: cache it behind a column-scoped epoch, the `rule_reach_epoch` and
-  `balance_history_epoch` pattern (`db/database.py`), whose triggers watch only the columns the answer
+  `balance_history_epoch` pattern (`db/epochs.py`), whose triggers watch only the columns the answer
   reads, so no write site has to remember to clear it.
 - **Record the verdict** in `scale-and-limits.md` beside the existing sections, a deliberate "leave it"
   included, since an unrecorded one gets investigated again.
 
-### Known candidates
+What the page-load sweep showed about running it:
 
-- **The Dashboard's Balances frame** reads every group's balance history on each request; the options are
-  in `scale-and-limits.md`.
+- **A copy of a real ledger must not watch folders.** A watched folder's purge setting can delete the
+  user's files, so check that every profile on the copy has watching off before starting a server on
+  it, and don't call the watch scan. A copy cannot sync either, since its vault is not open.
+- **Time in process where possible.** A script that imports `backend.load_env_file` first, with
+  `LUMA_ENV_FILE` pointing at an env file whose `DATA_DIR` is the copy, can call a route function or a
+  service directly. Assert that the resolved `DB_PATH` is the copy before doing anything; a script that
+  skips the import silently opens the default database. The dev server runs every page read twice under
+  React's StrictMode, which is not a finding.
+- **Find what an answer reads with SQLite's authorizer** (`conn.set_authorizer`), not by reading the
+  code. It reports every table and column the statements touch, which is what a column-scoped epoch has
+  to list; a traceback in the callback shows which reads are only for display.
+- **Compare old and new output under a fixed `PYTHONHASHSEED`.** Some outputs follow a set's iteration
+  order, which changes between processes. Run the code before the change from `git archive HEAD backend`
+  unpacked elsewhere, against a second copy of the same database.
+- **A cost that grows where the logic is windowed is a query plan.** Compare `EXPLAIN QUERY PLAN` on the
+  two copies before reading the code: the transfer ties grew fourfold over rows outside their window
+  because the planner had switched indexes, misled by sampled statistics.
+- **The larger ledger that worked** repeats every row nine times, each copy shifted back 13 years, then
+  runs `ANALYZE`. Repeating rows a few days apart makes near-identical charges the real ledger never
+  has, and stalled the Amazon matcher (the risk recorded in `scale-and-limits.md` → *The Tasks list is
+  recomputed on every mutation*). Copy the import batches, splits, links and link members with the rows,
+  under mapped ids: with the batches shared, each batch holds ten times its rows and per-batch costs read
+  wrong, and without the links the wallet rows have no pairings. Judged pairs (`suspect_pair_distinct`)
+  are not copied, so a duplicate scan on it flags pairs the user has already dismissed.
+- **Profile a cost that grows faster than the ledger before classifying it.** `cProfile` sorted by own
+  time names the loop; in this sweep each superlinear cost was a loop over one set nested in a loop over
+  another (cards × rows, same-amount pairs across all history).

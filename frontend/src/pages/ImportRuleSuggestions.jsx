@@ -11,6 +11,8 @@ import { SETTLED_CONFLICT_TABLE_MIN_WIDTH } from '../components/importRuleSugges
 import { useBatchDetailPanels } from '../components/importExport/useBatchDetailPanels.jsx'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
 import { api } from '../lib/api.js'
+import { loadCategories, reloadCategories, useCategories } from '../lib/useCategories.js'
+import { useTags } from '../lib/useTags.js'
 import { txnMutations } from '../lib/txnMutations.js'
 import { useUserPreference } from '../lib/UserPreferencesContext.jsx'
 import { formatTimestamp } from '../lib/utils.js'
@@ -44,8 +46,8 @@ export default function ImportRuleSuggestions() {
       : `batch:${batchId}`
   const [owners, setOwners] = useState([])
   const [accounts, setAccounts] = useState([])
-  const [categories, setCategories] = useState([])
-  const [tags, setTags] = useState([])
+  const { categories, addCategory } = useCategories()
+  const { tags, addTag, reload: reloadTags } = useTags()
   const [batches, setBatches] = useState([])
   const [profiles, setProfiles] = useState([])
   const [loadingBatchContext, setLoadingBatchContext] = useState(true)
@@ -100,7 +102,7 @@ export default function ImportRuleSuggestions() {
   const reviewScope = useMemo(() => ({ batchId, profileId }), [batchId, profileId])
   const { openBatchDetail, panelsNode: batchDetailPanelsNode } = useBatchDetailPanels({
     categories,
-    onAddCategory: category => setCategories(prev => prev.some(existing => existing.id === category.id) ? prev : [...prev, category]),
+    onAddCategory: addCategory,
   })
 
   const batch = useMemo(
@@ -159,18 +161,15 @@ export default function ImportRuleSuggestions() {
     Promise.all([
       api.getOwners(),
       api.getAccounts(),
-      api.getCategories(),
       api.listBatches(),
       api.getImportProfiles(),
-      api.getTags(),
-    ]).then(([nextOwners, nextAccounts, nextCategories, nextBatches, nextProfiles, nextTags]) => {
+      loadCategories(),
+    ]).then(([nextOwners, nextAccounts, nextBatches, nextProfiles]) => {
       if (cancelled) return
       setOwners(nextOwners)
       setAccounts(nextAccounts)
-      setCategories(nextCategories)
       setBatches(nextBatches)
       setProfiles(nextProfiles)
-      setTags(nextTags || [])
     }).catch(err => {
       if (cancelled) return
       setBatchContextError(err.message || 'Unable to load import context.')
@@ -182,17 +181,6 @@ export default function ImportRuleSuggestions() {
     return () => { cancelled = true }
   }, [])
 
-  async function reloadCategories() {
-    const nextCategories = await api.getCategories()
-    setCategories(nextCategories)
-    return nextCategories
-  }
-
-  async function reloadTags() {
-    const nextTags = await api.getTags()
-    setTags(nextTags || [])
-    return nextTags || []
-  }
 
   useEffect(() => {
     setInitialSuggestionLoadComplete(false)
@@ -826,7 +814,7 @@ export default function ImportRuleSuggestions() {
                     owners={owners}
                     accounts={accounts}
                     tags={tags}
-                    onTagCreated={created => setTags(prev => (prev.some(tag => tag.id === created.id) ? prev : [...prev, created]))}
+                    onTagCreated={addTag}
                     onReloadTags={reloadTags}
                     onCategoriesChanged={reloadCategories}
                     onClearReviewedSuggestions={clearReviewedSuggestions}

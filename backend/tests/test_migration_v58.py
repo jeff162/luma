@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 from backend.db import database
+from backend.db import migrations
 
 
 class MigrationV58Tests(unittest.TestCase):
@@ -56,7 +57,7 @@ class MigrationV58Tests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _upgrade(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.conn.commit()
 
     def _rows(self):
@@ -76,7 +77,7 @@ class MigrationV58Tests(unittest.TestCase):
             "INSERT INTO document (id, txn_id, filename, mime_type, byte_size, sha256, created_at) "
             "VALUES ('d-stored', NULL, 'quote.pdf', 'application/pdf', 5, 'cc', '2026-09-03T10:00:00Z')"
         )
-        self.assertEqual(database.get_db_version(self.conn), database.CURRENT_VERSION)
+        self.assertEqual(migrations.get_db_version(self.conn), migrations.CURRENT_VERSION)
 
     def test_the_cascade_from_the_transaction_is_kept(self):
         self._upgrade()
@@ -106,7 +107,7 @@ class MigrationV58Tests(unittest.TestCase):
     def test_running_it_again_changes_nothing(self):
         self._upgrade()
         before = self._rows()
-        database.MIGRATIONS[58](self.conn)
+        migrations.MIGRATIONS[58](self.conn)
         self.assertEqual(self._rows(), before)
 
 

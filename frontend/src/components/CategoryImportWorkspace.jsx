@@ -9,6 +9,7 @@ import { Button, IconButton, SegmentedToggle } from './ui.jsx'
 import TransientTextInput from './TransientTextInput.jsx'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
 import { api } from '../lib/api.js'
+import { reloadCategories } from '../lib/useCategories.js'
 import {
   getSharedPillCornerRemoveButtonStyle,
   getSharedPillLabelStyle,
@@ -846,8 +847,8 @@ export default function CategoryImportWorkspace({
           await api.deleteCategory(item.liveCategoryId)
         }
       }
-      const refreshedCategories = await api.getCategories()
-      onCategoriesChanged?.(refreshedCategories)
+      await reloadCategories()
+      onCategoriesChanged?.()
       applySnapshotChange(next => {
         const childIds = new Set(target.items.map(item => item.childId))
         for (const sectionType of ['income', 'expense']) {

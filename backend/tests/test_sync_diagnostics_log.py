@@ -103,7 +103,7 @@ class SyncDiagnosticsLogTests(unittest.TestCase):
     # ---- helpers ---------------------------------------------------------
 
     @contextmanager
-    def _driven_sync(self, *, pages=None, adapter=None, connection_id=None):
+    def _driven_sync(self, *, pages=None, adapter=None, connection_id=None, adapter_error=None):
         """`run_sync` with the provider seam mocked and the clock pinned. Developer options are left at
         their default (off) throughout — that is the condition every assertion here depends on."""
         if adapter is None:
@@ -113,7 +113,7 @@ class SyncDiagnosticsLogTests(unittest.TestCase):
                 mock.patch.object(sync_module.crypto_service, "is_unlocked", return_value=True), \
                 mock.patch.object(sync_module.crypto_service, "decrypt_connection_credential", return_value="tok"), \
                 mock.patch.object(sync_module, "resolve_app_config", return_value={"client_id": "x", "secret": "y"}), \
-                mock.patch.object(sync_module, "get_adapter", return_value=adapter), \
+                mock.patch.object(sync_module, "get_adapter", return_value=adapter, side_effect=adapter_error), \
                 mock.patch.object(sync_module, "date", _FrozenDate):
             yield sync_module.run_sync(days=0, connection_id=connection_id or self.CONNECTION_ID,
                                        request=request)
@@ -205,6 +205,30 @@ class SyncDiagnosticsLogTests(unittest.TestCase):
         rows = self._log_rows()
         self.assertEqual(len(rows), 1)
         self.assertIn("provider exploded", rows[0]["error"])
+
+    def test_a_provider_with_no_app_credentials_is_recorded_and_skipped(self):
+        with mock.patch.object(sync_module, "resolve_app_config", return_value=None):
+            with self._use_db_path(), \
+                    mock.patch.object(sync_module.crypto_service, "is_unlocked", return_value=True), \
+                    mock.patch.object(sync_module, "get_adapter", return_value=_FakeAdapter()):
+                result = sync_module.run_sync(
+                    days=0, connection_id=self.CONNECTION_ID,
+                    request=SimpleNamespace(state=SimpleNamespace(user={"id": "u1"})))
+        self.assertEqual(result["added"], 0)
+        [row] = self._log_rows()
+        self.assertEqual(row["error"], "no configured app credentials")
+        with self._use_db_path(), get_db() as conn:
+            stored = conn.execute("SELECT last_sync_error FROM connection WHERE id = ?",
+                                  (self.CONNECTION_ID,)).fetchone()
+        self.assertEqual(stored["last_sync_error"], "This data provider has no configured app credentials.")
+
+    def test_a_connection_whose_provider_is_unknown_is_recorded_and_skipped(self):
+        from backend.services.providers import UnknownProviderError
+
+        with self._driven_sync(adapter_error=UnknownProviderError("no adapter registered for provider 'x'")):
+            pass
+        [row] = self._log_rows()
+        self.assertEqual(row["error"], "unknown provider: no adapter registered for provider 'x'")
 
     def test_what_the_provider_said_is_kept_beside_the_readable_error(self):
         # The row's error is the reworded message; the provider's own body rides in `detail`, for the
@@ -379,7 +403,12 @@ class SyncDiagnosticsLogTests(unittest.TestCase):
     def test_a_provider_that_states_currency_per_row_names_the_rows_not_the_account(self):
         # One foreign-currency charge in an otherwise dollar wallet. A per-transaction provider drops only
         # that row and the account keeps filling, so "held in GBP, so its transactions were not imported"
-        # — the account-level wording — told the user something false about everything else in it.
+        # — the account-level wording — told the user something false about everything else in it. The
+        # account is stated in dollars, as Plaid records it from its balances, so nothing about the account
+        # itself says a row was dropped.
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE connection_account SET provider_currency = 'USD' WHERE external_account_id = ?",
+                         (self.EXTERNAL_ACCOUNT_ID,))
         adapter = _FakeAdapter(pages=[{
             "added": [self._txn("usd-1")], "has_more": False, "update_status": _DONE,
             "unsupported_currency": {self.EXTERNAL_ACCOUNT_ID: "GBP"},
@@ -745,7 +774,7 @@ class SyncLogMigrationTests(unittest.TestCase):
     """
 
     def test_the_message_columns_are_added_to_an_existing_database(self):
-        from backend.db.database import MIGRATIONS
+        from backend.db.migrations import MIGRATIONS
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "pre-31.db"
@@ -779,7 +808,7 @@ class SyncLogMigrationTests(unittest.TestCase):
     def test_the_migration_skips_a_database_without_the_table(self):
         # Minimal hand-built fixtures exist in this suite; a migration that assumed the table would break
         # every one of them at import time.
-        from backend.db.database import MIGRATIONS
+        from backend.db.migrations import MIGRATIONS
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "bare.db"

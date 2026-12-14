@@ -2,14 +2,17 @@
 
 ## What it is
 
-Two small, unrelated fixes to do together:
+Three small, unrelated changes to do together:
 
 - **The import card's "rejected" count disagrees with the list it opens.** A card can say "3 rejected"
   and open a list of twelve.
 - **"Saving…"-style button labels that flash for an instant.** Some can go, where the screen already
   shows the result.
+- **The Stored documents dialog shows when each document was added, and can sort oldest first.** It is
+  where stored documents are cleaned up, and without the date an old leftover reads the same as
+  yesterday's receipt.
 
-**Where it stands:** not started, not urgent, and neither blocks other work. Verify with `cd frontend &&
+**Where it stands:** not started, not urgent, and none blocks other work. Verify with `cd frontend &&
 npm run lint` and the browser console on each page touched.
 
 ## The file card's *rejected* pill and the *Not imported* view count different sets
@@ -27,3 +30,10 @@ not a mechanical sweep: each site answers the question in [`../ui-patterns.md`](
 reports success.
 
 Find them with `grep -rn "? '[A-Z][a-z]*…'" frontend/src --include=*.jsx`.
+
+## Dates in the Stored documents dialog
+
+The list arrives newest first (`list_stored_documents`) with `created_at` already in each row, and the
+transaction editor's picker (`StoredDocumentPicker`) already shows the date; the dialog's list
+(`StoredDocumentsDialog` → `DocumentList`) does not. A document an Undo returned to the stored set keeps
+its original date (`../data-model.md` → *Attached documents*), so it sorts by when it was added.

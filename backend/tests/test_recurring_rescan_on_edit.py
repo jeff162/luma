@@ -41,6 +41,7 @@ from backend.routers.transactions import (
     override_category,
     update_merchant,
 )
+from backend.routers.recurring import SeriesUpdate, update_series
 from backend.routers.rules import apply_rule, delete_rule
 from backend.routers.tasks import _owed_rescan_task
 from backend.services import recurring_detection
@@ -344,6 +345,56 @@ class RecurringRescanOnEditTests(unittest.TestCase):
 
         self.assertEqual(self._members_of("Streamly"), 0, "the group they left is gone")
         self.assertEqual(self._members_of("Streamly Video"), 6, "and the group they joined has them")
+
+    def test_a_confirmed_series_follows_its_rows_through_a_rule_rename(self):
+        # Matched by its stored key, a confirmed series was left empty by a rename while the renamed rows
+        # were proposed again as a new, unconfirmed series.
+        ids = self._monthly(payee="Streamly", category="Misc", count=6, amount=-15.99)
+        self._scan()
+        series_id = self._series_id_of(ids[0])
+        with self._use_db_path():
+            with get_db() as conn:
+                conn.execute("UPDATE recurring_series SET confirmed = 1 WHERE id = ?", (series_id,))
+
+        rule_id = self._rule(keyword="streamly", clean_name="Streamly Video")
+        with self._use_db_path():
+            apply_rule(rule_id)
+            with get_db() as conn:
+                live = conn.execute("SELECT id FROM recurring_series WHERE status != 'suppressed'").fetchall()
+
+        self.assertEqual({self._series_id_of(i) for i in ids}, {series_id})
+        self.assertEqual([r["id"] for r in live], [series_id], "no second series under the new name")
+
+    def _rename_streamly_by_rule_after(self, edit):
+        """A confirmed Streamly series, `edit(series_id)` applied to it, then a rule renaming its charges."""
+        ids = self._monthly(payee="Streamly", category="Misc", count=6, amount=-15.99)
+        self._scan()
+        series_id = self._series_id_of(ids[0])
+        with self._use_db_path():
+            edit(series_id)
+            apply_rule(self._rule(keyword="streamly", clean_name="Streamly Video"))
+            with get_db() as conn:
+                return conn.execute("SELECT display_name FROM recurring_series WHERE id = ?",
+                                    (series_id,)).fetchone()["display_name"]
+
+    def test_a_confirmed_series_takes_the_name_its_charges_were_renamed_to(self):
+        def confirm(series_id):
+            with get_db() as conn:
+                conn.execute("UPDATE recurring_series SET confirmed = 1 WHERE id = ?", (series_id,))
+        self.assertEqual(self._rename_streamly_by_rule_after(confirm), "Streamly Video")
+
+    def test_a_series_name_the_user_typed_survives_a_rename_of_its_charges(self):
+        def rename(series_id):
+            update_series(series_id, SeriesUpdate(display_name="Family streaming"))
+        self.assertEqual(self._rename_streamly_by_rule_after(rename), "Family streaming")
+
+    def test_saving_a_series_with_its_name_unchanged_keeps_it_following(self):
+        def save_cadence(series_id):
+            with get_db() as conn:
+                name = conn.execute("SELECT display_name FROM recurring_series WHERE id = ?",
+                                    (series_id,)).fetchone()["display_name"]
+            update_series(series_id, SeriesUpdate(display_name=name, cadence="monthly"))
+        self.assertEqual(self._rename_streamly_by_rule_after(save_cadence), "Streamly Video")
 
     def test_trashing_a_rule_with_reconcile_rescans_the_rows_it_reverted(self):
         # Delete-with-reconcile recategorizes through `recategorize_all` directly rather than through the

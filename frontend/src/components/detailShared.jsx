@@ -31,7 +31,7 @@ import { CLICKABLE_CHART_EVENTS } from '../lib/chartInteraction.js'
 import { monthLabel } from '../lib/utils.js'
 import { useDeviceLayoutPreference, useOptionalUserPreference } from '../lib/UserPreferencesContext.jsx'
 import { formatSignedAxisTick, formatSignedMoneyAmount } from '../lib/moneyDisplay.js'
-import { DialogActions, getFloatingPanelSurfaceStyle, getFloatingPanelHeaderBackground, IconButton, SegmentedToggle } from './ui.jsx'
+import { DialogActions, getFloatingPanelSurfaceStyle, getFloatingPanelHeaderBackground, IconButton, SegmentedToggle, Spinner } from './ui.jsx'
 import { usePanelStackSlot } from '../contexts/PanelStackContext.jsx'
 import { isEditableTarget, useEscapeAction } from '../lib/uiInteractions.js'
 import { preventPressDefaults, trackPointer } from '../lib/pointerDrag.js'
@@ -665,6 +665,31 @@ function CustomTooltip({ active, payload, label }) {
       <div style={{ color: 'var(--muted)', marginBottom: 2 }}>{monthLabel(label)}</div>
       <div style={{ fontWeight: 600 }}>{formatSignedMoneyAmount(payload[0].value)}</div>
       <div style={{ fontSize: 11, color: 'var(--muted)' }}>{payload[0].payload.count} txns</div>
+    </div>
+  )
+}
+
+// The trend block a drill panel opens with: a spinner on the first load, a line saying the scope has no
+// history, or the chart.
+export function DetailTrendSection({ loading, trend, emptyMessage, selectedMonth, onSelectMonth, isMonthActive = null }) {
+  if (loading && trend.length === 0) return <Spinner />
+  if (trend.length === 0) {
+    return <div style={{ fontSize: 13, color: 'var(--muted)', padding: '16px 0' }}>{emptyMessage}</div>
+  }
+  return (
+    <DetailTrendChart trend={trend} selectedMonth={selectedMonth} onSelectMonth={onSelectMonth} isMonthActive={isMonthActive} />
+  )
+}
+
+// The strip under a drill panel's list that carries its count and total, closing the table's border.
+export function DetailListFooter({ children }) {
+  return (
+    <div style={{
+      padding: '8px 14px', fontSize: 13, fontWeight: 600, textAlign: 'right',
+      background: 'var(--surface2)', border: '1px solid var(--border)',
+      borderBottomLeftRadius: 8, borderBottomRightRadius: 8,
+    }}>
+      {children}
     </div>
   )
 }

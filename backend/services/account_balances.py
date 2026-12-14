@@ -20,7 +20,7 @@ date, since a provider re-reports the same day's balance on every sync.
 from datetime import date
 from typing import Callable, Optional
 
-from backend.services.account_groups import group_accounts_sql
+from backend.services.account_groups import group_account_ids
 
 # The two days a row can be placed on. A source's stated balance counts rows by when they posted, so
 # today's balance and the checks against stated balances use `posted`; a running balance follows whichever
@@ -223,13 +223,14 @@ def current_balances(conn, today: Optional[date] = None, root_id: Optional[str] 
     result = {}
     for root_id, anchor in anchors.items():
         as_of = date.fromisoformat(anchor["as_of_date"])
+        members = group_account_ids(conn, [root_id])
         later = conn.execute(
             f"""
             SELECT COALESCE(SUM(t.amount), 0)
             FROM txn t
-            WHERE t.account_id IN {group_accounts_sql("= ?")} AND {BALANCE_DAY_SQL["posted"]} > ?
+            WHERE t.account_id IN ({','.join('?' * len(members))}) AND {BALANCE_DAY_SQL["posted"]} > ?
               AND t.trashed_at IS NULL AND t.is_pending = 0
-            """, (root_id, anchor["as_of_date"])).fetchone()[0]
+            """, (*members, anchor["as_of_date"])).fetchone()[0]
         result[root_id] = {
             # A transaction's amount is positive for money out, so it lowers the position.
             "amount": round(anchor["balance"] - later, 2),
@@ -251,13 +252,14 @@ def current_balances(conn, today: Optional[date] = None, root_id: Optional[str] 
 def _group_ledger(conn, root_id: str, basis: str) -> list:
     """The group's live, posted rows, oldest first, placed by `basis` (`BALANCE_DAY_SQL`) and ordered within
     a day by `IN_DAY_ORDER_SQL`. `day` is the date each row is placed on."""
+    members = group_account_ids(conn, [root_id])
     return conn.execute(
         f"""
         SELECT t.id, {BALANCE_DAY_SQL[basis]} AS day, t.amount
         FROM txn t
-        WHERE t.account_id IN {group_accounts_sql("= ?")} AND t.trashed_at IS NULL AND t.is_pending = 0
+        WHERE t.account_id IN ({','.join('?' * len(members))}) AND t.trashed_at IS NULL AND t.is_pending = 0
         ORDER BY day, {IN_DAY_ORDER_SQL}, t.id
-        """, (root_id,)).fetchall()
+        """, members).fetchall()
 
 
 def running_balances(conn, root_id: str, txn_ids, basis: str = "date") -> dict:

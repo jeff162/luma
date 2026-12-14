@@ -20,7 +20,9 @@ in-app form. That is the irreducible core the optional `.env` file exists for.
 
 The registry below is the single declaration of each setting. The resolver, the effective-configuration
 report Settings renders, and any setting added later all read from it, so a new knob is one
-entry rather than an entry plus a reader plus a display row.
+entry rather than an entry plus a reader plus a display row. A setting changed inside the app (sign-in,
+password policy, currency, data-source credentials) does not belong here: everything here gains an
+environment variable that outranks it.
 """
 
 import hashlib

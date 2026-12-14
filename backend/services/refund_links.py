@@ -46,7 +46,7 @@ from typing import Iterable, Optional
 
 from backend.app_logging import log_error
 from backend.services import txn_links
-from backend.services.account_groups import group_accounts_sql
+from backend.services.account_groups import group_account_ids
 from backend.services.categorizer import FEATURE_OWNED_CATEGORY_SOURCES, category_lock_for
 from backend.services.money_movement import (
     captured_field,
@@ -105,16 +105,16 @@ def _payments_by_transaction_id(conn: sqlite3.Connection, root_ids: set[str]) ->
 
     The evidence value wins a collision: it is the one a stated `Ref ID` is defined against.
     """
-    placeholders = ",".join("?" * len(root_ids))
+    members = group_account_ids(conn, root_ids)
     rows = conn.execute(
         f"""SELECT t.id, t.amount, t.is_split, t.category_id, COALESCE(a.parent_account_id, t.account_id) AS root_id,
                    t.import_evidence_json, t.source_transaction_id
             FROM   txn t JOIN account a ON a.id = t.account_id
             WHERE  t.trashed_at IS NULL
-              AND  t.account_id IN {group_accounts_sql(f"IN ({placeholders})")}
+              AND  t.account_id IN ({",".join("?" * len(members))})
               AND  (t.source_transaction_id IS NOT NULL
                     OR t.import_evidence_json LIKE '%"transaction id"%')""",
-        sorted(root_ids),
+        members,
     ).fetchall()
     out: dict[str, dict] = {}
     for row in rows:

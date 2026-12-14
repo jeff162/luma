@@ -146,6 +146,32 @@ class RejudgeOrphanedRejectionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(held), 1)
         self.assertEqual(held[0]["matched"]["covered"]["source_batch_id"], replacement)
 
+    async def test_a_row_a_replacement_brings_back_is_swept_like_a_fresh_import(self):
+        # The same charge as the bank words it, a day later, was imported earlier onto another account: close
+        # enough for the sweep to flag, not for the import to refuse. When the replacement no longer covers the
+        # 3rd, the bank's deli row comes in, and the sweep a fresh import would run flags it.
+        other_id = str(uuid.uuid4())
+        with self._use_db_path(), get_db() as conn:
+            conn.execute(
+                """INSERT INTO account (id, external_account_id, provider, name, display_name, type, owner_id)
+                   VALUES (?, ?, 'fixture_import', 'Joint Checking', 'Joint Checking', 'depository', ?)""",
+                (other_id, f"test_{other_id}", SHARED_OWNER_ID),
+            )
+        await self._import("joint.csv", "Date,Description,Amount\n2025-11-04,POS PURCHASE 0042,-14.50\n", account_id=other_id)
+        aggregator = await self._import("aggregator.csv", AGGREGATOR_EXPORT)
+        bank = await self._import("bank.csv", BANK_EXPORT)
+        self.assertEqual(len(self._held(bank)), 1)
+
+        await self._import(
+            "aggregator.csv", "Date,Description,Amount\n2025-11-20,CITY POWER,-88.00\n", replace_batch_id=aggregator)
+
+        with self._use_db_path(), get_db() as conn:
+            restored = conn.execute(
+                "SELECT s.account_id AS suspect_account FROM txn t "
+                "LEFT JOIN txn s ON s.id = t.suspect_duplicate_of "
+                "WHERE t.import_batch_id = ? AND t.date = '2025-11-03'", (bank,)).fetchone()
+        self.assertEqual(restored["suspect_account"], other_id)
+
     async def test_a_purged_match_does_not_bring_its_duplicate_back(self):
         # The aggregator is still imported; the user deleted its deli row outright. That is a decision
         # about the transaction, and undoing an unrelated file must not reopen the bank's rejection.

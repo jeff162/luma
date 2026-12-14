@@ -19,6 +19,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { useCategories } from '../lib/useCategories.js'
 import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
 import { ownerLensAdmits } from '../lib/ownerLens.js'
 import RuleActionModal from '../components/RuleActionModal.jsx'
@@ -673,7 +674,7 @@ export default function Recurring() {
   const [scanning, setScanning] = useState(false)
   const [scanSummary, setScanSummary] = useState(null)
   const [adding, setAdding] = useState(false)
-  const [categories, setCategories] = useState([])
+  const { categories } = useCategories()
   // The bottom drill-down. The member list pages through the shared usePagedTransactions (server-side
   // sort, no fetch cap) so a high-frequency series with hundreds of occurrences isn't truncated at 500;
   // the removed-from-series rows are a small user-curated set fetched alongside. `refreshReport` re-fetches
@@ -773,8 +774,6 @@ export default function Recurring() {
         : x
     )))
   }, [openSeriesId, reportTotal, membersPaged.loading])
-
-  useEffect(() => { api.getCategories().then(setCategories).catch(() => {}) }, [])
 
   const loadTransferReview = useCallback(
     () => api.getTransferReview().then(setTransferReview).catch(() => setTransferReview(null)),

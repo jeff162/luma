@@ -21,7 +21,9 @@ from unittest import mock
 
 from backend.db import control_database as cdb
 from backend.db import database
+from backend.db import migrations
 from backend.db.database import get_db
+from backend.services.wallet_mentions import remove_wallet_mention_triggers
 from backend.services.ledger_currency import DEFAULT_LEDGER_CURRENCY, currency_matches
 from backend.services import crypto_service as cs
 from backend.services.providers import PlaidAdapter, UnknownProviderError, get_adapter
@@ -76,7 +78,7 @@ class ConnectionMigrationTests(unittest.TestCase):
                    VALUES ('a1', 'acct-1', 'item-1', 'Checking', 'Checking', 'Test Bank')"""
             )
             # Fresh init_db already created the (empty) connection table; simulate the upgrade data half.
-            database._backfill_connections_from_plaid_items(conn)
+            migrations._backfill_connections_from_plaid_items(conn)
             rows = conn.execute(
                 "SELECT provider, external_id, credential, credential_enc, institution FROM connection"
             ).fetchall()
@@ -112,7 +114,7 @@ class ConnectionMigrationTests(unittest.TestCase):
                     "INSERT INTO account (id, plaid_account_id, plaid_item_id, name, display_name) VALUES (?,?,?,?,?)",
                     (*row, row[3]),
                 )
-            database._account_connection_columns(conn)
+            migrations._account_connection_columns(conn)
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(account)")}
             tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             rows = {
@@ -133,6 +135,8 @@ class ConnectionMigrationTests(unittest.TestCase):
         # way v20 did for the account handle. A rename must carry the values (they are what makes a sync
         # idempotent) and the UNIQUE constraint (which is what stops a re-pull duplicating a row).
         with database.get_db(db_path=self.data_path) as conn:
+            # A migration runs without the wallet-mention triggers, which read txn's text columns.
+            remove_wallet_mention_triggers(conn)
             conn.execute("DROP TABLE txn")
             conn.execute("""
                 CREATE TABLE txn (
@@ -142,7 +146,7 @@ class ConnectionMigrationTests(unittest.TestCase):
                          "VALUES ('t1', 'prov-1', 1.0, '2026-01-01')")
             conn.execute("INSERT INTO txn (id, plaid_transaction_id, amount, date) "
                          "VALUES ('t2', NULL, 2.0, '2026-01-02')")
-            database._rename_txn_provider_transaction_id(conn)
+            migrations._rename_txn_provider_transaction_id(conn)
 
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(txn)")}
             self.assertIn("external_transaction_id", cols)
@@ -157,8 +161,8 @@ class ConnectionMigrationTests(unittest.TestCase):
 
     def test_v26_is_idempotent(self):
         with database.get_db(db_path=self.data_path) as conn:
-            database._rename_txn_provider_transaction_id(conn)   # baseline is already post-rename
-            database._rename_txn_provider_transaction_id(conn)
+            migrations._rename_txn_provider_transaction_id(conn)   # baseline is already post-rename
+            migrations._rename_txn_provider_transaction_id(conn)
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(txn)")}
         self.assertIn("external_transaction_id", cols)
 
@@ -171,7 +175,7 @@ class ConnectionMigrationTests(unittest.TestCase):
                     credential TEXT NOT NULL DEFAULT '', institution TEXT)
             """)
             conn.execute("INSERT INTO connection (id, provider, external_id) VALUES ('c1','plaid','item-1')")
-            database._add_connection_sync_status(conn)
+            migrations._add_connection_sync_status(conn)
             row = conn.execute(
                 "SELECT last_synced_at, last_sync_error, consecutive_sync_failures, last_sync_warnings "
                 "FROM connection WHERE id = 'c1'"
@@ -186,8 +190,8 @@ class ConnectionMigrationTests(unittest.TestCase):
 
     def test_v27_is_idempotent(self):
         with database.get_db(db_path=self.data_path) as conn:
-            database._add_connection_sync_status(conn)   # baseline already has the columns
-            database._add_connection_sync_status(conn)
+            migrations._add_connection_sync_status(conn)   # baseline already has the columns
+            migrations._add_connection_sync_status(conn)
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(connection)")}
         self.assertIn("last_synced_at", cols)
 
@@ -204,7 +208,7 @@ class ConnectionMigrationTests(unittest.TestCase):
                 "INSERT INTO connection_account (connection_id, external_account_id, mapping_mode, "
                 "coverage_start_date) VALUES ('c1','ext-1','new','2026-02-01')"
             )
-            database._per_account_history_state(conn)
+            migrations._per_account_history_state(conn)
             row = conn.execute(
                 "SELECT history_complete, history_empty_streak FROM connection_account"
             ).fetchone()
@@ -216,8 +220,8 @@ class ConnectionMigrationTests(unittest.TestCase):
 
     def test_v28_is_idempotent(self):
         with database.get_db(db_path=self.data_path) as conn:
-            database._per_account_history_state(conn)   # baseline already has the columns
-            database._per_account_history_state(conn)
+            migrations._per_account_history_state(conn)   # baseline already has the columns
+            migrations._per_account_history_state(conn)
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(connection_account)")}
         self.assertIn("history_complete", cols)
 
@@ -235,15 +239,15 @@ class ConnectionMigrationTests(unittest.TestCase):
             """)
             conn.execute("INSERT INTO connection_account (connection_id, external_account_id, "
                          "mapping_mode) VALUES ('c1','ext-1','new')")
-            database._connection_account_currency(conn)
+            migrations._connection_account_currency(conn)
             row = conn.execute("SELECT provider_currency FROM connection_account").fetchone()
         self.assertIsNone(row["provider_currency"])
         self.assertTrue(currency_matches(DEFAULT_LEDGER_CURRENCY, row["provider_currency"]))
 
     def test_v29_is_idempotent(self):
         with database.get_db(db_path=self.data_path) as conn:
-            database._connection_account_currency(conn)   # baseline already has the column
-            database._connection_account_currency(conn)
+            migrations._connection_account_currency(conn)   # baseline already has the column
+            migrations._connection_account_currency(conn)
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(connection_account)")}
         self.assertIn("provider_currency", cols)
 
@@ -252,7 +256,7 @@ class ConnectionMigrationTests(unittest.TestCase):
             conn.execute("DROP TABLE connection")
             conn.execute("CREATE TABLE connection (id TEXT PRIMARY KEY, provider TEXT NOT NULL)")
             conn.execute("INSERT INTO connection (id, provider) VALUES ('c1','plaid')")
-            database._connection_reauth_required(conn)
+            migrations._connection_reauth_required(conn)
             row = conn.execute("SELECT reauth_required FROM connection").fetchone()
         # Explicitly backfilled rather than left to the DDL default, which does not apply retroactively.
         # A genuinely revoked connection raises the flag on its very next sync, so 0 is safe both ways.
@@ -260,8 +264,8 @@ class ConnectionMigrationTests(unittest.TestCase):
 
     def test_v30_is_idempotent(self):
         with database.get_db(db_path=self.data_path) as conn:
-            database._connection_reauth_required(conn)   # baseline already has the column
-            database._connection_reauth_required(conn)
+            migrations._connection_reauth_required(conn)   # baseline already has the column
+            migrations._connection_reauth_required(conn)
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(connection)")}
         self.assertIn("reauth_required", cols)
 
@@ -271,8 +275,8 @@ class ConnectionMigrationTests(unittest.TestCase):
             conn.execute(
                 "INSERT INTO plaid_item (item_id, access_token, access_token_enc) VALUES ('item-1', '', 'enc-blob')"
             )
-            database._backfill_connections_from_plaid_items(conn)
-            database._backfill_connections_from_plaid_items(conn)
+            migrations._backfill_connections_from_plaid_items(conn)
+            migrations._backfill_connections_from_plaid_items(conn)
             count = conn.execute(
                 "SELECT COUNT(*) AS n FROM connection WHERE external_id = 'item-1'"
             ).fetchone()["n"]

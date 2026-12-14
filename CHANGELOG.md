@@ -16,13 +16,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   configuration; Settings → Security checklist reports whether it is on a socket.
 - A Caddy left running by a server that was killed is replaced at the next start instead of reused with
   its old settings. On Windows it now ends with the server, including when the console window is closed.
+- Copying selected transactions from the Transactions page guards cells against spreadsheet formulas, as
+  every other copy and export already did.
+- A watched folder no longer reads a file through a link that leads outside the folders the server may
+  watch.
 
 ### Fixed
 
+- A Plaid sync that skips a transaction in another currency says so on the connection card, including a
+  single foreign charge in an account held in the ledger's currency, which was skipped without a word.
 - Amazon items files from AZAD 1.16.28 import again; that release split the price into unit and total
   price columns. Digital-order items, whose price AZAD writes twice, now get their price. A file from an
   AZAD release whose format Luma can't read is refused with a note naming the missing column instead of
   "not an Amazon export", and one missing only some detail imports with a note saying what it lacks.
+- A merchant's total in its detail panel shows spending as negative, like the rows above it.
+- A connection whose credentials the provider refuses while refreshing its accounts is marked for
+  reconnecting.
+- Category and tag pickers show categories an import or another device added, without reloading the page.
+- Tasks and the import history no longer pause for a couple of seconds after categorizing a transaction,
+  and recompute their reconciliation counts faster after other edits, most of all with wallet accounts.
 
 ## [0.3.2] - 2026-12-03
 

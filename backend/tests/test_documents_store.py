@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +22,7 @@ from pathlib import Path
 from PIL import Image
 
 from backend.db.database import get_db, init_db, reset_current_db_path, set_current_db_path
+from backend.routers.import_export.core import undo_batches
 from backend.tests._pdf_fixture import make_text_pdf
 from backend.services.documents import (
     IMAGE_LONG_EDGE_PX,
@@ -29,6 +31,7 @@ from backend.services.documents import (
     TEXT_SOURCE_HTML_TEXT,
     TEXT_SOURCE_PDF_LAYER,
     DocumentRejected,
+    attach_document,
     copy_document_file_from,
     delete_document_file,
     document_file_path,
@@ -38,6 +41,7 @@ from backend.services.documents import (
     missing_document_ids,
     new_document_id,
     prepare_document,
+    reclaim_unreferenced_files,
     stored_document_ids,
     sweep_unreferenced_files,
     write_document_file,
@@ -335,6 +339,47 @@ class WriteAndReconcileTests(DocumentStoreTestCase):
         delete_document_file(document_id)
         delete_document_file(document_id)
         self.assertFalse(document_file_path(document_id).exists())
+
+
+class RemovedTransactionTests(DocumentStoreTestCase):
+    """A transaction removed other than by the trash's purge leaves its documents in the stored set."""
+
+    def setUp(self):
+        super().setUp()
+        with get_db() as conn:
+            conn.execute("INSERT INTO import_batch (id, filename, status) VALUES ('batch-1', 'f.csv', 'completed')")
+            conn.execute("UPDATE txn SET import_batch_id = 'batch-1' WHERE id = 'txn-1'")
+
+    def _attach(self, conn, data: bytes, txn_id="txn-1"):
+        return attach_document(conn, txn_id, prepare_document(data, "receipt.txt", "text/plain"))
+
+    def test_undoing_an_import_keeps_its_documents_as_stored(self):
+        with get_db() as conn:
+            document = self._attach(conn, b"coffee 4.50\n")
+        with get_db() as conn:
+            undo_batches(conn, ["batch-1"])
+        with get_db() as conn:
+            row = conn.execute("SELECT txn_id FROM document WHERE id = ?", (document["id"],)).fetchone()
+        self.assertIsNotNone(row, "the document went with its transaction")
+        self.assertIsNone(row["txn_id"])
+        reclaim_unreferenced_files()
+        self.assertTrue(document_file_path(document["id"]).exists())
+
+    def test_a_returned_document_folds_into_an_identical_stored_one(self):
+        with get_db() as conn:
+            already = self._attach(conn, b"coffee 4.50\n", txn_id=None)
+            attached = self._attach(conn, b"coffee 4.50\n")
+        with get_db() as conn:
+            undo_batches(conn, ["batch-1"])
+        with get_db() as conn:
+            ids = [r["id"] for r in conn.execute("SELECT id FROM document")]
+        self.assertEqual(ids, [already["id"]])
+        # The folded copy's file is reclaimed once the removal has committed, past the ingest grace.
+        stale = document_file_path(attached["id"])
+        os.utime(stale, (0, 0))
+        reclaim_unreferenced_files()
+        self.assertFalse(stale.exists())
+        self.assertTrue(document_file_path(already["id"]).exists())
 
 
 if __name__ == "__main__":

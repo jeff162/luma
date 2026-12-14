@@ -285,7 +285,8 @@ def checkout_commit() -> str | None:
 # Set by the Dockerfile, so the published image says what it is. Nothing at runtime tells a container
 # apart reliably — `/.dockerenv` is Docker's alone, and other runtimes leave other traces or none — so
 # the image declares itself, as a packaged build does with `distribution-form`. Read only to describe
-# the installation: a container otherwise runs exactly as a checkout does.
+# the installation and the commands it gives (`pairing_lock.py`): a container otherwise runs exactly as
+# a checkout does.
 CONTAINER_ENV = "RUNNING_IN_CONTAINER"
 
 

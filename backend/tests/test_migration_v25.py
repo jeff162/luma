@@ -21,7 +21,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 from backend.services.duplicate_detection import DEFAULT_TERMINAL_WINDOW_DAYS
 
 
@@ -63,7 +63,7 @@ class MigrationV25Tests(unittest.TestCase):
         ).fetchone()["w"]
 
     def _migrate(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.conn.commit()
 
     def test_a_source_left_at_the_old_default_starts_assuming_a_lag(self):
@@ -73,7 +73,7 @@ class MigrationV25Tests(unittest.TestCase):
         self._migrate()
 
         self.assertEqual(self._window("monarch"), DEFAULT_TERMINAL_WINDOW_DAYS)
-        self.assertEqual(database.get_db_version(self.conn), database.CURRENT_VERSION)
+        self.assertEqual(migrations.get_db_version(self.conn), migrations.CURRENT_VERSION)
 
     def test_a_source_that_stated_a_wider_lag_is_left_exactly_as_it_was(self):
         # Only the untouched default is rewritten. Anything else is someone's answer.
@@ -97,7 +97,7 @@ class MigrationV25Tests(unittest.TestCase):
         # already had it applied — and must not walk a deliberate 1 back up on a second pass.
         self._profile("monarch")
         self._migrate()
-        database._widen_unset_csv_terminal_window(self.conn)
+        migrations._widen_unset_csv_terminal_window(self.conn)
         self.conn.commit()
         self.assertEqual(self._window("monarch"), DEFAULT_TERMINAL_WINDOW_DAYS)
 
@@ -113,12 +113,12 @@ class MigrationV25Tests(unittest.TestCase):
             " VALUES ('amazon','amazon','{}',1)")
         self.conn.commit()
 
-        database.run_post_restore_data_init(self.conn, database.CURRENT_VERSION)
+        migrations.run_post_restore_data_init(self.conn, migrations.CURRENT_VERSION)
         self.conn.commit()
         self.assertEqual(self._window("amazon"), 1,
                          "a restore of a current-version backup must not replay the widening")
 
-        database.run_post_restore_data_init(self.conn, 24)
+        migrations.run_post_restore_data_init(self.conn, 24)
         self.conn.commit()
         self.assertEqual(self._window("amazon"), DEFAULT_TERMINAL_WINDOW_DAYS,
                          "a restore of a pre-v25 backup does replay it, which is the intended trade")

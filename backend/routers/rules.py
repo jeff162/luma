@@ -680,22 +680,8 @@ def rule_matches(rule_id: str):
     return {"count": count, "transactions": matched}
 
 
-class RuleCreate(BaseModel):
-    keyword:     str
-    # Optional merchant matcher, as on RulePreview: a request that resolves to more than one text in all
-    # supersedes `keyword` and the stored keyword is derived from the matcher (see build_match_expr).
-    clauses:     Optional[list[str]] = None
-    alternatives: Optional[list[str]] = None
-    category_id: Optional[str] = None
-    amount_min:  Optional[float] = None
-    amount_max:  Optional[float] = None
-    debit_credit: Literal["both", "debit", "credit"] = "both"
-    clean_name:  Optional[str]   = None
-    owner_id:    Optional[str]   = None
-    account_id:  Optional[str]   = None
-    account_type: Optional[str]  = None
-    tag_ids:     list[str]       = []
-    match_source_text: bool      = False
+class RuleCreate(RulePreview):
+    """A rule as previewed, plus the actions a preview does not need."""
     # Declare this rule a recurring series: its matches become members of a source='rule' series (cadence
     # seeds the rhythm). is_recurring counts as a valid rule action on its own (track-recurrence-only rule).
     is_recurring: bool           = False
@@ -784,13 +770,7 @@ def list_rules(search: Optional[str] = Query(None)):
             """,
             params,
         ).fetchall()
-        rules = [dict(r) for r in rows]
-        tag_map = _load_rule_tag_map(conn, [rule["id"] for rule in rules])
-        for rule in rules:
-            rule["tags"] = tag_map.get(rule["id"], [])
-            rule["tag_ids"] = [tag["id"] for tag in rule["tags"]]
-            _add_matcher_lists(rule)
-    return rules
+        return _decorate_rule_rows(conn, rows)
 
 
 @router.get("/match/transaction/{txn_id}")

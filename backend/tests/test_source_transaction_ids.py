@@ -72,10 +72,12 @@ class SourceTransactionIdTests(unittest.TestCase):
             reset_current_db_path(token)
 
     def _import(self, text: str, *, filename: str, profile_id: str = "src-agg", map_id: bool = True,
-                account: str = ACCOUNT) -> dict:
+                account: str = ACCOUNT, map_status: bool = False) -> dict:
         column_map = {"date": "Date", "description": "Merchant", "account": "Account", "amount": "Amount"}
         if map_id:
             column_map["transaction_id"] = "Id"
+        if map_status:
+            column_map["pending"] = "Status"
         cfg = {
             "profile_id": profile_id,
             "account_map": {account: "acc-card"},
@@ -90,7 +92,7 @@ class SourceTransactionIdTests(unittest.TestCase):
     def _ledger(self) -> list[dict]:
         with get_db(str(self.db_path)) as conn:
             return [dict(r) for r in conn.execute(
-                "SELECT id, date, raw_name, amount, source_transaction_id, import_batch_id FROM txn "
+                "SELECT id, date, raw_name, amount, is_pending, source_transaction_id, import_batch_id FROM txn "
                 "WHERE rejection_reason IS NULL ORDER BY date, raw_name, id"
             ).fetchall()]
 
@@ -206,6 +208,65 @@ class SourceTransactionIdTests(unittest.TestCase):
 
         self.assertEqual(result["imported"], 1)
         self.assertEqual(len([r for r in self._ledger() if r["raw_name"] == "Merchant 10"]), 2)
+
+    def test_a_held_pending_row_settles_in_place_when_its_id_arrives_posted(self):
+        # The id rung's `posted` outcome: the source's id says the settled row is the pending one, so the
+        # held row converts in place, takes the posted amount, and joins the import that settled it.
+        header = f"{WITH_ID},Status"
+        self._import(f"{header}\n{march(3)},Corner Cafe,{ACCOUNT},-4.50,p1,Pending\n",
+                     filename="pending.csv", map_status=True)
+        held = self._ledger()[0]
+        self.assertEqual(held["is_pending"], 1)
+
+        result = self._import(f"{header}\n{march(4)},Corner Cafe Settled,{ACCOUNT},-6.25,p1,Posted\n",
+                              filename="posted.csv", map_status=True)
+
+        self.assertEqual((result["imported"], result["deduped"], result["updated"]), (1, 0, 0))
+        [after] = self._ledger()
+        self.assertEqual(after["id"], held["id"], "converted in place, keeping the row and its curation")
+        self.assertEqual(after["is_pending"], 0)
+        self.assertEqual(f"{after['amount']:.2f}", "6.25")
+        self.assertEqual(after["date"], march(3), "the held row keeps its own date and wording")
+        self.assertEqual(after["import_batch_id"], result["batch_id"])
+
+    def test_a_different_id_keeps_a_posted_row_from_settling_a_pending_one_it_resembles(self):
+        # Account, date and wording are what pair a posted row with a pending one; an id this source gave
+        # the pending row says the posted one is another transaction, so both stand.
+        header = f"{WITH_ID},Status"
+        self._import(f"{header}\n{march(3)},Corner Cafe,{ACCOUNT},-4.50,p1,Pending\n",
+                     filename="pending.csv", map_status=True)
+
+        result = self._import(f"{header}\n{march(3)},Corner Cafe,{ACCOUNT},-4.50,p2,Posted\n",
+                              filename="posted.csv", map_status=True)
+
+        self.assertEqual(result["imported"], 1)
+        rows = sorted((r["source_transaction_id"], r["is_pending"]) for r in self._ledger())
+        self.assertEqual(rows, [("p1", 1), ("p2", 0)])
+
+    def test_a_pending_row_settled_by_its_id_is_not_settled_again_by_a_look_alike(self):
+        # A second, real charge with the same wording and date follows the settling row in the same file.
+        header = f"{WITH_ID},Status"
+        self._import(f"{header}\n{march(3)},Corner Cafe,{ACCOUNT},-4.50,p1,Pending\n",
+                     filename="pending.csv", map_status=True)
+
+        result = self._import(
+            f"{header}\n{march(3)},Corner Cafe,{ACCOUNT},-6.25,p1,Posted\n{march(3)},Corner Cafe,{ACCOUNT},-6.25,,Posted\n",
+            filename="posted.csv", map_status=True)
+
+        self.assertEqual(result["imported"], 2)
+        rows = sorted((r["source_transaction_id"] or "", r["is_pending"]) for r in self._ledger())
+        self.assertEqual(rows, [("", 0), ("p1", 0)])
+
+    def test_an_id_held_by_two_rows_is_reported_rather_than_read_as_a_revision(self):
+        # The source gave one id to two rows, and the later row's amount matches neither, so the id cannot say
+        # which it is. The descriptor tier would otherwise take the trailing-day one as a lone revision.
+        self._import(csv_text([(march(2), "Bistro", -10.00, "t9"), (march(31), "Bistro", -15.00, "t9")]),
+                     filename="march.csv")
+
+        result = self._import(csv_text([(march(31), "Bistro", -12.00, "t9")]), filename="march-again.csv")
+
+        self.assertEqual((result["updated"], result["deduped"]), (0, 1))
+        self.assertEqual(sorted(f"{r['amount']:.2f}" for r in self._ledger()), ["10.00", "15.00"])
 
 
 class PaypalTransactionIdTests(unittest.TestCase):

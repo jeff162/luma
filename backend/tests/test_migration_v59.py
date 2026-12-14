@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 from backend.routers.import_export.core import make_hash
 
 
@@ -59,7 +59,7 @@ class MigrationV59Tests(unittest.TestCase):
                          "raw_name": "SHOP", "content_hash": make_hash("2026-08-03", -5.0, "SHOP")})),
         )
         self.conn.commit()
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.conn.commit()
 
     def tearDown(self):

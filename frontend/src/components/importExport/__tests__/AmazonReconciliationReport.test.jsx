@@ -6,7 +6,7 @@
 // what a second client of that shell must not be able to disturb.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 const api = vi.hoisted(() => ({
@@ -61,6 +61,7 @@ vi.mock('../MatchReport.jsx', () => ({
 }))
 
 const { ReconciliationReportDialog } = await import('../reconciliation/ReconciliationReportDialog.jsx')
+const { reloadCategories } = await import('../../../lib/useCategories.js')
 
 const txn = (id, date, amount, name, account = 'Harborline Card') => ({ id, date, amount, name, account })
 
@@ -98,9 +99,15 @@ function renderReport(props = {}) {
 
 const rowFor = (text) => screen.getAllByTestId('row').find(r => within(r).queryByText(text))
 
-beforeEach(() => {
+// The report shows the shared category list, which outlives a test; this puts `rows` in it.
+async function categoriesAre(rows) {
+  api.getCategories.mockResolvedValue(rows)
+  await act(async () => { await reloadCategories() })
+}
+
+beforeEach(async () => {
   for (const fn of [...Object.values(api), ...Object.values(txnMutations)]) fn.mockReset().mockResolvedValue({})
-  api.getCategories.mockResolvedValue([])
+  await categoriesAre([])
 })
 afterEach(() => cleanup())
 
@@ -157,7 +164,7 @@ describe('Amazon reconciliation report — rows', () => {
   })
 
   it('shows each order\'s category and narrows to uncategorized orders alongside the kind', async () => {
-    api.getCategories.mockResolvedValue([{ id: 'cat-gadgets', name: 'Gadgets', parent_id: 'grp' }])
+    await categoriesAre([{ id: 'cat-gadgets', name: 'Gadgets', parent_id: 'grp' }])
     const matched = [{ ...PAYLOAD.matched[0], order: { ...PAYLOAD.matched[0].order, category_id: 'cat-gadgets' } }]
     renderReport({ data: { ...PAYLOAD, matched } })
     expect(await within(rowFor('Order Matched')).findByText('Gadgets')).toBeTruthy()
@@ -267,7 +274,6 @@ describe('Amazon reconciliation report — row actions', () => {
   })
 
   it('opens the split editor on a settled order', async () => {
-    api.getCategories.mockResolvedValue([])
     renderReport()
     await userEvent.click(within(rowFor('Order Matched')).getByRole('button', { name: 'Split…' }))
     expect(await screen.findByText('Split editor for Order Matched')).toBeTruthy()
@@ -300,7 +306,7 @@ describe('Amazon reconciliation report — bulk actions', () => {
   })
 
   it('sets one category on the transaction each selected row counts: its order, or its own charges', async () => {
-    api.getCategories.mockResolvedValue([{ id: 'grp', name: 'Shopping' }, { id: 'cat-gadgets', name: 'Gadgets', parent_id: 'grp' }])
+    await categoriesAre([{ id: 'grp', name: 'Shopping' }, { id: 'cat-gadgets', name: 'Gadgets', parent_id: 'grp' }])
     txnMutations.bulkUpdate.mockResolvedValue({ updated_count: 3, skipped_splits: 1 })
     const { onReload } = renderReport()
     await userEvent.click(screen.getByRole('checkbox', { name: 'select m:L-m' }))

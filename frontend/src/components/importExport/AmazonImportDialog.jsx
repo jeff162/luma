@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api.js'
+import { useCategories } from '../../lib/useCategories.js'
 import { AppDialog, AppNoticeDialog, Badge, Button, IconButton, Input, InsetPanel, Spinner, Toggle, Tooltip } from '../ui.jsx'
 import CategoryPicker from '../CategoryPicker.jsx'
 import AmazonAccountPicker from './AmazonAccountPicker.jsx'
@@ -175,7 +176,7 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
   const [scan, setScan] = useState(null)            // { instruments, unrecognized_files, ... } | null
   const [skippedFilesAlert, setSkippedFilesAlert] = useState(null)   // skipped-file entries awaiting an OK
   const [scanning, setScanning] = useState(false)
-  const [categories, setCategories] = useState([])
+  const { categories, addCategory } = useCategories()
   const [fundingCategory, setFundingCategory] = useState(null)
   const [applyCategorization, setApplyCategorization] = useState(true)
   const [busy, setBusy] = useState(false)           // a mapping/category save in flight
@@ -189,7 +190,6 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
   )
   useEffect(() => {
     loadAccounts()
-    api.getCategories().then(setCategories).catch(() => { })
     api.getAmazonFundingCategory().then(setFundingCategory).catch(() => { })
   }, [loadAccounts])
   // A file handed back from a watched folder starts from its source's account and rules setting.
@@ -394,7 +394,7 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
             panelZIndex={1300}
             style={{ width: 'fit-content', maxWidth: '100%' }}
             onChange={chooseCategory}
-            onCategoryCreated={async () => { setCategories(await api.getCategories().catch(() => categories)) }}
+            onCategoryCreated={addCategory}
           />
           {fundingCategory && !fundingCategory.is_excluded ? (
             <div style={{ color: '#b45309', fontSize: 12, marginTop: 6 }}>

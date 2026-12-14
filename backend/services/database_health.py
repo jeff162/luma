@@ -39,7 +39,7 @@ from pathlib import Path
 
 from backend.app_logging import log_info, log_warning
 from backend.db import control_database
-from backend.db.database import current_db_path, get_db
+from backend.db.database import BUSY_TIMEOUT_SECONDS, current_db_path, get_db
 from backend.services.documents import DOCUMENTS_DIR_NAME, is_safe_document_id
 
 # The two databases, by the names the backup already gives their contents: the financial data, and the
@@ -62,7 +62,7 @@ def _paths() -> dict[str, str]:
 
 def _open_read_only(path: str) -> sqlite3.Connection:
     uri = f"{Path(path).resolve().as_uri()}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True, timeout=15)
+    conn = sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT_SECONDS)
     conn.row_factory = sqlite3.Row
     return conn
 

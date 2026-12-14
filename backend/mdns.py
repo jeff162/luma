@@ -291,6 +291,10 @@ class _AddressResponder:
             # Packed as one byte, which every platform accepts for these two (OpenBSD accepts nothing else).
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, struct.pack("B", 255))
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, struct.pack("B", 1))
+            # Every interface, because a responder has to be: on Linux a socket bound to an adapter's own
+            # address never receives what is sent to the multicast group, and Windows will not bind the
+            # group's address. Which networks are answered is decided by the memberships `_refresh` joins
+            # and by answering each asker only with the address on its own subnet.
             sock.bind(("", MDNS_PORT))
         except OSError:
             sock.close()

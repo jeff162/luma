@@ -33,7 +33,7 @@ from backend.routers.transactions import (
     restore_categorization_rows,
     settle_rejected_suggestion_rows,
 )
-from backend.services.categorizer import recategorize_all
+from backend.services.categorizer import preview_recategorize_count, recategorize_all
 
 
 class RejectedSuggestionDispositionTests(unittest.TestCase):
@@ -279,6 +279,37 @@ class RejectedSuggestionDispositionTests(unittest.TestCase):
         self.assertEqual(cleared_row["category_source"], "cleared")  # guard: cleared row untouched
         self.assertIsNone(cleared_row["category_id"])
         self.assertEqual(cleared_row["imported_category"], "Membership")
+
+    def test_preview_counts_a_rule_claiming_its_own_file_category(self):
+        # The rule names the category the file already gave the row, so the run changes only the source
+        # (`import` -> `rule`); the button's count has to include it.
+        account = self._account()
+        membership = self._leaf("Membership")
+        self._rule(category_id=membership, keyword="bike shop")
+        txn = self._import_txn(account_id=account, merchant="BIKE SHOP", imported_category="Membership",
+                               category_id=membership)
+
+        with self._use_db_path(), get_db() as conn:
+            self.assertEqual(preview_recategorize_count(conn), 1)
+        self.assertEqual(self._recategorize(), 1)
+        self.assertEqual(self._get(txn)["category_source"], "rule")
+
+    def test_clear_survives_trust_flag_off_then_on(self):
+        # Turning trust off runs the rules over the uncategorized rows; one no rule matches must keep its
+        # marker, or turning trust back on adopts the label the user discarded.
+        account = self._account()
+        self._leaf("Membership")
+        batch = self._batch()
+        cleared = self._import_txn(account_id=account, merchant="BIKE SHOP", imported_category="Membership",
+                                   category_id=None, source="cleared", overridden=0, batch_id=batch)
+
+        with self._use_db_path(), get_db() as conn:
+            _set_batch_imported_category_usage(conn, batch, False)
+            _set_batch_imported_category_usage(conn, batch, True)
+
+        cleared_row = self._get(cleared)
+        self.assertEqual(cleared_row["category_source"], "cleared")
+        self.assertIsNone(cleared_row["category_id"])
 
 
 if __name__ == "__main__":

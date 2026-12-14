@@ -6,7 +6,9 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
 import { txnMutations, reconcileRowsAfterRuleApply, makeRowReconciler, applyCategoryChange } from '../lib/txnMutations.js'
-import { formatCurrency, formatDate } from '../lib/utils.js'
+import { formatDate } from '../lib/utils.js'
+import { formatTransactionAmount } from '../lib/moneyDisplay.js'
+import { useTags } from '../lib/useTags.js'
 import { AppConfirmDialog, AppNoticeDialog, Button, IconButton, Spinner, LinkButton, PencilGlyph } from './ui.jsx'
 import RuleActionModal from './RuleActionModal.jsx'
 import { CategoryCell, NamelessMerchant, getTxnMerchantLabel, getTxnName } from './TransactionRow.jsx'
@@ -35,7 +37,8 @@ import {
   DETAIL_LIST_MAX_HEIGHT,
   getDetailMonthSectionHeight,
   DetailPanelShell,
-  DetailTrendChart,
+  DetailTrendSection,
+  DetailListFooter,
   DetailRangeControl,
   computeDetailRange,
   detailRangeStableKey,
@@ -61,7 +64,7 @@ const TRANSACTION_DETAIL_TABLE_PREF_KEY = 'ui.transactionDetail.transactions.col
 // changed fields to merge into the host's row (category / notes / tags), or `null` when the row was
 // trashed. Hosts wire it once (usually via makeRowReconciler) and never need to change when a new
 // reconciled field is added here. See lib/txnMutations.js.
-export default function TransactionDetail({ txn, categories, onClose, onReconcile, onRulePrompt: externalRulePrompt, forceFloating = false, stackIndex = 0, isTopmost = true, dateStart = null, dateEnd = null, showPayeeActivity = true, availableTags: providedAvailableTags = null }) {
+export default function TransactionDetail({ txn, categories, onClose, onReconcile, onRulePrompt: externalRulePrompt, forceFloating = false, stackIndex = 0, isTopmost = true, dateStart = null, dateEnd = null, showPayeeActivity = true }) {
   // Date scope is the caller's call: Dashboard/Transactions pass their global filter; pages without a
   // filter bar pass nothing, in which case the payee trend defaults to the merchant's full history.
   const navigate = useNavigate()
@@ -73,8 +76,7 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
   const [rulePrompt, setRulePrompt]     = useState(null)
   const [detailCategories, setDetailCategories] = useState(categories)
   const [detailTxn, setDetailTxn] = useState(txn)
-  const [availableTags, setAvailableTags] = useState(providedAvailableTags || [])
-  const [tagsLoading, setTagsLoading] = useState(!providedAvailableTags)
+  const { tags: availableTags, loading: tagsLoading } = useTags()
   // Hold the panel invisible until its geometry settles, so it fades in fully formed rather than
   // visibly growing as the payee trend and tags land (see usePanelReveal).
   const revealed = usePanelReveal(panelRef, !trendLoading && !tagsLoading)
@@ -200,28 +202,6 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
     copy,
   } = usePagedTransactions({ activeKey, loadPage, exportParams: listParams, sortPreferenceKey: 'ui.transactionDetail.transactions.sort' })
 
-  useEffect(() => {
-    // When the caller already has the tag list (e.g. a host that loaded it), use it and skip the fetch
-    // so the Tags picker is ready at first paint instead of settling in after the panel is shown.
-    if (providedAvailableTags) {
-      setAvailableTags(providedAvailableTags)
-      setTagsLoading(false)
-      return
-    }
-    let cancelled = false
-    setTagsLoading(true)
-    api.getTags()
-      .then(rows => {
-        if (!cancelled) setAvailableTags(rows)
-      })
-      .catch(() => {
-        if (!cancelled) setAvailableTags([])
-      })
-      .finally(() => {
-        if (!cancelled) setTagsLoading(false)
-      })
-    return () => { cancelled = true }
-  }, [providedAvailableTags])
 
   useEffect(() => {
     // When the caller hides the payee-activity section (e.g. the import rule-suggestions report, where
@@ -576,9 +556,6 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
                 inheritedTagIds={inheritedTagIds}
                 blockedTagIds={blockedTagIds}
                 onToggleTag={(tag, present) => handleToggleTag(tag, present)}
-                onTagCreated={created => setAvailableTags(prev => (
-                  prev.some(tag => tag.id === created.id) ? prev : [...prev, created]
-                ))}
                 onClose={() => {}}
                 loading={tagsLoading}
                 positioning="relative"
@@ -642,18 +619,14 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
             Activity at {payee}{dateStart || dateEnd ? '' : ' — all time'}
           </div>
 
-          {trendLoading && trend.length === 0 ? <Spinner /> : trend.length === 0 ? (
-            <div style={{ fontSize: 13, color: 'var(--muted)', padding: '16px 0' }}>
-              No history found for this payee.
-            </div>
-          ) : (
-            <DetailTrendChart
-              trend={trend}
-              selectedMonth={selectedMonth}
-              onSelectMonth={setSelectedMonth}
-              isMonthActive={detailRangeActiveMonth(rangeMode, selectedMonth)}
-            />
-          )}
+          <DetailTrendSection
+            loading={trendLoading}
+            trend={trend}
+            emptyMessage="No history found for this payee."
+            selectedMonth={selectedMonth}
+            onSelectMonth={setSelectedMonth}
+            isMonthActive={detailRangeActiveMonth(rangeMode, selectedMonth)}
+          />
 
           {anchorReady && (
             <div style={{ marginTop: 24, minHeight: monthSectionHeight }}>
@@ -694,19 +667,10 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
                         : undefined
                     )}
                   />
-                  <div style={{
-                    padding: '8px 14px', fontSize: 13, fontWeight: 600,
-                    textAlign: 'right', borderTop: '1px solid var(--border)',
-                    background: 'var(--surface2)',
-                    borderLeft: '1px solid var(--border)',
-                    borderRight: '1px solid var(--border)',
-                    borderBottom: '1px solid var(--border)',
-                    borderBottomLeftRadius: 8,
-                    borderBottomRightRadius: 8,
-                  }}>
+                  <DetailListFooter>
                     {range.count ? `${range.count} matching · ` : ''}
-                    Total: {formatCurrency(range.count ? range.total : monthTxns.reduce((s, t) => s + t.amount, 0))}
-                  </div>
+                    Total: {formatTransactionAmount(range.count ? range.total : monthTxns.reduce((s, t) => s + t.amount, 0))}
+                  </DetailListFooter>
                 </div>
               )}
             </div>

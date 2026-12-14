@@ -5,7 +5,7 @@
 // was out of view or left untouched.
 //
 // The server keeps `ledger_epoch`, a number every write to a table the ledger pages show moves
-// (`db/database.py`). This page keeps the latest value it knows of and compares on its return: moved means
+// (`db/epochs.py`). This page keeps the latest value it knows of and compares on its return: moved means
 // someone else wrote, so the ledger pages reload; unchanged means they are already current and are left
 // alone.
 //
@@ -23,6 +23,7 @@
 
 import { useEffect, useMemo, useRef } from 'react'
 import { api } from './api.js'
+import { noteReferenceEpoch } from './referenceLists.js'
 
 export function createLedgerEpochTracker({ read, onChanged }) {
   let known = null
@@ -59,14 +60,15 @@ export function createLedgerEpochTracker({ read, onChanged }) {
   }
 }
 
-// The tracker for this page, kept current with this page's own writes. Checking is the caller's: when to
+// The tracker for this page, kept current with this page's own writes. Each read also hands the reference
+// epoch to the shared category and tag lists (`lib/referenceLists.js`). Checking is the caller's: when to
 // ask is a question about the whole return-to-the-app sequence (`BackgroundCatchUp` in App.jsx), not
 // about the epoch. `onChanged` is read through a ref, so a caller need not keep it stable.
 export function useLedgerEpochTracker(onChanged) {
   const onChangedRef = useRef(onChanged)
   onChangedRef.current = onChanged
   const tracker = useMemo(() => createLedgerEpochTracker({
-    read: () => api.getLedgerEpoch().then(r => r.epoch),
+    read: () => api.getLedgerEpoch().then(r => { noteReferenceEpoch(r.reference_epoch); return r.epoch }),
     onChanged: () => onChangedRef.current(),
   }), [])
   useEffect(() => {

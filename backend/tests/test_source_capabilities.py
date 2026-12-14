@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import unittest
 
+from backend.services.providers import get_adapter, supported_providers
 from backend.services.providers.plaid import PlaidAdapter
 from backend.services.providers.simplefin import SimpleFinAdapter
 from backend.services.source_capabilities import (
+    CURRENCY_PER_ACCOUNT,
+    CURRENCY_PER_TRANSACTION,
     KEEP_ZERO_AMOUNT,
     REJECT_ZERO_AMOUNT,
     SOURCE_AMAZON,
@@ -28,13 +31,17 @@ from backend.services.source_capabilities import (
 
 
 class ZeroAmountPolicyTests(unittest.TestCase):
-    def test_every_adapter_declares_a_policy(self):
-        # The base class supplies no default on purpose, so a new adapter that has not thought about $0
-        # rows raises here rather than silently inheriting whichever answer happened to be written first.
-        for adapter in (PlaidAdapter(), SimpleFinAdapter()):
-            with self.subTest(provider=adapter.provider):
-                self.assertIn(adapter.zero_amount_rows, (KEEP_ZERO_AMOUNT, REJECT_ZERO_AMOUNT),
-                              f"{adapter.provider} declares no zero-amount policy")
+    def test_every_adapter_declares_the_capabilities_that_have_no_default(self):
+        # The base class supplies no default for these on purpose, so a registered adapter that has not
+        # thought about them fails here rather than at its first sync.
+        for provider in supported_providers():
+            adapter = get_adapter(provider)
+            with self.subTest(provider=provider):
+                self.assertIn(getattr(adapter, "zero_amount_rows", None), (KEEP_ZERO_AMOUNT, REJECT_ZERO_AMOUNT),
+                              f"{provider} declares no zero-amount policy")
+                self.assertIn(getattr(adapter, "currency_scope", None),
+                              (CURRENCY_PER_ACCOUNT, CURRENCY_PER_TRANSACTION),
+                              f"{provider} declares no currency scope")
 
     def test_the_declared_policies_are_the_ones_the_reasoning_supports(self):
         # Stated as values rather than left implicit: each is a claim about the provider, and flipping one
@@ -45,7 +52,7 @@ class ZeroAmountPolicyTests(unittest.TestCase):
                          "SimpleFIN has no change feed and no pending pointer, so nothing can ever settle "
                          "a $0 row it published")
         self.assertEqual(zero_amount_policy_for_source(SOURCE_CSV), REJECT_ZERO_AMOUNT,
-                         "a CSV carries no identity between files, so the placeholder is unreachable")
+                         "a CSV's settled charge arrives in a later file as a row of its own")
         self.assertEqual(zero_amount_policy_for_source(SOURCE_AMAZON), KEEP_ZERO_AMOUNT,
                          "a $0 Amazon order is a finished record, not a placeholder")
         self.assertEqual(zero_amount_policy_for_source(SOURCE_PAYPAL_STATEMENT), REJECT_ZERO_AMOUNT,

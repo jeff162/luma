@@ -1,0 +1,113 @@
+# Reference docs that state intent, not a retelling of the code
+
+## What it is
+
+A review of the reference docs in `docs/` against one question: does each passage say something the code
+cannot? The code is the source of truth for what it does. A reference doc earns its text by stating what
+the code is for and what it must not break:
+
+- the goal, and what the code is trying to accomplish
+- what it is concerned about: the failure that would go unnoticed, the case that looks fine and is not
+- decisions about behavior ("a `DR` / `CR` suffix wins over a sign", "a malformed cell is refused, never
+  guessed", "lateness is measured against data freshness"). The code carries each one out, but it cannot
+  say the choice was deliberate, and one decision often governs several code paths. Kept as a list a
+  reader can go through, a decision that is wrong is visible as something to fix
+- contracts a caller or a callee relies on, and invariants the data must keep
+- a design pattern being followed, and why it makes the result better
+
+Anything else is a copy of the code that goes stale without anyone noticing. Checking a doc against the
+code then becomes checking that the code keeps the doc's expectations, not that the doc still describes
+it.
+
+The case for it, from the doc-conformance pass on `building-a-connector.md`: of the eight mismatches it
+found, one came from a stated goal and caught a real defect (a dropped foreign-currency row reported
+nowhere), one from a contract, and six from passages retelling the code. None of those six mattered to a
+caller, because the contract each one illustrated still held.
+
+**Where it stands:** started, and paused while the code-health audits continue. `architecture.md` has
+been through all four steps of the method below: rewritten, with what it moved now in code comments and
+the citations to it repointed. Next is `scale-and-limits.md`.
+
+## Scope
+
+The reference docs, which describe code that exists: `architecture.md` (taken first, as the one likeliest
+to have drifted into retelling), then `scale-and-limits.md`, `security-model.md` and `data-model.md`.
+`data-model.md` (about 40,000 words) goes last, a section at a time.
+
+Every other doc is outside this review. A manual for building something new (`building-a-connector.md`)
+or for running an instance (`operations.md`, `releasing.md`) is read by someone who acts without the code
+at hand, so its rules and procedures are its content, not a copy of the code; nor are the agent-guidance
+docs or the indexes reviewed here.
+
+## The questions, as they stand
+
+A first statement, refined by a trial on three `data-model.md` sections (*Amount and sign*, *Rule hygiene
+columns*, *Signals*), a step-1 pass on `building-a-connector.md` that showed a manual needs a different
+test, and the step-1 pass on `architecture.md` (maps, generated lists, a decision held in two docs).
+Expected to change again over the first few docs.
+
+The questions apply to claims about the system. A reader aid (contents, a table of which sections apply
+where) is not a claim; it stays while it is accurate.
+
+A map of the code is a reader aid too: it guides someone deciding where something new should live. Keep
+one, at the level of a subsystem and its entry module or directory, and write it as a guide (examples,
+general terms), never as an inventory: it may happen to list everything, but nothing should rely on it
+doing so. The per-subsystem file bullets (*Backend:*, *Frontend:*, *Storage:*) go; a line that states a
+rule ("`api.js` is the one API wrapper"; a schema change touches `init_db` and registers a migration)
+stays as the rule.
+
+1. **If the code changed what this passage says, would that be a bug or a refactor?** A bug: it is a
+   decision, contract or invariant. A refactor: it retells the code, and it goes.
+2. **Does the rule reach beyond one module?** If not, its home is the comment at that code
+   (`code-commenting-style.md`: the module's system comment, or the routine's), with its reason, and the
+   doc at most names it and points there. The doc holds the larger pattern the code is part of and a
+   concern that shows only across modules. A doc copy of a one-module rule goes once anything only the doc
+   said is in the comment.
+3. **Does a retelling carry a contract?** Rewrite it as the contract rather than cutting it. "Every
+   apply site and the seed attribute a row through `effect_rule_ids` and `bump_rule_effect_dates`" (as
+   `data-model.md` once put it) is the duty that a new apply site credit the rule; "restore refuses with a 409" is "restore never creates a
+   second live rule for a matcher", and the status code is the retelling.
+4. **Is an identifier a pointer or the content?** One name per claim, to find where the code keeps it,
+   stays. Functions walked through in order, column lists, file paths for each step and which stage does
+   a step go. A number that is a setting goes ("within two days"); a number that is the reason stays (a
+   commit costs ~1 ms against a ~1 s request; a guide said 90 days and the server allows 45).
+5. **Is an example evidence, or a pointer to code?** An example from one source stays when it shows a rule
+   is real or how its failure looks (SimpleFIN's required `posted` reading `0` and landing in 1970); it
+   goes when it only shows which code does the work.
+6. **Is it a list the code generates?** The doc states the purpose or rule and any deliberate exception,
+   and the members are the code's. The demo gate's purpose is that nothing non-demo enters the ledger
+   while demo data is loaded, so every path that brings data in takes it, a new one included; which paths
+   do today is not listed. Attaching a document is not gated, and says why, because an unrecorded
+   exception reads as a gap.
+7. **Does another doc own this?** Each decision has one definitive home. Another doc may repeat it where
+   it helps the reader there, citing the home; a repeat without a citation is what drifts.
+
+Moving a retelling to a comment happens only when it would pass `code-commenting-style.md` at that site,
+after checking the code and its callers agree with it; otherwise it is deleted.
+
+The trial suggests `data-model.md`, mostly decisions already, will lose less than its size implies; the
+work there is more rewording than cutting.
+
+## Method
+
+Per doc, the clean-up procedure already used on several docs, each step waiting for a go:
+
+1. Read the whole doc and classify each passage by the questions above, without writing.
+2. Show what would stay, what is reworded as a contract, what goes and what moves to a code comment.
+3. Rewrite the doc, then stop for review.
+4. Move what step 2 rehomed to its new place, fix citations in code and docs, and fix any instruction
+   wording that fed the bloat.
+
+**For the first few docs, step 1 also refines the questions.** Where a question cannot decide a passage,
+or the user's verdict differs from its answer, revise the question here before step 2, and re-check the
+earlier verdicts against the revision. The questions are written down as settled only once a doc goes
+through without changing them.
+
+**A mismatch between a doc and the code** goes to the user as usual (`AGENTS.md` → *When the docs and the
+code disagree*) when question 1 says the passage was a decision. Only a passage it calls a retelling is
+cut without choosing a side.
+
+## Owed
+
+- **When the review is done,** move the settled questions into the repo beside the other agent guidance
+  as a reusable review prompt, so the next pass over a doc starts from them.

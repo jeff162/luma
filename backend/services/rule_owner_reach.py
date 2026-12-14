@@ -20,7 +20,7 @@ definition.
 - Each pass is row-major, as in `rule_overlaps`: a row's haystacks are derived once and tested against every
   open rule, and a rule drops out once it has met every owner bucket the ledger holds.
 - The answer is cached in `db_meta`, stamped with `rule_reach_epoch`, which a trigger moves on any write to
-  what the answer reads (`database._RULE_REACH_EPOCH_SOURCES`). A read with the epoch unmoved is one lookup,
+  what the answer reads (`epochs._RULE_REACH_EPOCH_SOURCES`). A read with the epoch unmoved is one lookup,
   and reads that find it stale together share one scan (`services/cache_fill.py`).
   The cache travels with the database, so a restored ledger brings a cache that matches its own data or none.
 """
@@ -28,7 +28,7 @@ definition.
 import json
 import sqlite3
 
-from backend.db.database import RULE_REACH_EPOCH_KEY, db_meta_epoch
+from backend.db.epochs import RULE_REACH_EPOCH_KEY, db_meta_epoch
 from backend.services.account_groups import joined_group_owner_sql
 from backend.services.cache_fill import MISS, fill_once
 from backend.services.categorizer import row_match_texts, rule_matches_row_prepared, rule_scope_account_sql

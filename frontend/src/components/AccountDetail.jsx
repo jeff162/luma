@@ -26,7 +26,8 @@ import {
   getDetailMonthSectionHeight,
   DetailPanelShell,
   detailPanelWidthForTable,
-  DetailTrendChart,
+  DetailTrendSection,
+  DetailListFooter,
   DetailRangeControl,
   computeDetailRange,
   detailRangeStableKey,
@@ -369,20 +370,16 @@ export default function AccountDetail({ account, categories = [], onClose, onAcc
           </div>
         )}
 
-        {trendLoading && trend.length === 0 ? <Spinner /> : trend.length === 0 ? (
-          <div style={{ fontSize: 13, color: 'var(--muted)', padding: '16px 0' }}>
-            No history found for this account.
-          </div>
-        ) : (
-          <DetailTrendChart
-            trend={trend}
-            selectedMonth={selectedMonth}
-            onSelectMonth={month => { setStretch(null); setSelectedMonth(month) }}
-            isMonthActive={stretch
-              ? month => month >= stretch.rows_from.slice(0, 7) && month <= stretch.rows_to.slice(0, 7)
-              : detailRangeActiveMonth(rangeMode, selectedMonth)}
-          />
-        )}
+        <DetailTrendSection
+          loading={trendLoading}
+          trend={trend}
+          emptyMessage="No history found for this account."
+          selectedMonth={selectedMonth}
+          onSelectMonth={month => { setStretch(null); setSelectedMonth(month) }}
+          isMonthActive={stretch
+            ? month => month >= stretch.rows_from.slice(0, 7) && month <= stretch.rows_to.slice(0, 7)
+            : detailRangeActiveMonth(rangeMode, selectedMonth)}
+        />
 
         {anchorReady && (
           <div style={{ marginTop: 24, minHeight: monthSectionHeight }}>
@@ -430,16 +427,7 @@ export default function AccountDetail({ account, categories = [], onClose, onAcc
                   sortState={sortState}
                   onSort={onSort}
                 />
-                <div style={{
-                  padding: '8px 14px', fontSize: 13, fontWeight: 600,
-                  textAlign: 'right', borderTop: '1px solid var(--border)',
-                  background: 'var(--surface2)',
-                  borderLeft: '1px solid var(--border)',
-                  borderRight: '1px solid var(--border)',
-                  borderBottom: '1px solid var(--border)',
-                  borderBottomLeftRadius: 8,
-                  borderBottomRightRadius: 8,
-                }}>
+                <DetailListFooter>
                   {excludedOnly ? (
                     <>
                       Showing {txnTotal} excluded from total ·{' '}
@@ -462,7 +450,7 @@ export default function AccountDetail({ account, categories = [], onClose, onAcc
                       {range.total == null ? null : <>, total {formatSignedMoneyAmount(range.total)}</>}
                     </>
                   )}
-                </div>
+                </DetailListFooter>
               </div>
             )}
           </div>

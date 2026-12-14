@@ -55,6 +55,7 @@ from backend.routers.import_export.amazon import (
 from backend.services.amazon_import import AmazonItem, AmazonOrder, PaymentLeg, merge
 from backend.services import amazon_funding, txn_links
 from backend.services.categorizer import recategorize_all
+from backend.routers.rules import RuleCreate, create_rule_core
 
 
 def _cash_order(order_id="111-0000000-0000010", last4="4321", amount=37.32, refund=None):
@@ -124,6 +125,23 @@ class AmazonOrdersTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             rows = conn.execute("SELECT * FROM txn WHERE account_id = 'amazon' ORDER BY date DESC").fetchall()
         return [dict(r) for r in rows]
+
+    def test_a_rule_that_categorizes_an_order_row_is_credited_with_its_date(self):
+        # Applying categorizations to the orders is a rule-apply path like any other, so it keeps the
+        # stale-rule cleanup's `last_effect_date` current.
+        self._add_card_charge(37.32, date="2024-11-19")
+        with self._use_db_path(), get_db() as conn:
+            group = conn.execute(
+                "SELECT id FROM category WHERE parent_id IS NULL AND category_type = 'expense' LIMIT 1").fetchone()
+            category_id = str(uuid.uuid4())
+            conn.execute("INSERT INTO category (id, parent_id, name, category_type) VALUES (?, ?, 'Gadgets', 'expense')",
+                         (category_id, group["id"]))
+            rule_id = create_rule_core(conn, RuleCreate(keyword="widget", category_id=category_id))["id"]
+            run_amazon_import(conn, [_cash_order()], account_id="amazon", apply_categorization=True)
+            credited = conn.execute(
+                "SELECT last_effect_date FROM category_rule WHERE id = ?", (rule_id,)).fetchone()["last_effect_date"]
+        self.assertIn(category_id, {row["category_id"] for row in self._amazon_orders()})
+        self.assertEqual(credited, "2024-11-19")
 
     # ---- cash order with a matching card charge ---------------------------------------------------
 
@@ -548,9 +566,9 @@ class AmazonOrdersTests(unittest.TestCase):
         return [f["value"] for f in fields if f.get("header") == "Merged duplicate detail"]
 
     def test_merge_drops_a_near_duplicate_restating(self):
-        # The losing copy only restates the survivor's charge in different words — an abbreviation
-        # (AMAZON MARKETPLACE vs the survivor's AMAZON MKTPLACE …). It adds no new token, so the merge
-        # keeps the survivor and folds nothing in as "extra" detail.
+        # The losing copy only restates the survivor's charge in different words (AMAZON MARKETPLACE vs
+        # the survivor's AMAZON MKTPLACE …). It carries no identifier, so the merge keeps the survivor and
+        # folds nothing in as "extra" detail.
         survivor, loser = str(uuid.uuid4()), str(uuid.uuid4())
         self._insert_charge(survivor, "AMAZON MKTPLACE PMTSAMZN.COM/BILL WA SEATTLE")   # richest → kept
         self._insert_charge(loser, "AMAZON MARKETPLACE")
@@ -572,6 +590,19 @@ class AmazonOrdersTests(unittest.TestCase):
             result = merge_duplicate_charges(conn, applied["link_id"])
         self.assertEqual(result["survivor_id"], survivor)
         self.assertEqual(self._folded_detail(survivor), ["AMAZON MKTPLACE ORDER 112-9988776"])
+
+    def test_merge_drops_a_copy_whose_reference_is_the_survivors_written_differently(self):
+        # The same order reference without its hyphen: 9988776 survives inside 1129988776, so the copy
+        # carries nothing the survivor lacks and is not folded in as a novel reference.
+        survivor, loser = str(uuid.uuid4()), str(uuid.uuid4())
+        self._insert_charge(survivor, "AMAZON MKTPLACE PMTS ORDER 112-9988776 SEATTLE")   # richest → kept
+        self._insert_charge(loser, "AMAZON 1129988776")
+        with self._use_db_path(), get_db() as conn:
+            applied = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = merge_duplicate_charges(conn, applied["link_id"])
+        self.assertEqual(result["survivor_id"], survivor)
+        self.assertIsNotNone(self._txn(loser)["trashed_at"])
+        self.assertEqual(self._folded_detail(survivor), [])
 
     def test_merge_drops_a_generic_descriptor_with_new_words(self):
         # The losing copy adds new *words* (NA, PAYMENTS) but no distinguishing identifier — a generic
@@ -790,21 +821,12 @@ class AmazonOrdersTests(unittest.TestCase):
         '111-000,,Air Widget; ,J,2024-11-19,37.32,0,,,2.19,,"Test Card ending in 4321: 2024-11-19: $37.32; "\n'
     )
 
-    class _Upload:
-        def __init__(self, filename, text):
-            self.filename = filename
-            self._data = text.encode("utf-8")
-
-        async def read(self, size: int = -1):
-            return self._data
-
     def test_reimported_file_is_skipped_by_hash(self):
         # A file a completed import already took is recognized by content hash on a later upload — skipped
         # (no re-parse, no new all-duplicates card) and reported as already imported, whatever its name.
         # The skip names the card that covers it, which is what the notice tells the reader to look at.
-        import asyncio
-        from backend.routers.import_export.amazon import _imported_amazon_file_hashes, _read_amazon_uploads
-        drop = asyncio.run(_read_amazon_uploads([self._Upload("2016-orders.csv", self._ORDERS_CSV)]))
+        from backend.routers.import_export.amazon import _imported_amazon_file_hashes, read_amazon_exports
+        drop = read_amazon_exports([("2016-orders.csv", self._ORDERS_CSV)])
         orders, names, skipped, hashes = drop.orders, drop.names, drop.skipped, drop.file_hashes
         self.assertEqual((names, skipped, len(hashes)), (["2016-orders.csv"], [], 1))
         with self._use_db_path(), get_db() as conn:
@@ -812,7 +834,7 @@ class AmazonOrdersTests(unittest.TestCase):
                                         file_hashes=hashes)
             known = _imported_amazon_file_hashes(conn)
         self.assertEqual(set(known), {hashes[0]["hash"]})
-        drop2 = asyncio.run(_read_amazon_uploads([self._Upload("2016-orders copy.csv", self._ORDERS_CSV)], known))
+        drop2 = read_amazon_exports([("2016-orders copy.csv", self._ORDERS_CSV)], known)
         self.assertEqual((drop2.orders, drop2.names, drop2.file_hashes), ([], [], []))
         self.assertEqual(drop2.skipped, [{"filename": "2016-orders copy.csv", "reason": "already_imported",
                                      "matched_filename": "2016-orders.csv",
@@ -823,10 +845,8 @@ class AmazonOrdersTests(unittest.TestCase):
         # is reported as a duplicate *within this drop*, not as "already imported" — nothing was imported
         # before, so there is no card to look at and no rows to go looking for in the ledger. This is what
         # an export saved twice under two names (an items file holding the orders export) looks like.
-        import asyncio
-        from backend.routers.import_export.amazon import _read_amazon_uploads
-        drop = asyncio.run(
-            _read_amazon_uploads([self._Upload("a.csv", self._ORDERS_CSV), self._Upload("a (1).csv", self._ORDERS_CSV)]))
+        from backend.routers.import_export.amazon import read_amazon_exports
+        drop = read_amazon_exports([("a.csv", self._ORDERS_CSV), ("a (1).csv", self._ORDERS_CSV)])
         self.assertEqual(drop.names, ["a.csv"])
         self.assertEqual(drop.skipped, [{"filename": "a (1).csv", "reason": "duplicate_in_drop",
                                     "matched_filename": "a.csv", "matched_batch_id": None}])
@@ -1663,7 +1683,7 @@ class AmazonOrdersTests(unittest.TestCase):
             self.assertEqual(scan_scope_for_cross_account_duplicates(conn, ["amazon", "card"]), 0)
 
     def test_orders_linked_before_the_copy_existed_get_it_from_the_backfill(self):
-        from backend.db.database import _backfill_amazon_charge_text
+        from backend.db.migrations import _backfill_amazon_charge_text
         self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
             run_amazon_import(conn, [_cash_order()], account_id="amazon", apply_categorization=False)

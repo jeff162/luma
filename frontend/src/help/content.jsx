@@ -1371,6 +1371,11 @@ export const HELP_TOPICS = [
           stay until they are attached or deleted.
         </p>
         <p>
+          A transaction removed any other way &mdash; undoing or replacing the import it came from, removing
+          a connection&apos;s synced transactions, or deleting its account along with its transactions
+          &mdash; leaves its documents in the stored documents, ready to attach again.
+        </p>
+        <p>
           Attached files are stored as individual files in a directory next to the database file rather
           than inside the database. Attachments are included in backups along with the transactions that
           reference them -- so a backup taken after attaching a receipt contains the receipt. See{' '}
@@ -2130,7 +2135,8 @@ export const HELP_TOPICS = [
         <p>
           The scan groups by payee name, so a merchant whose name arrives in several spellings looks like
           several payees. When rules rename those transactions to one standardized name, that is the name
-          the scan sees, and the series is found.
+          the scan sees, and the series is found. A series already found keeps its transactions through such
+          a rename and takes the new name, unless it was given a name by hand.
         </p>
         <p>
           A charge already known to recur does not have to wait for the scan. When creating a rule for it

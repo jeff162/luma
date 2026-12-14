@@ -482,6 +482,9 @@ def update_series(series_id: str, body: SeriesUpdate):
                 raise HTTPException(status_code=400, detail="A recurring series must target a leaf category, not a group")
 
         display_name = body.display_name if body.display_name is not None else existing["display_name"]
+        # A name typed here is the user's, and a scan stops renaming the series from its charges. The editor
+        # sends the name with every save, so only a changed one counts.
+        name_source = "user" if display_name != existing["display_name"] else existing["name_source"]
         expected_amount = body.expected_amount if body.expected_amount is not None else existing["expected_amount"]
 
         amount_mode = existing["amount_mode"]
@@ -514,12 +517,12 @@ def update_series(series_id: str, body: SeriesUpdate):
         conn.execute(
             """
             UPDATE recurring_series
-            SET display_name = ?, cadence = ?, period_days = ?, category_id = ?, expected_amount = ?,
-                amount_mode = ?, expected_min = ?, expected_max = ?,
+            SET display_name = ?, name_source = ?, cadence = ?, period_days = ?, category_id = ?,
+                expected_amount = ?, amount_mode = ?, expected_min = ?, expected_max = ?,
                 next_due_date = ?, confirmed = 1, status = 'active', updated_at = datetime('now')
             WHERE id = ?
             """,
-            (display_name, cadence, period_days, category_id, expected_amount,
+            (display_name, name_source, cadence, period_days, category_id, expected_amount,
              amount_mode, expected_min, expected_max, next_due, series_id),
         )
         # Amount matching decides which rows the series owns, so a change to it has to re-run membership

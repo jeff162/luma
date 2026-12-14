@@ -345,14 +345,31 @@ def _install_stop_signal_handlers(server: uvicorn.Server) -> None:
         signal.signal(signal.SIGHUP, request_stop)
 
 
-def _instance_is_live(port: int) -> bool:
+def _health_hosts() -> list[str]:
+    """Where an instance on this machine answers. Loopback reaches every instance but a server bound to
+    one address of the machine (`FRONTEND_HOST`), which answers there alone; asked only on loopback, a
+    running one reads as gone and loses its lockfile to the launch that asked."""
+    host = _server_bind_host()
     try:
-        with urllib.request.urlopen(
-            f"http://{BROWSER_HOST}:{port}/api/health", timeout=HEALTH_TIMEOUT_SECONDS
-        ) as response:
-            return response.status == 200
-    except (urllib.error.URLError, OSError, ValueError):
-        return False
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return [BROWSER_HOST, host] if host else [BROWSER_HOST]
+    if address.is_loopback or address.is_unspecified:
+        return [BROWSER_HOST]
+    return [BROWSER_HOST, f"[{host}]" if address.version == 6 else host]
+
+
+def _instance_is_live(port: int) -> bool:
+    for host in _health_hosts():
+        try:
+            with urllib.request.urlopen(
+                f"http://{host}:{port}/api/health", timeout=HEALTH_TIMEOUT_SECONDS
+            ) as response:
+                if response.status == 200:
+                    return True
+        except (urllib.error.URLError, OSError, ValueError):
+            continue
+    return False
 
 
 def _running_instance_port() -> int | None:

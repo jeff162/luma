@@ -4,6 +4,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useBusyIndicator, PAINT_GATE_DELAY_MS } from '../lib/useBusyIndicator.js'
 import { api } from '../lib/api.js'
+import { loadCategories, useCategories } from '../lib/useCategories.js'
 import { txnMutations } from '../lib/txnMutations.js'
 import { Badge, Button } from './ui.jsx'
 import RuleForm, { ruleFormInitialValues } from './RuleForm.jsx'
@@ -17,7 +18,7 @@ const TIMEOUT_MS = 8000
  */
 
 function RuleModal({ prompt, onSave, onCancel }) {
-  const [categories, setCategories] = useState([])
+  const { categories } = useCategories()
   const [owners,     setOwners]     = useState([])
   const [accounts,   setAccounts]   = useState([])
   const [existingRule, setExistingRule] = useState(null)
@@ -37,13 +38,12 @@ function RuleModal({ prompt, onSave, onCancel }) {
     let cancelled = false
 
     Promise.all([
-      api.getCategories(),
+      loadCategories(),
       api.getOwners(),
       api.getAccounts(),
       prompt.transactionId ? api.getMatchingRuleForTransaction(prompt.transactionId) : Promise.resolve({ rule_id: null }),
-    ]).then(async ([cats, own, acc, match]) => {
+    ]).then(async ([, own, acc, match]) => {
       if (cancelled) return
-      setCategories(cats)
       setOwners(own)
       setAccounts(acc)
 

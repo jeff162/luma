@@ -14,6 +14,9 @@ concerns are split out as leaf modules that depend on `core` (never the reverse)
 - `rule_suggestion_actions` — the transactional Generate Rules review actions and their undo
 - `wallet_pairs` — the wallet reconciliation (the pairing itself is `services/wallet_pairs.py`)
 - `paypal_statement` — PayPal statement (PDF) import, a front end over `core`'s import
+- `amazon`   — the Amazon order import and reconciliation
+- `marketplaces` — the hooks each marketplace vendor registers, which `core` and the sync call instead of
+  importing a vendor
 
 This package preserves the original `backend.routers.import_export` import surface: every name
 the rest of the codebase and the tests imported from the old single module is re-exported here,

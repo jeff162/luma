@@ -29,7 +29,7 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
-from backend.routers import import_export, transactions as transactions_router
+from backend.routers import import_export, transaction_summaries, transactions as transactions_router
 from backend.routers.import_export.backup import export_transactions_csv
 from backend.routers.transactions import (
     _BULK_FILTER_KEYS, _build_transaction_filter, list_payee_names, list_transactions,
@@ -66,6 +66,7 @@ class FacetCoverageTests(unittest.TestCase):
         # real control database (conftest refuses it, correctly). The prefixes mirror main.py.
         app = FastAPI()
         app.include_router(transactions_router.router, prefix="/api/transactions")
+        app.include_router(transaction_summaries.router, prefix="/api/transactions")
         app.include_router(import_export.router, prefix="/api/import-export")
         return app.openapi()
 

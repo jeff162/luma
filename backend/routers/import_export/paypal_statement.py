@@ -23,9 +23,10 @@ import zipfile
 from dataclasses import dataclass
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from backend.db.database import get_db, refresh_planner_statistics
-from backend.db.demo_data import is_demo_data_loaded
+from backend.services.demo_gate import require_no_demo_data
 from backend.json_utils import safe_json_dict
 from backend.services.account_groups import effective_account_id
 from backend.services.amount_text import DECIMAL_POINT
@@ -72,7 +73,12 @@ class _Found:
     statement: Statement
 
 
-async def _read_uploads(files: list[UploadFile]) -> tuple[list[_Found], list[str], list[dict]]:
+async def _read_uploads(files: list[UploadFile]) -> list[tuple[str, bytes]]:
+    """The dropped files as `(name, bytes)`, for `_statements` to read on a worker thread."""
+    return [(upload.filename or "statement.pdf", await read_import_upload(upload)) for upload in files]
+
+
+def _statements(uploads: list[tuple[str, bytes]]) -> tuple[list[_Found], list[str], list[dict]]:
     """The statements in the dropped files — each PDF, and each PDF inside a zip — once each, however many
     times the same month was dropped; plus the files that are not PayPal statements, and the ones that
     look like one but could not be read."""
@@ -80,9 +86,7 @@ async def _read_uploads(files: list[UploadFile]) -> tuple[list[_Found], list[str
     unrecognized: list[str] = []
     unreadable: list[dict] = []
     seen: set[str] = set()
-    for upload in files:
-        name = upload.filename or "statement.pdf"
-        data = await read_import_upload(upload)
+    for name, data in uploads:
         for member_name, member in _documents(name, data, unrecognized, unreadable):
             try:
                 statement = read_statement(member)
@@ -208,7 +212,11 @@ async def scan_paypal_statements(files: list[UploadFile] = File(...)):
     """What the dropped files hold, before anything is imported: each statement's PayPal account and
     period, whether it was imported before, and which account each PayPal account's statements already go
     into. Read-only."""
-    found, unrecognized, unreadable = await _read_uploads(files)
+    return await run_in_threadpool(_scan_statements, await _read_uploads(files))
+
+
+def _scan_statements(uploads: list[tuple[str, bytes]]) -> dict:
+    found, unrecognized, unreadable = _statements(uploads)
     with get_db() as conn:
         imported = _imported_hashes(conn)
         ledger_currency = get_ledger_currency(conn)
@@ -304,15 +312,15 @@ async def import_paypal_statements(files: list[UploadFile] = File(...), assignme
         raise HTTPException(status_code=400, detail="Invalid assignments")
     if not isinstance(chosen, dict):
         raise HTTPException(status_code=400, detail="Invalid assignments")
+    return await run_in_threadpool(_import_statements, await _read_uploads(files), chosen)
+
+
+def _import_statements(uploads: list[tuple[str, bytes]], chosen: dict) -> dict:
     with get_db() as conn:
-        if is_demo_data_loaded(conn):
-            raise HTTPException(status_code=409, detail={
-                "code": "demo_data_loaded",
-                "message": "Clear the demo data before importing your own data.",
-            })
+        require_no_demo_data(conn, "importing your own data")
         require_no_pending_restore(conn, "importing")
 
-    found, unrecognized, unreadable = await _read_uploads(files)
+    found, unrecognized, unreadable = _statements(uploads)
     with get_db() as conn:
         imported_before = _imported_hashes(conn)
         ledger_currency = get_ledger_currency(conn)

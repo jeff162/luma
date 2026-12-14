@@ -27,7 +27,8 @@ from pydantic import BaseModel
 from backend import transport
 from backend.authorization import require_admin_or_local, shows_admin_features
 from backend.db.control_database import auth_required
-from backend.db.database import get_db, ledger_epoch
+from backend.db.database import get_db
+from backend.db.epochs import REFERENCE_EPOCH_KEY, db_meta_epoch, ledger_epoch
 from backend.routers.import_export.amazon import BATCH_SOURCE_KIND as AMAZON_BATCH_SOURCE_KIND
 from backend.routers.import_export.amazon import reconciliation_attention_count
 from backend.routers.tasks import security_tasks
@@ -232,19 +233,19 @@ def auto_update_check():
 
 
 # Read by a client returning to the foreground, which reloads its ledger pages only if this moved while it
-# was away (`ledger_epoch` in db/database.py).
+# was away (`ledger_epoch` in db/epochs.py), and after its own writes. The reference epoch rides along, so
+# its cached category and tag lists are checked at the same moments with no request of their own.
 @router.get("/ledger-epoch")
 def get_ledger_epoch():
     with get_db() as conn:
-        return {"epoch": ledger_epoch(conn)}
+        return {"epoch": ledger_epoch(conn), "reference_epoch": db_meta_epoch(conn, REFERENCE_EPOCH_KEY)}
 
 
 # The derived caches a start leaves stale, filled before a page asks for one, so the first visit to Tasks
 # or to Rules under the owner lens after a start or a write does not wait for a whole-ledger computation.
-# Asked for by the client's catch-up rather than run at start, because there is no tenant to run as until a
-# request names one (as with the watched-folder scan). Each read is a lookup when its cache is current. The
-# rule reach is filled only for a viewer whose lens is on, since nothing else reads it and its scan is
-# the most expensive of them.
+# Asked for by the client's catch-up (`docs/architecture.md` → *Data flow*). Each read is a lookup when its
+# cache is current. The rule reach is filled only for a viewer whose lens is on, since nothing else reads it
+# and its scan is the most expensive of them.
 @router.post("/warm-derived-caches")
 def warm_derived_caches(rule_reach: bool = False):
     with get_db() as conn:
@@ -254,8 +255,8 @@ def warm_derived_caches(rule_reach: bool = False):
         ).fetchall()
         for row in amazon_batches:
             reconciliation_attention_count(conn, row["id"])
+        # Fills the import cards' wallet counts too: both come from one analysis.
         wallet_pairs.wallet_attention_counts(conn)
-        wallet_pairs.card_counts(conn)
         if rule_reach:
             rule_owner_reach(conn)
     return {"ok": True}

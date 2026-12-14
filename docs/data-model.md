@@ -226,6 +226,14 @@ purchase has no same-time mirror on another account, and its later payment is an
 - **`''` is the user saying this wallet has nothing to find**, and is kept. Text is otherwise at least
   three characters, since shorter text matches inside unrelated descriptors.
 - It is read from the group root when that has a value, else from the row's own account, the way type is.
+- **Which rows name a wallet is stored** (`services/wallet_mentions.py`), because wallet pairing and its
+  review would otherwise search the text of every row. `txn_wallet_mention` holds each row whose text
+  contains a wallet's lowercased match text or one of its forms, keyed by that text, and
+  `wallet_mention_term` the texts and forms it covers. It is a superset, confirmed row by row with
+  `names_wallet`, since a form there counts only at the start of a word. Triggers keep it, on the four
+  text columns of `txn` and on an account's type, match text and parent; a text new to the table is
+  looked for in every row. It is derived, is not backed up, and is settled against the wallets at every
+  start.
 
 ### Names and labels
 
@@ -787,8 +795,8 @@ as the user's delete, and Restore clears it, since live-row reads require the co
   pointers. A detach, by contrast, leaves the canonical row in place and restores `auto_merge` only.
 - A row hard-rejected at import (`import_batch_duplicate`) was never inserted, so no trash restore
   reaches it. *Import anyway* on its card is the path, and when the import its verdict leaned on leaves
-  the ledger the row is judged again (`rejudge_orphaned_rejections`; `architecture.md` → *Records are
-  revisited*).
+  the ledger the row is judged again (`rejudge_orphaned_rejections`; `architecture.md` → *Duplicate
+  detection*).
 
 ## Categories
 
@@ -1240,7 +1248,8 @@ nothing written onto the row would get anyone's attention. A charge on a closed 
 
 - **An alert records an arrival, not a match.** `rule_alert_hit` gets a `(rule_id, txn_id)` row only for
   a row new to the ledger: a file import, an Amazon orders import, a sync's added rows, a held duplicate
-  brought in. Each path calls `record_arrivals` inside its own transaction. Categorize, a rule's apply,
+  brought in. Each path calls `record_arrivals` inside its own transaction. A transaction entered by hand
+  is not an arrival: the person who typed it already knows it is there. Categorize, a rule's apply,
   the re-check after a rule edit and the re-apply after an account change never record one, so saving
   an alert rule does not report the account's history. A pending row that settles keeps its id, and the
   primary key makes a second hand-over a no-op.
@@ -1263,8 +1272,9 @@ nothing written onto the row would get anyone's attention. A charge on a closed 
 
 - **`last_effect_date`**: the newest transaction date the rule has applied a live effect to, kept as a
   forward-only maximum. It is the transaction's date, never wall-clock, so a re-run cannot drift it.
-  Every apply site and the seed attribute a row through `effect_rule_ids` and `bump_rule_effect_dates`,
-  and a rule alert that fires counts as an effect.
+  Every path that applies the rules credits the rules it applied, through `RulePass`
+  (`services/categorizer.py`), so a new path owes the same; the seed attributes a row the same way, and a
+  rule alert that fires counts as an effect.
   A rule is credited for a row it wins even when an import or a manual edit holds that row's category;
   a rule that always loses to a more specific one reads as never used.
 - **`deleted_at`**: the rules trash. The categorizer and the matcher-identity checks filter
@@ -1419,12 +1429,21 @@ Detection is `backend/services/recurring_detection.py`; the API is `backend/rout
 - **The payee is the name the row shows**, `display_name` first, then normalized (lower-cased,
   punctuation to spaces, trailing store numbers and domain endings dropped). A rename or a rule's
   `clean_name` therefore groups a vendor's spellings.
-- **`payee_key` is derived**, rebuilt from the current members' names on every full scan, so a
-  normalization change cannot strand a series. It comes from the members and not the editable label.
+- **`payee_key` is derived** from the current members' names and not the editable label: every full scan
+  rebuilds it for every series, so a normalization change cannot strand one, and a scoped scan rebuilds it
+  for the series in its scope before matching, while the renamed rows still point at it, so a series
+  follows its rows through a rename.
 - **The label** is a rule-authored name if the members have one, else the most common name still
-  appearing recently, else the newest member's. A user rename persists and does not affect matching.
+  appearing recently, else the newest member's. `name_source` says who chose it: `detected`, and a payee
+  series is renamed from the rows it owns on every scan, so its name follows a rename of them; or `user`,
+  set when the series editor saves a changed name, which no scan touches. A rule-backed series is named
+  from its rule and a transfer from its accounts, whatever the value. The label does not affect matching.
 - **Timing regularity is the primary signal.** A high-volume irregular payee scores itself out through
   gap variance, with no name blocklist.
+- **A group that has gone quiet gets no series, not a slower one.** Recency is measured in periods, so
+  the same stale charges read at a longer cadence pass a test they failed at the right one. When a
+  group's rhythm is declined only for staleness, the amount-cluster fallback is not tried, since every
+  cluster is at least as old as the group (`_declined_as_stale`).
 
 ### Amount
 
@@ -1455,7 +1474,7 @@ manually created series are always `variable`; for a rule-backed one the rule ow
 - **An auto candidate is skipped when a user-owned series covers it**: same payee and category with an
   overlapping account scope, where NULL covers every account.
 - **A row a link set aside as a second record of counted money is not a member of anything**
-  (`second_record_txn_ids_sql`, `services/link_held_rows.py`): an Amazon order's card charge, and the
+  (`is_second_record_sql`, `services/link_held_rows.py`): an Amazon order's card charge, and the
   excluded card or bank side of a PayPal payment pair. The counted row carries the series; the charge
   would surface the same obligation again as money movement, and transfer pairing cannot absorb it
   because both rows go the same direction. A PayPal transfer pair's legs and a wallet funding leg stay in
@@ -1478,6 +1497,10 @@ manually created series are always `variable`; for a rule-backed one the rule ow
   `status='active'` series wholesale. Manual (`source='manual'`), confirmed and suppressed series are
   user-owned and never overwritten. Confirm, suppress, edit, manual create, pin and exclude all make a
   series user-owned.
+- **A user-owned series' cadence is never re-derived.** A scan rewrites its counts, amounts,
+  `last_txn_date` and `next_due_date` from the rows it owns (`_write_series_stats`), and its label while
+  `name_source` is `detected` (*Identity and grouping*), never `cadence` or `period_days`: confirming
+  adopts the schedule along with the series.
 - **A candidate matching a user-owned identity is not proposed.** The identity is
   `(payee_key, category_id, account_id, price point)`. A component NULL on either side matches
   anything: category is derived from member rows, which keep being recategorized, so a decision made
@@ -1593,12 +1616,8 @@ and the category.
   them.
 - The transfer pass reads every money-movement row in the window even on a scoped scan.
 
-Two obstacles, both tracked in [`backlog/recurring-detection.md`](backlog/recurring-detection.md):
+One obstacle, tracked in [`backlog/recurring-detection.md`](backlog/recurring-detection.md):
 
-- **Recency is measured in periods, which biases a stale series' cadence long.** `_score` discards a
-  reading whose last charge is more than three periods old, after the cadence is proposed, so a longer
-  proposed period passes more easily. Confirmation then freezes the cadence:
-  `_write_series_stats` never rewrites `cadence` / `period_days`.
 - **A pair that is not a series is shown nowhere.** Pairing is derived per scan and not stored, so no
   other surface can ask whether a row is half of a transfer.
 
@@ -1733,7 +1752,7 @@ the placeholder was inserted.
 | source | policy | reason |
 | --- | --- | --- |
 | Plaid | keep | a settling charge arrives only as a `modified` revision of the row it names |
-| SimpleFIN | reject | no change feed; the settled charge arrives as an ordinary row. It sometimes reuses the placeholder's id, so the already-held branch of `_insert_added` re-stamps provider fields |
+| SimpleFIN | reject | no change feed; the settled charge arrives as an ordinary row. It sometimes reuses the placeholder's id, so `_settle_already_held` re-stamps provider fields |
 | CSV, PayPal | reject | the settled charge is a row in a later file |
 | Amazon | keep | a `$0` order is a finished record (gift card, promotion) |
 
@@ -2065,7 +2084,9 @@ and never removed, since it carries the coverage claim.
 ### Coverage has two shapes
 
 - **A file** stores its trusted window and terminal date per source account label on
-  `import_batch_account`.
+  `import_batch_account`. The terminal date is the newest date on any dated row in the file, including
+  rows the import leaves out (a refused currency, a $0 placeholder, a skipped account): the source reached
+  that date whether or not the row is imported.
 - **A connection** stores `coverage_start_date` / `coverage_through_date` on `connection_account`. A
   cursor delta is a set of rows, not a date range, so only the chain of cursor plus
   `initial_sync_complete` can carry a claim.
@@ -2108,12 +2129,18 @@ on the bank.
   `terminal_window_days`), and are registered before the coverage computation returns for a connection
   whose range lies inside its own lag.
 - **A source that does not outrun its own lag covers nothing.** Its rows still reconcile one-to-one.
+- **A candidate is the row's own source's when it carries the row's non-empty label, or came from the
+  importing data source's earlier file on the receiving account** (`same_source_terminal_candidates`), as
+  for Rule 1. An empty label names no source account, so another file without an account column is
+  another source, reached only through the account scope and only when the receiving account has history
+  there. Read by label alone, every such file on every account was one source, and a same-amount row on
+  another account's terminal day was refused.
 
 **A revised amount is a correction** (`match_terminal_amount_revision`). Rule 5 pairs on exact hash,
 then on amount; a row whose amount moved matches neither. The `(source, date, descriptor)` group is
 reconciled as a set: equal amounts pair off first, and a lone leftover on each side is a revision. The
 held row is updated in place (amount and `content_hash`), so the user's edits stay. It is same-source
-only, and the row is not re-homed to the correcting batch, so undoing that import leaves the corrected
+only, by the reading above, and the row is not re-homed to the correcting batch, so undoing that import leaves the corrected
 amount.
 
 **Candidates shown for a coverage reject** (`_display_candidates`) are filtered after the verdict. A
@@ -2303,7 +2330,7 @@ only answer to what a file left out.
 
 A data source may name a directory on the server (`csv_import_profile.watch_dir`); a file of a kind
 that source takes appearing there — a CSV, or for the PayPal source also a statement PDF — is imported
-unattended. The mechanism is in `architecture.md` → *Import / export*.
+unattended. The mechanism is in `routers/import_export/watch.py`.
 
 **`watch_dir` and `watch_enabled` are separate.** A restore from another instance clears the switch and
 keeps the path, so the person can see what the folder was. Clearing the path clears the switch.
@@ -2712,7 +2739,7 @@ one part: either half alone restores and never syncs.
 It covers the whole data database, so a restore reproduces the working app and not only the ledger:
 every table, the user's decisions and preferences included, plus each document file. The exceptions
 are listed with their reasons in `backend/tests/test_backup_restore.py`: `EXCLUDED_TABLES` (among them
-`connection_sync_log`, `import_watch_file`, the `document_fts` index, `db_meta`, and the credential
+`connection_sync_log`, `import_watch_file`, the `document_fts` index, the wallet-mention tables, `db_meta`, and the credential
 tables that ride the other backup) and `EXCLUDED_COLUMNS`.
 `test_backup_carries_every_column_of_every_table` compares each section's columns with the live table,
 because an omitted column restores at its default, which for `txn.trashed_at` would bring every trashed
@@ -3019,8 +3046,7 @@ the screen size, shorter side first, plus the orientation on a touch screen (`@m
 `@touch-810x1080-portrait`). It is the screen and not the window, so resizing a window keeps its layout.
 Each save also writes the plain `<key>`, the latest layout from any device, which a screen with no layout
 of its own starts from (`useDeviceLayoutPreference`). Every other preference is shared across devices,
-and a page left open picks up another device's change on its next catch-up (`architecture.md` → *A change
-made elsewhere reaches an open page through the ledger epoch*).
+and a page left open picks up another device's change on its next catch-up (`architecture.md` → *Data flow*).
 
 **A restore keeps preferences only for the users who exist once it is done**: the backup's users when its
 accounts part is restored, this install's users when only the data is. Preferences are keyed by user id
@@ -3043,7 +3069,7 @@ out.
 
 A fresh database is created in the current schema by `init_db` and stamped `CURRENT_VERSION`. An
 existing one is advanced by `run_migrations`, which applies each registered `@migration(version)` newer
-than `db_meta.version`, in order. `backend/db/database.py` is the record of what each migration does. A
+than `db_meta.version`, in order. `backend/db/migrations.py` is the record of what each migration does. A
 database from before the rebrand has no upgrade path; it comes across by backup and restore.
 
 **The two paths share no code.** A column added to `init_db` without a migration, or the reverse, leaves
@@ -3093,7 +3119,7 @@ When the schema changes:
 - `exclude_from_totals` is honored by every cross-cutting summary and chart. **A scope the user named
   explicitly is the exception**: a drill into one group or category shows that group's own activity
   unfiltered, so `/summary/by-category-in-group` applies no exclusion and the trend endpoints apply it
-  only when no `category_id` scopes them. A group or category include chip names a scope the same way,
+  only when no `category_id` or `group_id` scopes them. A group or category include chip names a scope the same way,
   so its rows count in every summary even when it is excluded: `group: Transfers` reports the transfers.
   Tag, account and payee chips select rows without naming what they are filed under, so they do not.
   `append_totals_exclusion` is the one implementation, shared by every summary and the list feed's
@@ -3246,6 +3272,12 @@ already means a tag attachment in this codebase.
 - **Nothing cascades a stored document away.** Every wipe of the ledger names `document` explicitly.
 - **Detaching** returns a document to the stored set. **Deleting** removes the row and then the file.
   Moving a document directly between transactions is refused.
+- **A document outlives every removal of its transaction but the purge.** Undoing or replacing an
+  import, removing a connection's synced transactions and deleting an account with its transactions
+  return its documents to the stored set first (`return_documents_to_stored`), folding into an identical
+  stored copy, so a re-import can have them attached again. A returned document keeps its `created_at`,
+  the date it was added, so it sorts among the stored set by that and not by when it came back. Only
+  purging the trash, deleting the document or wiping the ledger deletes one.
 - **Arriving where an identical file already is keeps the one already there.** The duplicate check on
   upload applies to the stored set as its own scope.
 - **Several documents may hang off one transaction.**
@@ -3463,8 +3495,8 @@ and owed decisions*.
 - **Marketplace enrichment remainder**: AZAD ingestion ergonomics, re-deriving enrichment from stored
   raw values, the column-centric mapping rework, and hand-mapping an AZAD layout Luma cannot read.
   → [`backlog/amazon-paypal-improvements.md`](backlog/amazon-paypal-improvements.md)
-- **Recurring detection**: the pool-load cost of a scoped scan, the long-cadence bias on stale series,
-  and showing a transfer pair that is not a series.
+- **Recurring detection**: the pool-load cost of a scoped scan, and showing a transfer pair that is not
+  a series.
   → [`backlog/recurring-detection.md`](backlog/recurring-detection.md)
 - **Dedupe follow-ups**, including the prefix-stripping item and a duplicate-resolution history.
   → [`backlog/duplicate-detection-improvements.md`](backlog/duplicate-detection-improvements.md)

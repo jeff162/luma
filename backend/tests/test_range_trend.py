@@ -19,7 +19,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
-from backend.routers.transactions import RANGE_TREND_MAX_RANGES, monthly_trend, range_trend
+from backend.routers.transaction_summaries import RANGE_TREND_MAX_RANGES, monthly_trend, range_trend
 from backend.services.transaction_facets import TransactionFacets
 from backend.services.txn_splits import save_split
 

@@ -16,14 +16,8 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from backend.db.database import (
-    SHARED_OWNER_ID,
-    _backfill_display_name_source,
-    get_db,
-    init_db,
-    reset_current_db_path,
-    set_current_db_path,
-)
+from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
+from backend.db.migrations import _backfill_display_name_source
 from backend.services.categorizer import recategorize_all
 from backend.routers.transactions import update_merchant
 

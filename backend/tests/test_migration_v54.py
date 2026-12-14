@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 
 
 class MigrationV54Tests(unittest.TestCase):
@@ -51,18 +51,18 @@ class MigrationV54Tests(unittest.TestCase):
         ).fetchone()["category_overridden"]
 
     def test_only_trusted_import_rows_are_unlocked(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.conn.commit()
 
         self.assertEqual(self._lock("imported"), 0)
         for still_locked in ("manual", "split", "legacy"):
             self.assertEqual(self._lock(still_locked), 1, still_locked)
         self.assertEqual(self._lock("ruled"), 0)
-        self.assertEqual(database.get_db_version(self.conn), database.CURRENT_VERSION)
+        self.assertEqual(migrations.get_db_version(self.conn), migrations.CURRENT_VERSION)
 
     def test_a_restore_of_an_older_backup_unlocks_them_again(self):
         # The restored rows carry the pre-v54 bit, so the step has to run after a restore too.
-        database.run_post_restore_data_init(self.conn, 53)
+        migrations.run_post_restore_data_init(self.conn, 53)
         self.assertEqual(self._lock("imported"), 0)
         self.assertEqual(self._lock("manual"), 1)
 

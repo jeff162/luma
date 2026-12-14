@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 
 
 class MigrationV60Tests(unittest.TestCase):
@@ -49,7 +49,7 @@ class MigrationV60Tests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _upgrade(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.conn.commit()
 
     def test_an_existing_row_arrives_as_a_sync_with_its_values(self):
@@ -59,7 +59,7 @@ class MigrationV60Tests(unittest.TestCase):
             (row["event"], row["connection_id"], row["institution"], row["started_at"], row["added"], row["detail"]),
             ("sync", "c1", "Northgate", "2026-09-01T10:00:00Z", 4, None),
         )
-        self.assertEqual(database.get_db_version(self.conn), database.CURRENT_VERSION)
+        self.assertEqual(migrations.get_db_version(self.conn), migrations.CURRENT_VERSION)
 
     def test_a_row_can_outlive_its_connection_and_exist_without_one(self):
         self._upgrade()
@@ -78,7 +78,7 @@ class MigrationV60Tests(unittest.TestCase):
 
     def test_running_it_again_changes_nothing(self):
         self._upgrade()
-        database.MIGRATIONS[60](self.conn)
+        migrations.MIGRATIONS[60](self.conn)
         self.assertEqual([r["id"] for r in self.conn.execute("SELECT id FROM connection_sync_log")], ["s1"])
 
 

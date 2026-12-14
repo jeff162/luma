@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.db import database
+from backend.db import migrations
 
 
 class PlaidTransactionIdNamespaceTests(unittest.TestCase):
@@ -55,7 +55,7 @@ class PlaidTransactionIdNamespaceTests(unittest.TestCase):
         return {r["id"]: r["external_transaction_id"] for r in self.conn.execute("SELECT * FROM txn")}
 
     def test_every_bare_plaid_id_takes_the_prefix_and_nothing_else_moves(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         self.assertEqual(self._ids(), {
             "plaid-row": "plaid:lPNjeW1nR6CDn5okmGQ6hEpMo4lLNoSrzqDje",
             "orphan-row": "plaid:Zq7TmW2pLx9VbN4cR8dKs1HyGf3JuE6oAi5Ye",
@@ -69,9 +69,9 @@ class PlaidTransactionIdNamespaceTests(unittest.TestCase):
         self.assertEqual(payloads, [{"external_transaction_id": "plaid:held-1", "amount": 5}, {"amount": 6}])
 
     def test_replaying_it_after_a_restore_does_not_prefix_twice(self):
-        database.run_migrations(self.conn)
+        migrations.run_migrations(self.conn)
         before = self._ids()
-        database.run_post_restore_data_init(self.conn, 70)
+        migrations.run_post_restore_data_init(self.conn, 70)
         self.assertEqual(self._ids(), before)
 
 

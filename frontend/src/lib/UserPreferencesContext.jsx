@@ -24,6 +24,8 @@
  * 3. Another device's change arrives through `refreshPreferences`, which the background catch-up calls on
  *    each return to the page. It takes the server's value for every key except one this page is saving or
  *    has written since the read began, since the server copy of that key may predate the local write.
+ *    Without the re-read, a page left open would also save its stale copy of a list preference (saved
+ *    filters) over another device's edit.
  *
  * Preferences are gated behind `preferencesReady`: until the initial load resolves, the
  * provider shows a tiny loading state rather than render children with stale defaults that

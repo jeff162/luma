@@ -22,6 +22,7 @@ from pathlib import Path
 
 from backend.db import control_database as cdb
 from backend.db import database
+from backend.routers.import_export.core import run_import_core
 
 from backend.services.duplicate_detection import (
     CROSS_ACCOUNT_DATE_WINDOW_DAYS,
@@ -199,6 +200,85 @@ class BuilderThreadsTheWindowThroughTests(unittest.TestCase):
         # falling outside the rule entirely.
         self._seed(3)
         self.assertEqual(self._terminal_days(), {"2026-07-25", "2026-07-26", "2026-07-27"})
+
+
+class SingleAccountFilesTests(unittest.TestCase):
+    """A file with no account column carries an empty source label, which names no source account: two such
+    files are one source only under one data source on one account. Each test imports an earlier file that
+    ends on the 27th with a cafe charge, then a later one carrying the same charge on that day — worded
+    differently where both land on one account, since an identical row is refused by its hash first."""
+
+    EARLIER = "Date,Description,Amount\n2026-07-20,HARDWARE,-9.00\n2026-07-27,CORNER CAFE,-4.50\n"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = str(Path(self.tmp.name) / "data.db")
+        database.init_db(self.path)
+        with database.get_db(self.path) as conn:
+            for account_id, name in (("a1", "Checking"), ("a2", "Joint Checking")):
+                conn.execute(
+                    "INSERT INTO account (id, name, display_name, type, owner_id) VALUES (?,?,?,'depository',?)",
+                    (account_id, name, name, database.SHARED_OWNER_ID),
+                )
+            conn.execute(
+                "INSERT INTO csv_import_profile (id, name, column_map, terminal_window_days) VALUES ('p1','Bank','{}',1)")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _import(self, text, *, account_id, profile_id=None):
+        cfg = {
+            "account_id": account_id, "profile_id": profile_id,
+            "column_map": {"date": "Date", "description": "Description", "amount": "Amount"},
+            "date_format": "%Y-%m-%d", "amount_convention": "single_signed", "apply_categorization": False,
+        }
+        token = database.set_current_db_path(self.path)
+        try:
+            return run_import_core(text, cfg, filename="statement.csv")
+        finally:
+            database.reset_current_db_path(token)
+
+    def _cafe_rows(self):
+        with database.get_db(self.path) as conn:
+            return sorted(tuple(r) for r in conn.execute(
+                "SELECT account_id, amount FROM txn WHERE raw_name = 'CORNER CAFE'"))
+
+    def _reasons(self, batch_id):
+        with database.get_db(self.path) as conn:
+            return [r["reason"] for r in conn.execute(
+                "SELECT reason FROM import_batch_duplicate WHERE batch_id = ?", (batch_id,))]
+
+    def test_a_file_on_another_account_is_not_its_source(self):
+        self._import(self.EARLIER, account_id="a1")
+        later = self._import("Date,Description,Amount\n2026-07-27,CORNER CAFE,-4.50\n", account_id="a2")
+        self.assertEqual(self._reasons(later["batch_id"]), [])
+        self.assertEqual(self._cafe_rows(), [("a1", 4.5), ("a2", 4.5)])
+
+    def test_a_revised_amount_on_another_account_is_not_a_revision(self):
+        self._import(self.EARLIER, account_id="a1", profile_id="p1")
+        later = self._import(
+            "Date,Description,Amount\n2026-07-27,CORNER CAFE,-5.25\n", account_id="a2", profile_id="p1")
+        self.assertEqual(later["updated"], 0)
+        self.assertEqual(self._cafe_rows(), [("a1", 4.5), ("a2", 5.25)])
+
+    def test_a_file_on_the_same_account_is_its_source_under_one_data_source(self):
+        self._import(self.EARLIER, account_id="a1", profile_id="p1")
+        later = self._import("Date,Description,Amount\n2026-07-27,POS CAFE 0042,-4.50\n", account_id="a1", profile_id="p1")
+        self.assertEqual(self._reasons(later["batch_id"]), [
+            "Matches a remaining transaction from the terminal covered day in an earlier import for this source account"])
+
+    def test_a_revised_amount_on_the_same_account_is_a_revision_under_one_data_source(self):
+        self._import(self.EARLIER, account_id="a1", profile_id="p1")
+        later = self._import(
+            "Date,Description,Amount\n2026-07-27,CORNER CAFE,-5.25\n", account_id="a1", profile_id="p1")
+        self.assertEqual(later["updated"], 1)
+        self.assertEqual(self._cafe_rows(), [("a1", 5.25)])
+
+    def test_a_file_on_the_same_account_is_another_source_without_a_data_source(self):
+        self._import(self.EARLIER, account_id="a1")
+        later = self._import("Date,Description,Amount\n2026-07-27,POS CAFE 0042,-4.50\n", account_id="a1")
+        self.assertEqual(self._reasons(later["batch_id"]), [
+            "Matches a remaining transaction from the terminal covered day in an earlier import in this account scope"])
 
 
 if __name__ == "__main__":

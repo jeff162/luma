@@ -32,6 +32,7 @@ from typing import Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from backend.db.database import get_db
 from backend.services.amount_text import DECIMAL_POINT, DecimalSeparator
@@ -40,6 +41,7 @@ from .core import (
     MAX_DISTINCT_VALUES_PER_COLUMN,
     PAYPAL_SOURCE_KIND,
     AmountColumnMap,
+    decode_import_text,
     latest_date_by_value,
     parse_amount,
     parse_csv_text,
@@ -95,12 +97,11 @@ async def preview_csv(file: UploadFile = File(...)):
     - previous_batch_accounts: accounts imported in previous batch (for dup warning)
     - config_snapshot: column/account config from previous batch (to restore)
     """
-    content = await read_import_upload(file)
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = content.decode("latin-1")
+    text = decode_import_text(await read_import_upload(file))
+    return await run_in_threadpool(_preview, text, file.filename or "")
 
+
+def _preview(text: str, filename: str) -> dict:
     try:
         parsed = parse_csv_text(text)
     except Exception as e:
@@ -115,7 +116,6 @@ async def preview_csv(file: UploadFile = File(...)):
     rows = all_rows[:10]
     total_rows = len(all_rows)
 
-    filename  = file.filename or ""
     # One definition of the fingerprint, shared with the import and the watched-folder scan
     # (`ParsedFile.fingerprint`), which drop blank header cells. Building it here from
     # `header_cells` instead meant a file with a trailing comma on its header row auto-matched a
@@ -235,7 +235,7 @@ async def preview_csv(file: UploadFile = File(...)):
 
 
 @router.post("/preview/amounts")
-async def preview_amounts(req: PreviewAmountsRequest):
+def preview_amounts(req: PreviewAmountsRequest):
     """
     Return the signed amount for each posted preview row — positionally aligned with `rows`, `null`
     where the row can't be parsed or the convention's columns aren't mapped.
@@ -269,11 +269,12 @@ async def preview_account_dates(
     skip_rows: int = Form(0),
 ):
     """`{"latest": {account value: date}}` for the file, keyed `""` when it has no account column."""
-    content = await read_import_upload(file)
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = content.decode("latin-1")
+    text = decode_import_text(await read_import_upload(file))
+    return await run_in_threadpool(_account_dates, text, date_column, date_format, account_column, skip_rows)
+
+
+def _account_dates(text: str, date_column: str, date_format: str, account_column: Optional[str],
+                   skip_rows: int) -> dict:
     try:
         parsed = parse_csv_text(text)
     except Exception as e:

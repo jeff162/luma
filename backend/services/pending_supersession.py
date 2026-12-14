@@ -52,10 +52,14 @@ PAIRING_MAX_GROWTH = 2.0
 def oldest_held_pending_date(conn, connection_id: str) -> str | None:
     """The date of the oldest live pending row this connection brought in, so an adapter can reach back to
     it and list its range completely. None when the connection holds no pending row."""
+    # CROSS JOIN fixes the order: the connection's batches, then their rows. Left to choose, the planner
+    # walks the date index for the earliest pending row and, with none, reads every transaction. Binding the
+    # batch ids as values instead (as `account_groups.group_account_ids` does) still leaves the choice to
+    # row estimates, and a source with a couple of dozen batches already tips them to the full read.
     row = conn.execute(
         """
         SELECT MIN(t.date) AS oldest
-        FROM   txn t JOIN import_batch b ON b.id = t.import_batch_id
+        FROM   import_batch b CROSS JOIN txn t ON t.import_batch_id = b.id
         WHERE  b.connection_id = ? AND t.is_pending = 1 AND t.trashed_at IS NULL
           AND  t.external_transaction_id IS NOT NULL
         """,

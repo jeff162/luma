@@ -15,7 +15,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
-from backend.routers.transactions import list_transactions, monthly_by_group, monthly_trend
+from backend.routers.transaction_summaries import monthly_by_group, monthly_trend
+from backend.routers.transactions import list_transactions
 from backend.services.transaction_facets import TransactionFacets
 
 
@@ -180,6 +181,21 @@ class MonthlyByGroupTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["series_id"], groceries_id)
         self.assertEqual(rows[0]["series_name"], "Groceries")
+
+    def test_excluded_group_drill_keeps_its_own_rows(self):
+        # Opening a group the totals leave out shows its activity, as the group breakdown does
+        # (docs/data-model.md → Reporting assumptions); the overview still leaves it out.
+        account_id = self._insert_account("Primary Checking")
+        transfers_id = self._insert_category(name="Transfers", parent_id=None, category_type="expense", exclude_from_totals=1)
+        card_payment_id = self._insert_category(name="Card Payment", parent_id=transfers_id, category_type="expense")
+        self._insert_transaction(account_id=account_id, category_id=card_payment_id, amount=250.0, date="2026-04-20")
+
+        with self._use_db_path():
+            drilled = monthly_by_group(months=24, account_id=None, group_id=transfers_id)
+            overview = monthly_by_group(months=24, account_id=None, group_id=None)
+
+        self.assertEqual([(r["series_id"], r["total"]) for r in drilled], [(card_payment_id, 250.0)])
+        self.assertEqual(overview, [])
 
     def test_owner_filter_restricts_monthly_by_group(self):
         account_id = self._insert_account("Checking")

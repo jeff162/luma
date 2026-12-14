@@ -30,6 +30,13 @@ const {
   ImportedCategoryWorkspaceRenderer,
   useImportedCategoryWorkspace,
 } = await import('../ImportedCategoryWorkspaceContext.jsx')
+const { reloadCategories } = await import('../../lib/useCategories.js')
+
+// The provider shows the shared category list; this puts `rows` in it.
+async function showCategories(rows) {
+  api.getCategories.mockResolvedValue(rows)
+  await act(async () => { await reloadCategories() })
+}
 
 const draftOf = label => ({ snapshot: { tree: { income: [], expense: [] }, sourceOrder: [label], setAsideOrder: [] } })
 
@@ -180,7 +187,7 @@ describe('applying the draft', () => {
 
   it('sends the whole draft as one plan naming live categories by id', async () => {
     await renderProvider()
-    act(() => { ctx.handleCategoriesChanged([unassigned, coffee, tolls, food]) })
+    await showCategories([unassigned, coffee, tolls, food])
     api.applyImportedCategoryWorkspace.mockResolvedValue({ categories: [unassigned, tolls, food] })
     api.saveCategoryWorkspaceDraft.mockResolvedValue({ revision: 4 })
 
@@ -195,7 +202,7 @@ describe('applying the draft', () => {
 
   it('reloads the tree and says so when the server refuses the plan', async () => {
     await renderProvider()
-    act(() => { ctx.handleCategoriesChanged([unassigned, coffee, tolls, food]) })
+    await showCategories([unassigned, coffee, tolls, food])
     api.getCategories.mockClear()
     api.applyImportedCategoryWorkspace.mockRejectedValue(new Error('Some of these categories were organized somewhere else.'))
 

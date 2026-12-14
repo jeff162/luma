@@ -142,8 +142,9 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Callable, Iterable, NamedTuple, Optional
 
+from backend.app_logging import log_error
 from backend.json_utils import safe_json_dict
-from backend.services.account_groups import group_accounts_sql
+from backend.services.account_groups import group_account_ids
 from backend.services.categorizer import source_match_text_from_json
 from backend.services.amazon_order_amount import LINK_KIND as AMAZON_ORDER_LINK_KIND
 from backend.services.connection_mapping import provider_account_label
@@ -1057,7 +1058,7 @@ def _amount_window_rows(conn, receiving_account_id: str, on_date, window_days: i
            WHERE  ROUND(t.amount, 2) = ROUND(?, 2)
              AND  t.account_id <> ?
              AND  t.trashed_at IS NULL
-             AND  date(t.date) BETWEEN date(?) AND date(?)""",
+             AND  t.date BETWEEN date(?) AND date(?)""",
         (float(amount), receiving_account_id, low, high),
     ).fetchall()
 
@@ -1290,7 +1291,11 @@ class DedupeContext:
     # on. What lets Rule 1 recognise a source account the export has since renamed, or one a
     # single-account source never named at all.
     own_source_coverage_by_account: dict = field(default_factory=dict)
+    # Terminal-day candidates by the source account they came from: a non-empty source label, or (like
+    # `own_source_coverage_by_account`) the account the importing data source's earlier files landed on.
+    # An empty label names no source account, so a candidate with one is keyed only by its scope.
     terminal_day_candidates_by_csv_day: dict = field(default_factory=dict)
+    own_source_terminal_candidates_by_account_day: dict = field(default_factory=dict)
     terminal_day_candidates_by_scope_day: dict = field(default_factory=dict)
     accounts_with_prior_history: set = field(default_factory=set)
     explicit_alias_csv_values: set = field(default_factory=set)
@@ -1307,6 +1312,14 @@ class DedupeContext:
     # exposing it here keeps that one definition of "what scope is this row in" rather than letting
     # each ingestion path re-derive it.
     scope_id_for: Optional[Callable[[Optional[str], str], Optional[str]]] = None
+
+    def same_source_terminal_candidates(self, csv_value: str, receiving_account_id: str, day: str) -> list[dict]:
+        """The terminal-day candidates on `day` that came from this row's own source account: its label, when
+        it has one, or the importing data source's earlier files on the receiving account."""
+        by_label = self.terminal_day_candidates_by_csv_day.get((csv_value, day), []) if csv_value else []
+        by_account = self.own_source_terminal_candidates_by_account_day.get((receiving_account_id, day), [])
+        seen = {c["id"] for c in by_label}
+        return [*by_label, *(c for c in by_account if c["id"] not in seen)]
 
 
 @dataclass
@@ -1845,8 +1858,9 @@ def evaluate_duplicate(
     terminal_day_reconciled = False
     if context.coverage_strategy_enabled:
         same_source = [c for d in row_dates
-                       for c in context.terminal_day_candidates_by_csv_day.get((csv_value, d), [])
+                       for c in context.same_source_terminal_candidates(csv_value, receiving_account_id, d)
                        if _available(c)]
+        same_source_ids = {c["id"] for c in same_source}
         receiving_account_is_known = (
             receiving_account_id in context.accounts_with_prior_history
             or csv_value in context.explicit_alias_csv_values
@@ -1857,16 +1871,21 @@ def evaluate_duplicate(
              if _available(c)]
             if receiving_account_is_known else []
         )
-        terminal_day_reconciled = bool(same_source) or any(
-            c.get("csv_value") != csv_value for c in scope_terminal
-        )
+        # The scope's candidates from another source account. With no label on either side the label
+        # cannot tell them apart, so what is not this source's by `same_source_terminal_candidates` is
+        # another's — the same reading Rule 2 gives an empty label.
+        other_source_terminal = [
+            c for c in scope_terminal
+            if c["id"] not in same_source_ids and (c.get("csv_value") != csv_value or not csv_value)
+        ]
+        terminal_day_reconciled = bool(same_source) or bool(other_source_terminal)
         if terminal_day_reconciled:
             matched_term = match_terminal_day_candidate(
                 same_source, content_hash=content_hash, amount=amount, incoming_merchant=incoming_merchant,
             )
             if not matched_term:
                 matched_term = match_terminal_day_candidate(
-                    [c for c in scope_terminal if c.get("csv_value") != csv_value],
+                    other_source_terminal,
                     content_hash=content_hash, amount=amount, incoming_merchant=incoming_merchant,
                 )
             if matched_term:
@@ -1875,7 +1894,7 @@ def evaluate_duplicate(
                     matched=candidate_summary(matched_term),
                     reason=(
                         "Matches a remaining transaction from the terminal covered day in an earlier import"
-                        + (" for this source account" if matched_term.get("csv_value") == csv_value
+                        + (" for this source account" if matched_term["id"] in same_source_ids
                            else " in this account scope")
                     ),
                     terminal_day_reconciled=True,
@@ -2026,6 +2045,7 @@ def build_dedupe_context(
     import_coverage_by_scope_id: dict[str, list[dict]] = {}
     own_source_coverage_by_account: dict[str, list[dict]] = {}
     terminal_day_candidates_by_csv_day: dict[tuple[str, str], list[dict]] = {}
+    own_source_terminal_candidates_by_account_day: dict[tuple[str, str], list[dict]] = {}
     terminal_day_candidates_by_scope_day: dict[tuple[str, str], list[dict]] = {}
     accounts_with_prior_history: set[str] = set()
 
@@ -2112,16 +2132,16 @@ def build_dedupe_context(
                 accounts_with_prior_history.add(str(r["account_id"]))
 
     if relevant_effective_account_ids:
-        ph = _placeholders(relevant_effective_account_ids)
+        members = group_account_ids(conn, relevant_effective_account_ids)
         for r in conn.execute(
             f"""SELECT t.id, t.account_id, t.content_hash, t.date, t.posted_date, t.raw_name,
                        t.merchant_name, t.display_name, t.amount, t.import_evidence_json, t.import_batch_id,
                        COALESCE(a.parent_account_id, a.id) AS effective_account_id
                 FROM   txn t JOIN account a ON a.id = t.account_id
-                WHERE  t.account_id IN {group_accounts_sql(f"IN ({ph})")}
+                WHERE  t.account_id IN ({_placeholders(members)})
                   AND  t.is_pending = 0
                   AND  t.content_hash IS NOT NULL""",
-            list(relevant_effective_account_ids),
+            members,
         ).fetchall():
             if _from_excluded_batch(r):
                 continue
@@ -2259,7 +2279,8 @@ def build_dedupe_context(
                 "scope_id": terminal_meta.get("scope_id"),
                 "_consumed": False,
             }
-            terminal_day_candidates_by_csv_day.setdefault((csv_value, row["date"]), []).append(candidate)
+            if csv_value:
+                terminal_day_candidates_by_csv_day.setdefault((csv_value, row["date"]), []).append(candidate)
             if terminal_meta.get("scope_id"):
                 terminal_day_candidates_by_scope_day.setdefault(
                     (terminal_meta["scope_id"], row["date"]), []
@@ -2326,6 +2347,7 @@ def build_dedupe_context(
                 terminal_batch_lookup[(entry["batch_id"], csv_value, soft_date)] = {
                     "batch_id": entry["batch_id"], "csv_value": csv_value,
                     "terminal_date": terminal_date, "scope_id": scope_id,
+                    "own_source_account": own_source_account,
                 }
                 terminal_dates.add(soft_date)
             terminal_batch_ids.add(entry["batch_id"])
@@ -2366,7 +2388,11 @@ def build_dedupe_context(
                 "scope_id": terminal_meta.get("scope_id"),
                 "_consumed": False,
             }
-            terminal_day_candidates_by_csv_day.setdefault((csv_value, row["date"]), []).append(candidate)
+            if csv_value:
+                terminal_day_candidates_by_csv_day.setdefault((csv_value, row["date"]), []).append(candidate)
+            if terminal_meta.get("own_source_account"):
+                own_source_terminal_candidates_by_account_day.setdefault(
+                    (str(row["account_id"] or ""), row["date"]), []).append(candidate)
             if terminal_meta.get("scope_id"):
                 terminal_day_candidates_by_scope_day.setdefault((terminal_meta["scope_id"], row["date"]), []).append(candidate)
 
@@ -2379,6 +2405,7 @@ def build_dedupe_context(
         import_coverage_by_scope_id=import_coverage_by_scope_id,
         own_source_coverage_by_account=own_source_coverage_by_account,
         terminal_day_candidates_by_csv_day=terminal_day_candidates_by_csv_day,
+        own_source_terminal_candidates_by_account_day=own_source_terminal_candidates_by_account_day,
         terminal_day_candidates_by_scope_day=terminal_day_candidates_by_scope_day,
         accounts_with_prior_history=accounts_with_prior_history,
         explicit_alias_csv_values=alias_values,
@@ -2886,7 +2913,8 @@ def mark_import_suspects(conn: sqlite3.Connection, batch_id: str, *,
     window = CROSS_ACCOUNT_DATE_WINDOW_DAYS
     candidates = _cross_account_candidates(conn, batch_id, window, txn_ids)
     if candidates:
-        never = _never_duplicates(conn)
+        never = _never_duplicates(
+            conn, {i for r in candidates for i in (r["new_id"], r["existing_id"])})
         candidates = [r for r in candidates
                       if not never(r["new_id"], r["new_type"], r["existing_id"], r["existing_type"])]
     if exclude_pairs:
@@ -2936,16 +2964,21 @@ def account_types_can_match(type_a: Optional[str], type_b: Optional[str]) -> boo
     return group_a is None or group_b is None or group_a == group_b
 
 
-def _never_duplicates(conn: sqlite3.Connection) -> Callable[[str, Optional[str], str, Optional[str]], bool]:
+def _never_duplicates(conn: sqlite3.Connection, txn_ids: Optional[Iterable[str]] = None
+                      ) -> Callable[[str, Optional[str], str, Optional[str]], bool]:
     """A test, for both sweeps, of whether two rows (each with its account's effective type) can never be
     a duplicate pair: their account types cannot be one account, the rows are a wallet funding pair, they
     are the charges of two different Amazon orders, they are two different Amazon orders, or a PayPal
-    source gave them different transaction ids (`refuting_ids_by_txn`)."""
+    source gave them different transaction ids (`refuting_ids_by_txn`).
+
+    `txn_ids`, when given, are the only rows the test will be asked about, and the links and orders are
+    read for those alone: an import's sweep tests a handful of candidates, and reading every link and order
+    in the ledger was nearly all of its cost."""
     # Imported here: `services.wallet_pairs` imports this module.
     from backend.services.wallet_pairs import funding_pairs
-    paired = funding_pairs(conn)
-    order_of = amazon_order_of_charge(conn)
-    placed = amazon_order_of_order_row(conn)
+    paired = funding_pairs(conn, txn_ids)
+    order_of = amazon_order_of_charge(conn, txn_ids)
+    placed = amazon_order_of_order_row(conn, txn_ids)
     issued = refuting_ids_by_txn(conn)
 
     def different(lookup: dict[str, str], id_a: str, id_b: str) -> bool:
@@ -3034,19 +3067,18 @@ def restated_source_ids(conn: sqlite3.Connection, *, profile_id: Optional[str] =
             for profile, held in named.items()}
 
 
-def amazon_order_of_order_row(conn: sqlite3.Connection) -> dict[str, str]:
-    """``order txn id → Amazon order id`` for every order an Amazon orders import made a transaction of,
-    read from the order id the import puts in its evidence, whether or not a charge is linked. Two orders
-    are two purchases, however alike their totals and dates."""
-    rows = conn.execute(
-        """SELECT t.id, json_extract(f.value, '$.value') AS order_id
-           FROM   txn t
-           JOIN   import_batch b ON b.id = t.import_batch_id,
-                  json_each(CASE WHEN json_valid(t.import_evidence_json) THEN t.import_evidence_json ELSE '{}' END,
-                            '$.extra_text_fields') f
-           WHERE  b.source_kind = 'marketplace:amazon'
-             AND  json_extract(f.value, '$.header') = 'Amazon Order'"""
-    ).fetchall()
+def amazon_order_of_order_row(conn: sqlite3.Connection, txn_ids: Optional[Iterable[str]] = None) -> dict[str, str]:
+    """``order txn id → Amazon order id`` for every order an Amazon orders import made a transaction of, or
+    for those of ``txn_ids``, read from the order id the import puts in its evidence, whether or not a
+    charge is linked. Two orders are two purchases, however alike their totals and dates."""
+    query = """SELECT t.id, json_extract(f.value, '$.value') AS order_id
+               FROM   txn t
+               JOIN   import_batch b ON b.id = t.import_batch_id,
+                      json_each(CASE WHEN json_valid(t.import_evidence_json) THEN t.import_evidence_json ELSE '{}' END,
+                                '$.extra_text_fields') f
+               WHERE  b.source_kind = 'marketplace:amazon'
+                 AND  json_extract(f.value, '$.header') = 'Amazon Order'"""
+    rows = in_id_chunks(conn, query, "t.id", txn_ids)
     return {r["id"]: str(r["order_id"]) for r in rows if r["order_id"]}
 
 
@@ -3055,19 +3087,28 @@ def amazon_order_of_charge(conn: sqlite3.Connection, txn_ids: Optional[Iterable[
     of ``txn_ids``. Two charges paying two different orders are two payments, so they are never one charge
     imported twice. Two charges of *one* order are not covered: two copies of a charge can add up to an
     order's total and be accepted as its split shipments."""
+    # CROSS JOIN fixes the member side as the outer loop: given a long id list, SQLite otherwise starts
+    # from every link of the kind and probes each one for each id.
     query = """SELECT m.txn_id, m.link_id
-               FROM   txn_link_member m JOIN txn_link l ON l.id = m.link_id
+               FROM   txn_link_member m CROSS JOIN txn_link l ON l.id = m.link_id
                WHERE  l.kind = ? AND m.role = 'charge'"""
-    if txn_ids is None:
-        rows = conn.execute(query, (AMAZON_ORDER_LINK_KIND,)).fetchall()
-    else:
-        ids = list(dict.fromkeys(txn_ids))
-        rows = []
-        for start in range(0, len(ids), 500):
-            chunk = ids[start:start + 500]
-            rows += conn.execute(f"{query} AND m.txn_id IN ({','.join('?' * len(chunk))})",
-                                 (AMAZON_ORDER_LINK_KIND, *chunk)).fetchall()
+    rows = in_id_chunks(conn, query, "m.txn_id", txn_ids, (AMAZON_ORDER_LINK_KIND,))
     return {r["txn_id"]: r["link_id"] for r in rows}
+
+
+def in_id_chunks(conn: sqlite3.Connection, query: str, column: str, ids: Optional[Iterable[str]],
+                 params: tuple = ()) -> list[sqlite3.Row]:
+    """The rows of `query` (whose WHERE clause it extends), all of them when `ids` is None, otherwise only
+    those whose `column` is one of `ids`, asked in chunks SQLite can bind."""
+    if ids is None:
+        return conn.execute(query, params).fetchall()
+    ids = list(dict.fromkeys(ids))
+    rows: list[sqlite3.Row] = []
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        rows += conn.execute(f"{query} AND {column} IN ({','.join('?' * len(chunk))})",
+                             (*params, *chunk)).fetchall()
+    return rows
 
 
 def clear_flags_between_amazon_orders(conn: sqlite3.Connection, charge_id: str) -> int:
@@ -3203,7 +3244,9 @@ _CROSS_ACCOUNT_CANDIDATE_SQL = """
 
 
 def sweep_import_suspects(conn: sqlite3.Connection, batch_id: str, *,
-                          txn_ids: list[str] | None = None) -> None:
+                          txn_ids: list[str] | None = None,
+                          exclude_pairs: set[tuple[str, str]] | None = None,
+                          promote: bool = True) -> None:
     """The post-ingest duplicate sweep, as its two halves are always run together: soft-flag this batch's
     cross-account matches, then promote the ones whose accounts the user has already merged.
 
@@ -3213,9 +3256,14 @@ def sweep_import_suspects(conn: sqlite3.Connection, batch_id: str, *,
     can proceed: one 109-second sweep took a sync's request with it, froze the progress panel behind it
     (the sync marker is cleared after the response), and failed every unrelated preference write for the
     duration. Nothing in any caller's response depends on the result — it feeds the card's pills, read
-    later — so every caller commits its ingest first and calls this after.
+    later — so every caller commits its ingest first and calls this after, through `sweep_after_ingest`.
+
+    `promote=False` flags without promoting, and `exclude_pairs` keeps pairs out of the flagging, for a
+    caller adding rows the user has just insisted on (`mark_import_suspects`).
     """
-    mark_import_suspects(conn, batch_id, txn_ids=txn_ids)
+    mark_import_suspects(conn, batch_id, txn_ids=txn_ids, exclude_pairs=exclude_pairs)
+    if not promote:
+        return
     # Scoped to the accounts this batch touched: promotion asks "has the user already merged these two
     # accounts", which can only be true for accounts the batch actually landed rows on.
     account_ids = [
@@ -3226,6 +3274,20 @@ def sweep_import_suspects(conn: sqlite3.Connection, batch_id: str, *,
     ]
     if account_ids:
         promote_in_group_suspects_to_confirmed(conn, account_ids)
+
+
+def sweep_after_ingest(connection, batch_id: str, *, txn_ids: list[str] | None = None,
+                       exclude_pairs: set[tuple[str, str]] | None = None, promote: bool = True) -> None:
+    """Run `sweep_import_suspects` in the connection context manager given, once the rows it judges have
+    committed. A failure is logged rather than raised: the rows have landed, the response does not depend
+    on the sweep, and the passes after it (marketplace, refund and wallet pairing) still have to run."""
+    try:
+        with connection as conn:
+            sweep_import_suspects(
+                conn, batch_id, txn_ids=txn_ids, exclude_pairs=exclude_pairs, promote=promote,
+            )
+    except Exception as e:
+        log_error(f"[duplicates] sweep after ingest failed for batch {batch_id}: {e}", exc_info=e)
 
 
 def list_suspects(conn: sqlite3.Connection, *, batch_id: str | None = None, limit: int = 500) -> list[dict]:
@@ -4797,18 +4859,31 @@ def scan_scope_for_cross_account_duplicates(conn: sqlite3.Connection,
         # `window` days apart never pair (so a monthly repeat isn't flagged against itself), a differing
         # explicit check number is discarded (two distinct checks share amount + "Check"), and pairs whose
         # texts don't relate at all are skipped.
+        #
+        # Walked in date order so each row meets only the rows inside the window: a group is every row of
+        # one amount across all history, and a monthly charge of a fixed amount would otherwise make the
+        # pairs grow with the square of the history. A row whose date does not parse is never within the
+        # window of anything. Each pair keeps the orientation its rows have in `members`, which the sort
+        # below breaks ties by.
+        dated = sorted(
+            (day.toordinal(), index, row)
+            for index, row in enumerate(members)
+            if (day := _parse_iso_date(row["date"])) is not None
+        )
         candidates = []
-        for i in range(len(members)):
-            for j in range(i + 1, len(members)):
-                a, b = members[i], members[j]
+        for i in range(len(dated)):
+            day_i, index_i, row_i = dated[i]
+            for j in range(i + 1, len(dated)):
+                day_j, index_j, row_j = dated[j]
+                dist = day_j - day_i
+                if dist > window:
+                    break
+                a, b = (row_i, row_j) if index_i < index_j else (row_j, row_i)
                 if _same_origin(a, b) or _distinct_by_source_id(a, b):
                     continue  # one source does not report a charge twice — a legitimate repeat
                 if _sorted_pair(a["id"], b["id"]) in judged:
                     continue  # the user has already decided these two are not the same charge
                 if never(a["id"], a["account_type"], b["id"], b["account_type"]):
-                    continue
-                dist = _date_distance_days(a["date"], b["date"])
-                if dist > window:
                     continue
                 if are_distinct_checks(a["merchant_name"], b["merchant_name"]):
                     continue

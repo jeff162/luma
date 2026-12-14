@@ -14,12 +14,14 @@ need to know which rows those are, and they ask different questions:
   row's category being excluded *now*, not how it got there: a hand edit that files the row in an
   excluded category leaves it just as held, and a row the user has filed in a counted category is their
   decision, which the user makes by editing or unlinking it.
-- **`second_record_txn_ids_sql`: which rows are a second record of money another row counts.** Recurring
+- **`is_second_record_sql`: whether a row is a second record of money another row counts.** Recurring
   detection leaves these out, since the counted row carries the series. A wallet transfer pair's legs are
   held but are not second records: the two opposite legs are the movement transfer pairing reads. A
   wallet leg is neither the counted purchase nor a duplicate of it, so it stays in the pool as well.
 
-Each returns `(sql, params)` for a `t.id NOT IN (...)` clause.
+Each returns `(sql, params)`. `held_txn_ids_sql` is the list for a `t.id NOT IN (...)` clause; a rule
+apply reads it once. `is_second_record_sql` is a test of one row, because detection reads only a window
+of the ledger, and a list would be built from every link in its history.
 """
 
 from __future__ import annotations
@@ -54,26 +56,26 @@ def held_txn_ids_sql() -> tuple[str, tuple]:
                  pairs.LINK_KIND, pairs.WALLET_ROLE, pairs.COUNTERPART_ROLE)
 
 
-def second_record_txn_ids_sql() -> tuple[str, tuple]:
+def is_second_record_sql(alias: str) -> tuple[str, tuple]:
+    """An `EXISTS (...)` test of whether the row `alias` is a second record, answered through the row's own
+    link memberships (`idx_txn_link_member_txn`)."""
     # A wallet payment pair has its two rows in the same direction; the card or bank side is the second
     # record only when the pairing excluded it (`enrichment`), since a pair whose wallet row was already
     # money movement leaves the card row as the one that counts.
     pairs = _wallet_pairs()
-    sql = """
-        SELECT m.txn_id
-        FROM   txn_link l
-        JOIN   txn_link_member m ON m.link_id = l.id AND m.role = ?
-        WHERE  l.kind = ?
-        UNION ALL
-        SELECT c.txn_id
-        FROM   txn_link l
-        JOIN   txn_link_member c  ON c.link_id = l.id AND c.role = ?
-        JOIN   txn_link_member pm ON pm.link_id = l.id AND pm.role = ?
-        JOIN   txn ct ON ct.id = c.txn_id
-        JOIN   txn pt ON pt.id = pm.txn_id
-        WHERE  l.kind = ?
-          AND  (ct.amount > 0) = (pt.amount > 0)
-          AND  ct.category_source = 'enrichment'
-    """
-    return sql, (AMAZON_CHARGE_ROLE, AMAZON_ORDER_KIND, pairs.COUNTERPART_ROLE, pairs.WALLET_ROLE,
-                 pairs.LINK_KIND)
+    sql = f"""EXISTS (
+        SELECT 1
+        FROM   txn_link_member m
+        JOIN   txn_link l ON l.id = m.link_id
+        WHERE  m.txn_id = {alias}.id
+          AND  (   (l.kind = ? AND m.role = ?)
+                OR (    l.kind = ? AND m.role = ?
+                    AND {alias}.category_source = 'enrichment'
+                    AND EXISTS (
+                        SELECT 1
+                        FROM   txn_link_member pm
+                        JOIN   txn pt ON pt.id = pm.txn_id
+                        WHERE  pm.link_id = l.id AND pm.role = ?
+                          AND  ({alias}.amount > 0) = (pt.amount > 0)))))"""
+    return sql, (AMAZON_ORDER_KIND, AMAZON_CHARGE_ROLE, pairs.LINK_KIND, pairs.COUNTERPART_ROLE,
+                 pairs.WALLET_ROLE)

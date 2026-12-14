@@ -11,10 +11,12 @@ backups — including "I am only adding a provider".
 | --- | --- | --- |
 | `README.md` → *Security* | someone deciding whether to run Luma | the model in plain terms: what protects what, what a leak means |
 | `SECURITY.md` | someone reporting a vulnerability | reporting route, supported versions, what is in scope, and the deliberate design properties that are **not** vulnerabilities |
-| `architecture.md` → *Identity, access & deployment model* / *Token vault & transport security* | someone changing the code | the mechanism **as built** — tables, endpoints, constants, call order |
+| `architecture.md` → *Identity, access & deployment model* / *Token vault & transport security* | someone changing the code | how the pieces fit together and the contracts between them |
+| the module docstrings (`services/crypto_service.py`, `transport.py`, `authorization.py`, `services/sign_in_sessions.py`, `services/app_passkey.py`, `services/attempt_limiter.py`) | someone changing that module | the mechanism **as built** — tables, endpoints, constants, call order |
 
 This document holds the reasoning underneath, so a premise is abandoned deliberately rather than by
-accident. Where a fact is about *how it works*, it links to `architecture.md` rather than repeating it.
+accident. Where a fact is about *how it works*, it links to the code or `architecture.md` rather than
+repeating it.
 
 ## Contents
 
@@ -124,7 +126,8 @@ can reach, where it may be is the operator's**: watching is confined to `imports
 in `WATCH_FOLDER_ROOTS`, because an administrator in the app need not have a shell on the machine, and
 with sign-in protection off the admin check passes everyone. The confinement is
 checked on every way in — saving a path, the picker, the scan, the delete, handing a parked file back —
-against the path resolved through symbolic links (`operations.md` → *Watched folders on a server*). The delete is constrained further —
+against the path resolved through symbolic links, for the folder and for every file read from it, so a link
+inside a root reaches nothing outside it (`operations.md` → *Watched folders on a server*). The delete is constrained further —
 only a file this app recorded importing is eligible, and its recorded content hash is re-checked against
 the bytes on disk immediately before the unlink, so a file swapped in under the same name is never
 removed. A restore from another instance switches watching off rather than carrying another machine's
@@ -202,9 +205,11 @@ floor.
 Exactly two columns are encrypted under the workspace DEK — the per-connection credential and the
 app-level provider secret. **The second is the wider of the two**: it is not scoped to one connection, so
 its loss reaches every connection made under it and the ability to authorize more. Both are registered in
-`crypto_service.ENCRYPTED_COLUMNS`, and rotation, reset and the backup paths are all driven off that
-registry, so **an encrypted column that is not registered is silently unreachable by all three.** Add
-the registration in the same change as the column.
+`crypto_service.ENCRYPTED_COLUMNS`. Rotation and reset are driven off that registry, so **an encrypted
+column that is not registered is silently unreachable by both**; a test fails on an `*_enc` column missing
+from it. The backup names each column itself, because a restore matches each table's rows in its own way,
+and a test fails on a registered column it does not carry and restore. Add the registration in the same
+change as the column.
 
 ## Revocation, in both directions
 
@@ -261,17 +266,19 @@ is, because they differ in who owns the link to the institution:
 **With the vault open, the response replaces rather than revokes** (*Respond to an exposure*,
 `services/exposure_response.py`): each connection's credential is reissued where the provider declares it
 can, so the copied credentials die while every connection keeps syncing, and the rest is returned as steps
-for the user (`architecture.md` has the list). It does not replace the vault reset, which remains the only
+for the user. It does not replace the vault reset, which remains the only
 route for a **forgotten** passphrase: there nothing can be decrypted, so nothing can be sent to a provider.
 
 **The app secret is always left to the user, on either path**, read from what is stored rather than from a
 capability, since a secret never saved was never exposed.
 
 **The reverse direction — the user revokes at the provider — is not symmetric either.** Nothing announces
-it; Luma finds out only when a request is refused. A refused credential raises
-`ProviderCredentialRejected` and sets `reauth_required`, so the card reads **reconnect needed** rather
-than accumulating generic sync failures. For a provider with no revocation call this refusal is the only
-notice there will ever be.
+it; Luma finds out only when a request is refused. An adapter raises `ProviderCredentialRejected` for a
+refusal a reconnect can repair, which sets `reauth_required`, so the card reads **reconnect needed** rather
+than accumulating generic sync failures. Which refusals those are is the provider's: for Plaid only a bank
+asking for its login again (`ITEM_LOGIN_REQUIRED`), since Link's update mode needs a working token to start
+from, so a revoked Item shows as a sync failure. For a provider with no revocation call the refusal is the
+only notice there will ever be.
 
 ## Identity and the network perimeter
 
@@ -283,7 +290,7 @@ who can read a backup. A restore swaps out every row, the connections and the pr
 once, so it is a settings-scale act. Creating a backup is held to the same gate, and so is checking,
 repairing and compacting the database files, which act on the install's files rather than the ledger's
 rows and lock them for everyone while they run. Clearing the record imports keep of the rows they refused
-(Settings → Database → Import storage) is the one ledger operation held to the same gate: it cannot be
+(Settings → Database Maintenance → Import storage) is the one ledger operation held to the same gate: it cannot be
 undone, it removes what every member's imports kept rather than one member's work, and it closes the
 duplicate report's restore path for all of them, so it is a decision about the installation's data rather
 than an edit within it. The guards live in
@@ -414,7 +421,7 @@ must not.
 
 ## Secret custody
 
-The mechanism is in `architecture.md`. What belongs here is why the shape is what it is, and the rules a
+The mechanism is in `services/crypto_service.py`. What belongs here is why the shape is what it is, and the rules a
 change has to respect.
 
 **A slot holds a keypair, not a wrapped DEK.** A wrap made from someone's own secret can only ever be made
@@ -509,9 +516,14 @@ grant seals the real DEK into a new slot, converting **transient** access (someo
 into **durable, independent** access that survives lock and the owner's own attempts to get back in.
 **The line is whether authority is derived from a cached DEK rather than proven.**
 
+- **A proof counts only for the user it belongs to, and that is checked before the slot is opened.** A
+  passkey names the slot it opens, so a signed-in user presenting someone else's is refused before
+  anything is unwrapped, and the refusal changes nothing: not the owner's passphrase, unlock or proof.
+- **A refused change leaves nothing behind**, the proof stamp included: a correct old secret offered with
+  a passphrase below the floor starts no proof window.
 - **Removals need the same gate as additions.** Stripping every passkey and the recovery code grants
   nothing, but it leaves the owner one forgotten passphrase from rebuilding every connection.
-- **Proof has a life** (`PROOF_TTL_SECONDS`, five minutes), because a secret demanded at every boundary
+- **Proof has a life** (`PROOF_TTL_SECONDS`, minutes rather than the unlock's working day), because a secret demanded at every boundary
   gets answered by choosing a shorter one.
 - **The stamp belongs to the session that presented the secret**, exactly like the unlock.
 - **The stamp is absolute, not sliding.** The unlock cache's TTL slides on every read, so a proof riding
@@ -768,8 +780,8 @@ and a practice is added only where the server can tell whether it is met.
 - **Other devices connect over HTTPS.** Without it the session cookie and every typed secret cross the
   network readable, and passkeys are unavailable (*Transport security*). Whether another device can
   connect in cleartext is read from what the launcher started — a bind wider than loopback is the
-  network reaching plain HTTP — and from any such request actually seen. Three cases get their own
-  message:
+  network reaching plain HTTP — and from any such request actually seen. Each way of getting there has
+  its own message, for example:
   - **A wide bind with a proxy in use is elevated**, because devices can skip the proxy and HTTPS is
     bypassed. A proxy counts as in use if a device has connected over HTTPS since startup or the proxy
     answers on this machine now. An old certificate record does not count, since the operator may have

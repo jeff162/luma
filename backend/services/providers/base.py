@@ -190,9 +190,11 @@ class ProviderAdapter(ABC):
     # per-connection switch in the connection's settings; the live request is the provider's to bill.
     offers_realtime_balances: bool = False
 
-    # How far back a *routine* (non-backfill) sync reaches on a provider with no cursor. Deliberately not
-    # applied to a cursor provider: for Plaid `days_requested` sets the window the item *maintains*, so
-    # sending a small number on a routine sync would discard history rather than merely fetch less of it.
+    # How far back a *routine* (non-backfill) sync reaches on a provider with no cursor that rides the default
+    # range pull below. An adapter that keeps its own watermark (SimpleFIN) decides its own reach and ignores
+    # it. Deliberately not applied to a cursor provider: for Plaid `days_requested` sets the window the item
+    # *maintains*, so sending a small number on a routine sync would discard history rather than merely
+    # fetch less of it.
     routine_lookback_days: int = 30
 
     @abstractmethod

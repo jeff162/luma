@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from backend.db import database
+from backend.db import migrations
 
 COVERED = {"covered": {}, "candidates": [{"id": "synced", "day_offset": 0, "text_relation": "exact"}],
            "candidate_count": 1}
@@ -52,7 +53,7 @@ class ConfirmCopiesBySourceIdTests(unittest.TestCase):
                     "'manual')",
                     (txn_id, source_id),
                 )
-            database.set_db_version(conn, 107)
+            migrations.set_db_version(conn, 107)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -78,5 +79,5 @@ class ConfirmCopiesBySourceIdTests(unittest.TestCase):
 
     def test_restoring_an_older_backup_confirms_it_again(self):
         with database.get_db(self.db_path) as conn:
-            database.run_post_restore_data_init(conn, 107)
+            migrations.run_post_restore_data_init(conn, 107)
         self._check()

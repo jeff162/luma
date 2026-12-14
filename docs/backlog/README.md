@@ -66,9 +66,8 @@ one file, not scan a monolith for the paragraph that applies.
 
 ## Ledger, rules and reporting
 
-- [Recurring page: a cadence bug, unscheduled transfers, and speed](recurring-detection.md) — a stopped
-  subscription can get the wrong schedule; transfers on no schedule are shown nowhere; edits slow down as
-  the ledger grows.
+- [Recurring page: unscheduled transfers, and speed](recurring-detection.md) — transfers on no schedule
+  are shown nowhere; edits slow down as the ledger grows.
 - [Reports by when the money actually left the bank](cash-basis-reporting.md) — a second date on card
   purchases, the date the card payment covered them.
 - [A cash-flow Trends view whose two charts agree](cash-flow-trends-view.md) — the yearly and monthly
@@ -96,13 +95,23 @@ one file, not scan a monolith for the paragraph that applies.
 - [Help that points at the screen](in-page-help-explain-mode.md) — an "explain this" mode that outlines
   the controls with help topics, and a guided tour on the same mechanism.
 
+## Running a server
+
+- [A server that brings its own HTTPS proxy](bundled-proxy.md) — Caddy inside every build, run on its own
+  port so a server reaches HTTPS with nothing installed and no root. One check owed first: that macOS
+  loads it.
+
 ## Code health
 
-- [Periodic code-health audits](code-health-audits.md) — duplicated code (next: the backend), docs
-  checked against code (next: `architecture.md`), and work recomputed on every request at a cost that
-  grows with the ledger (never run).
-- [Small UI cleanups to batch](cleanup-pass.md) — the import card's rejected count, and button labels that
-  flash for an instant.
+- [Periodic code-health audits](code-health-audits.md) — duplicated code (two passes on each side), docs
+  checked against code (every topic doc once; next, a second pass after each doc's documentation
+  review), and work recomputed on every request at a cost that grows with the ledger (page loads,
+  `/tasks`, the background catch-up and the passes after an import or a sync done; next scope not chosen).
+- [Reference docs that state intent, not a retelling of the code](documentation-review.md) — review each
+  reference doc for goals, concerns, decisions, contracts and patterns, and cut what only copies the code.
+  Paused after `architecture.md`; `scale-and-limits.md` is next.
+- [Small UI cleanups to batch](cleanup-pass.md) — the import card's rejected count, button labels that
+  flash for an instant, and dates in the Stored documents dialog.
 - [Screens that refresh themselves when the data they show changes](query-cache-invalidation.md) —
   replaces a hand-written refresh list. Maybe never needed.
 - [Lint on ESLint 10](eslint-10.md) — parked until eslint-plugin-react and eslint-plugin-jsx-a11y release

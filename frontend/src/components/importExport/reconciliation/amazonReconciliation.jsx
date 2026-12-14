@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '../../../lib/api.js'
+import { useCategories } from '../../../lib/useCategories.js'
 import { Button, Tooltip } from '../../ui.jsx'
 import SplitEditorDialog from '../../SplitEditorDialog.jsx'
 import RuleSuggestionToast from '../../RuleSuggestionToast.jsx'
@@ -242,17 +243,8 @@ function useColumns({ data, busy, run, reload, openPicker, reportError }) {
   // the alternative is finding the row again in the ledger, which is the same work twice. The order is
   // the row that counts (its paired charge is excluded), so an uncategorized order is spending with no
   // category. The categories load with the report, since every order row shows its category.
-  const [categories, setCategories] = useState(null)
-  useEffect(() => {
-    let cancelled = false
-    api.getCategories()
-      .then(list => { if (!cancelled) setCategories(list) })
-      .catch(e => { if (!cancelled) reportError(e?.message || 'Could not load categories') })
-    return () => { cancelled = true }
-  }, [reportError])
-  const addCategory = cat => setCategories(prev => (
-    prev?.some(existing => existing.id === cat.id) ? prev : [...(prev || []), cat]
-  ))
+  const { categories: categoryList, loading: categoriesLoading, addCategory } = useCategories()
+  const categories = categoriesLoading ? null : categoryList
   const [splitTarget, setSplitTarget] = useState(null)
   const openSplit = (order) => { if (categories) setSplitTarget(order) }
 

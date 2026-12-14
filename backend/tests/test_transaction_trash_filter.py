@@ -21,13 +21,12 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
+from backend.routers.transaction_summaries import monthly_trend, spending_by_group
 from backend.routers.transactions import (
     empty_transaction_trash,
     list_transactions,
     list_trashed_transactions,
-    monthly_trend,
     restore_transaction,
-    spending_by_group,
     trash_transaction,
 )
 from backend.services.storage_summary import trash_counts

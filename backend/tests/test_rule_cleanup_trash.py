@@ -19,6 +19,7 @@ from backend.routers.rules import (
     RuleCreate, create_rule_core, delete_rule, restore_rule, purge_rule, list_rules,
     list_trashed_rules, cleanup_candidates, cleanup_rules, RuleCleanupBody, apply_rule,
 )
+from backend.routers.import_export.core import run_import_core
 from backend.services.categorizer import recategorize_all
 
 
@@ -96,6 +97,17 @@ class RuleCleanupTrashTests(unittest.TestCase):
             apply_rule(rid)
         self.assertEqual(self._rule_field(rid, "last_effect_date"), "2025-02-02")
 
+    def test_an_import_stamps_the_newest_date_a_rule_matched_whatever_the_file_order(self):
+        rid = self._rule("amazon")["id"]
+        text = "Date,Description,Amount\n2025-03-09,Amazon Fresh,-5.00\n2025-01-15,Amazon Prime,-5.00\n"
+        cfg = {
+            "account_id": "acc", "column_map": {"date": "Date", "description": "Description", "amount": "Amount"},
+            "date_format": "%Y-%m-%d", "amount_convention": "single_signed", "apply_categorization": True,
+        }
+        with self._use_db():
+            run_import_core(text, cfg, filename="amazon.csv")
+        self.assertEqual(self._rule_field(rid, "last_effect_date"), "2025-03-09")
+
     # --- post-restore data-init (run the data half of newer migrations after a restore) ----------
 
     def _seed_then_wipe_date(self):
@@ -107,21 +119,21 @@ class RuleCleanupTrashTests(unittest.TestCase):
         return rid
 
     def test_post_restore_runs_v15_data_init_for_older_backup(self):
-        from backend.db.database import run_post_restore_data_init
+        from backend.db.migrations import run_post_restore_data_init
         rid = self._seed_then_wipe_date()
         with self._use_db(), get_db() as conn:
             run_post_restore_data_init(conn, 14)  # backup at v14 → only v15's data-init runs
         self.assertEqual(self._rule_field(rid, "last_effect_date"), "2024-05-05")
 
     def test_post_restore_skips_when_backup_is_current(self):
-        from backend.db.database import run_post_restore_data_init
+        from backend.db.migrations import run_post_restore_data_init
         rid = self._seed_then_wipe_date()
         with self._use_db(), get_db() as conn:
             run_post_restore_data_init(conn, 15)  # already current → nothing runs
         self.assertIsNone(self._rule_field(rid, "last_effect_date"))
 
     def test_post_restore_unknown_version_runs_all(self):
-        from backend.db.database import run_post_restore_data_init
+        from backend.db.migrations import run_post_restore_data_init
         rid = self._seed_then_wipe_date()
         with self._use_db(), get_db() as conn:
             run_post_restore_data_init(conn, None)  # pre-rebrand/unknown → treated as v1 → runs all
@@ -130,7 +142,7 @@ class RuleCleanupTrashTests(unittest.TestCase):
     def test_backfill_credits_row_the_rule_wins_even_if_import_sourced(self):
         # The bug behind rules reading "never used" / a stale date: a row the rule *wins* but whose category
         # was set by import (not the rule firing) must still count toward last_effect_date.
-        from backend.db.database import run_post_restore_data_init
+        from backend.db.migrations import run_post_restore_data_init
         tid = self._txn("LAZ Parking", "2026-05-07")
         rid = self._rule("laz parking")["id"]
         with self._use_db(), get_db() as conn:
@@ -141,9 +153,9 @@ class RuleCleanupTrashTests(unittest.TestCase):
             run_post_restore_data_init(conn, None)  # re-run the (corrected) backfill
         self.assertEqual(self._rule_field(rid, "last_effect_date"), "2026-05-07")
 
-    def test_stamp_batch_rule_effects(self):
-        # The per-batch stamp used by the two import re-categorize paths that don't stamp inline.
-        from backend.routers.import_export.core import stamp_batch_rule_effects
+    def test_apply_rules_to_batch_stamps_effects(self):
+        # The after-the-fact batch pass stamps the rules it finds a live effect for, categorizing or not.
+        from backend.routers.import_export.core import apply_rules_to_batch
         tid = str(uuid.uuid4())
         with self._use_db(), get_db() as conn:
             conn.execute(
@@ -155,7 +167,7 @@ class RuleCleanupTrashTests(unittest.TestCase):
                 (tid,))
         rid = self._rule("amazon")["id"]
         with self._use_db(), get_db() as conn:
-            stamp_batch_rule_effects(conn, "b1")
+            apply_rules_to_batch(conn, "b1", categorize=False)
         self.assertEqual(self._rule_field(rid, "last_effect_date"), "2025-03-03")
 
     # --- trash / restore / purge ---------------------------------------------

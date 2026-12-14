@@ -12,6 +12,7 @@ import { TransactionShareProvider } from '../../contexts/TransactionShareContext
 import { api } from '../../lib/api.js'
 import { installFakeLayout } from '../../test-support/fakeLayout.js'
 
+vi.mock('../../lib/AppSessionContext.jsx', () => ({ useAppSession: () => ({ demoLoaded: false }) }))
 vi.mock('../../lib/api.js', () => ({
   api: {
     getTransactions: vi.fn(),

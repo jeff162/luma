@@ -9,7 +9,7 @@ Two independent improvements to the dashboard's tag reports:
 - **A richer report builder** than the flat list of tag checkboxes.
 
 **Where it stands:** not started; neither is pressing. Freezing filters with a report is already covered
-by saved filters (`architecture.md` → *Saved filters*): apply the saved filter, then pick the report.
+by saved filters (`frontend/src/lib/savedFilters.js`): apply the saved filter, then pick the report.
 
 ## A manager outside the dashboard
 

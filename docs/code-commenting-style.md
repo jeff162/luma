@@ -29,10 +29,10 @@ than narrate obvious code.
 
 ## Core Principles
 
-* Comments explain **intent and design**, not implementation details
-* Focus on **why**, not **what**
-* Prefer **a few high-value comments** over many low-value ones
-* Treat comments as a way to expose the **mental model** behind the code
+- Comments explain **intent and design**, not implementation details
+- Focus on **why**, not **what**
+- Prefer **a few high-value comments** over many low-value ones
+- Treat comments as a way to expose the **mental model** behind the code
 
 ---
 
@@ -42,25 +42,25 @@ than narrate obvious code.
 
 Use these when a file contains a **non-obvious conceptual model**, such as:
 
-* a state model or state machine
-* coordinated behavior across multiple functions or effects
-* ordering, selection, or drag/drop systems
-* persistence or synchronization logic
-* business rules or invariants
+- a state model or state machine
+- coordinated behavior across multiple functions or effects
+- ordering, selection, or drag/drop systems
+- persistence or synchronization logic
+- business rules or invariants
 
 **Guidelines:**
 
-* Add **one comment per system**, not per function
-* Place it at the **entry point of the system**, such as:
+- Add **one comment per system**, not per function
+- Place it at the **entry point of the system**, such as:
 
-  * top of a component
-  * above a key function
-  * above an initialization `useEffect`
-* Use short bullet points to describe:
+  - top of a component
+  - above a key function
+  - above an initialization `useEffect`
+- Use short bullet points to describe:
 
-  * what the system governs
-  * key invariants or guarantees
-  * important constraints
+  - what the system governs
+  - key invariants or guarantees
+  - important constraints
 
 **Goal:**
 
@@ -77,16 +77,16 @@ accidentally "simplify" into a regression.
 
 Use these only when necessary, for:
 
-* tricky or non-obvious logic
-* workarounds or edge cases
-* subtle interactions with APIs or UI behavior
-* a deliberate exception to a pattern the rest of the code follows
+- tricky or non-obvious logic
+- workarounds or edge cases
+- subtle interactions with APIs or UI behavior
+- a deliberate exception to a pattern the rest of the code follows
 
 **Guidelines:**
 
-* Place directly above the relevant code
-* Keep them short and specific
-* Only include when the reasoning is not obvious
+- Place directly above the relevant code
+- Keep them short and specific
+- Only include when the reasoning is not obvious
 
 ### The deliberate exception
 
@@ -113,10 +113,10 @@ This style applies to both frontend and backend code, but the focus differs:
 
 System-level comments should explain:
 
-* interaction models and UI behavior
-* coordination between components, state, and effects
-* user-facing workflows (e.g. drag/drop, selection, editing)
-* persistence and synchronization with backend
+- interaction models and UI behavior
+- coordination between components, state, and effects
+- user-facing workflows (e.g. drag/drop, selection, editing)
+- persistence and synchronization with backend
 
 Avoid commenting JSX structure or obvious rendering logic.
 
@@ -124,11 +124,11 @@ Avoid commenting JSX structure or obvious rendering logic.
 
 System-level comments should explain:
 
-* API contracts and differences between endpoints
-* data semantics (e.g. how values are interpreted or normalized)
-* invariants, constraints, and ordering rules
-* filtering and aggregation logic that is not obvious from the query alone
-* interactions between UI behavior and backend logic
+- API contracts and differences between endpoints
+- data semantics (e.g. how values are interpreted or normalized)
+- invariants, constraints, and ordering rules
+- filtering and aggregation logic that is not obvious from the query alone
+- interactions between UI behavior and backend logic
 
 Avoid commenting simple CRUD operations or obvious queries unless they enforce non-obvious rules.
 
@@ -140,10 +140,10 @@ In both cases, prioritize explaining **why the system behaves this way**, not ho
 
 Add a comment if:
 
-* multiple parts of the file work together to implement a behavior
-* there is an implicit model that is not immediately visible
-* a future reader would ask "why is this done this way?"
-* changing the code without understanding context could introduce bugs
+- multiple parts of the file work together to implement a behavior
+- there is an implicit model that is not immediately visible
+- a future reader would ask "why is this done this way?"
+- changing the code without understanding context could introduce bugs
 
 ---
 
@@ -151,18 +151,18 @@ Add a comment if:
 
 Do **not**:
 
-* restate what the code is doing
-* rank how much something matters ("the one surprising consequence", "the most important rule"):
+- restate what the code is doing
+- rank how much something matters ("the one surprising consequence", "the most important rule"):
   state the consequence and leave its weight to the reader, because a ranking reads as a requirement
   the next agent will defend when it was only the writer's judgment
-* comment obvious or self-explanatory logic
-* add structural comments like:
+- comment obvious or self-explanatory logic
+- add structural comments like:
 
-  * "Render"
-  * "Header"
-  * "Row 1"
-* add comments to every function or block
-* use comments as filler
+  - "Render"
+  - "Header"
+  - "Row 1"
+- add comments to every function or block
+- use comments as filler
 
 If unsure whether a comment adds value, **skip it**.
 
@@ -170,11 +170,11 @@ If unsure whether a comment adds value, **skip it**.
 
 ## Style Guidelines
 
-* Prefer short bullet-point comments over paragraphs
-* Keep wording direct and high-signal
-* Avoid redundancy across comments
-* Do not duplicate the same explanation in multiple places
-* **"Must" and "shall" are strong words — earn them or drop them.** In software documentation these read
+- Prefer short bullet-point comments over paragraphs
+- Keep wording direct and high-signal
+- Avoid redundancy across comments
+- Do not duplicate the same explanation in multiple places
+- **"Must" and "shall" are strong words — earn them or drop them.** In software documentation these read
   as hard requirements, and a reader expects the consequence of breaking one to be stated. Use them where
   something genuinely goes wrong and say what ("must not be re-offered to the loop *or it would spin on an
   account it can no longer fetch*"). Where nothing bad happens and a thing is merely unnecessary, say that
@@ -185,9 +185,9 @@ If unsure whether a comment adds value, **skip it**.
 
 ## Placement Rules
 
-* Place system-level comments at **system entry points**, not inside every function
-* Avoid scattering related explanations across multiple locations
-* Keep comments close to the code they explain, but not buried in it
+- Place system-level comments at **system entry points**, not inside every function
+- Avoid scattering related explanations across multiple locations
+- Keep comments close to the code they explain, but not buried in it
 
 ---
 
@@ -257,10 +257,10 @@ review-time concern; the script only catches the two mechanical cases above.
 
 ## Summary
 
-* Comment **systems, not lines**
-* Explain **intent, not mechanics**
-* Use **one comment per conceptual model**
-* Keep comments **minimal but meaningful**
+- Comment **systems, not lines**
+- Explain **intent, not mechanics**
+- Use **one comment per conceptual model**
+- Keep comments **minimal but meaningful**
 
 When done correctly, the codebase should feel **self-explanatory**,
 with comments acting as guideposts rather than narration.

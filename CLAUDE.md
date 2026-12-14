@@ -58,7 +58,7 @@ branch state from the injected snapshot.
 - `docs/data-model.md` — field semantics & invariants (what each field may and may not mean)
 - `docs/security-model.md` — what is defended and what deliberately is not; the revocation
   conditioning a new provider can break, secret custody, transport per topology, recovery &
-  compromise response (the *mechanism* stays in `architecture.md`)
+  compromise response
 - `docs/operations.md` — running an instance: the topologies and what each binds to, where the
   data lives & what is set only from the environment, restore as a destructive operation, diagnosing
   (building is `docs/releasing.md`)

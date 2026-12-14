@@ -674,7 +674,6 @@ class SimpleFinAdapter(ProviderAdapter):
     # a re-link has to be told which connection it replaces, or it lands as a second one.
     stable_external_id = False
     max_history_days = None           # the Bridge publishes no history cap; the walk finds the end itself
-    routine_lookback_days = 30
     # Rejected: the Bridge publishes no change feed, so a settling charge always arrives as a row of its own
     # — under the placeholder's id or a new one — and is inserted when the placeholder is not held. Refusing
     # the placeholder loses nothing; keeping it would strand it whenever the id changes.

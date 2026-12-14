@@ -64,7 +64,7 @@ from backend.services.account_balances import (
     current_balances, delete_manual_balance, manual_balances, record_manual_balance,
 )
 from backend.services.account_groups import (
-    effective_account_id, group_accounts_sql, group_owner_sql, make_root, set_account_parent,
+    effective_account_id, group_account_ids, group_owner_sql, make_root, set_account_parent,
 )
 from backend.services.balance_totals import (
     HISTORY_FLAG_KIND, account_history_flag, any_balance_stated, balance_totals_by_day, balance_totals_by_month,
@@ -76,6 +76,7 @@ from backend.services.balance_reconciliation import (
 from backend.services.closed_accounts import CLOSED_BALANCE_KIND, closed_balance_flags, closed_balance_key
 from backend.services.signal_dismissals import dismiss as dismiss_signal
 from backend.services.group_root_change import move_group_root, move_series_keys
+from backend.services.documents import reclaim_unreferenced_files, return_documents_to_stored
 from backend.services.import_batch_totals import delete_transactions
 from backend.services.account_settings_followups import settle_account_change
 from backend.services.wallet_accounts import (
@@ -288,7 +289,11 @@ def _list_group_member_ids(conn, account_id: str) -> list[str]:
 def _delete_account_and_import_history(conn, source_account_id: str):
     # Through the shared delete so each card these rows came from is kept true: the rows come off the
     # per-account entries that counted them (which may name another account, for a row moved since it
-    # arrived) and the cards' totals are re-derived, dropping a sync card left with nothing.
+    # arrived) and the cards' totals are re-derived, dropping a sync card left with nothing. Their documents
+    # outlive them, back in the stored set.
+    return_documents_to_stored(conn, [
+        r["id"] for r in conn.execute("SELECT id FROM txn WHERE account_id = ?", (source_account_id,))
+    ])
     delete_transactions(conn, "account_id = ?", (source_account_id,))
     conn.execute(
         "DELETE FROM import_batch_account WHERE account_id = ? AND was_skipped = 0",
@@ -605,14 +610,15 @@ def get_balance_checks(account_id: str):
 def _posted_dates_differ(conn, root_id: str) -> bool:
     """Whether any live row in the group posted on a day other than its date. The whole group's rows decide,
     not a window of them, so the column does not come and go as the report moves between months."""
+    members = group_account_ids(conn, [root_id])
     return conn.execute(
         f"""
         SELECT EXISTS (
             SELECT 1 FROM txn t
-            WHERE t.account_id IN {group_accounts_sql("= ?")}
+            WHERE t.account_id IN ({','.join('?' * len(members))})
               AND t.trashed_at IS NULL AND t.posted_date IS NOT NULL AND t.posted_date <> t.date
         )
-        """, (root_id,)).fetchone()[0] == 1
+        """, members).fetchone()[0] == 1
 
 
 @router.post("/{account_id}/history-flag/dismiss")
@@ -1047,6 +1053,8 @@ def delete_account(account_id: str, transactions: Optional[str] = None,
             _reassign_account_and_delete(conn, account_id, target_id)
         else:
             _delete_account_and_import_history(conn, account_id)
+    if disposition == "delete":
+        reclaim_unreferenced_files()
     settle_owed_rescans()
     if disposition == "reassign":
         return {"ok": True, "reassigned": transaction_count, "target_account_id": target_id}

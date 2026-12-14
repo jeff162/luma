@@ -62,13 +62,6 @@ class AdminPasswordRequired(Exception):
         self.attempted = attempted
 
 
-def _holds_ciphertext(conn) -> bool:
-    return bool(
-        conn.execute("SELECT 1 FROM connection WHERE credential_enc IS NOT NULL LIMIT 1").fetchone()
-        or conn.execute("SELECT 1 FROM provider_config WHERE secret_enc IS NOT NULL LIMIT 1").fetchone()
-    )
-
-
 def _carried_slots(encrypted: bool) -> tuple[list[dict], list[dict]]:
     """`(slots, passphrases_left_out)`: the vault slots a backup carries, and the passphrases an unencrypted
     one leaves out, each as `{user_id, name, code}`."""
@@ -101,7 +94,7 @@ def _credentials(conn, encrypted: bool) -> tuple[dict | None, dict | None, list[
     carry: no vault access and no stored credential."""
     slots, passphrases_left_out = _carried_slots(encrypted)
     if not slots:
-        if not _holds_ciphertext(conn):
+        if not crypto_service.holds_stored_secrets(conn):
             return None, None, passphrases_left_out
         return None, (_NO_STRONG_UNLOCK if passphrases_left_out else _NO_VAULT_ACCESS), passphrases_left_out
     return {

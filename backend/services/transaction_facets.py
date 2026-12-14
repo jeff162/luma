@@ -90,13 +90,12 @@ def split_ids(raw: Optional[str], separator: str) -> list[str]:
 # --- Membership per facet -------------------------------------------------------------------------
 
 # Both sides of an account comparison have to resolve the same way. The row side is every account in the
-# selected groups (`group_accounts_sql`, matched on the row's own account id so the account index can
-# narrow the rows), and the *given* ids are resolved to their groups too rather than compared raw,
+# selected groups (`group_accounts_sql`, matched on the row's own account id), and the *given* ids are resolved to their groups too rather than compared raw,
 # because a caller can hold an id that has since become a merged child — nothing resolves to a child
 # any more, so a raw child id matches no row at all and reports no error. Resolving both sides makes
 # a child id mean "the group it belongs to", which is the only reading anyone ever wants. Done in SQL,
 # not by resolving the ids in Python first, so the filter builder stays a pure function with no
-# connection of its own.
+# connection of its own; `group_accounts_sql` says what that costs the planner.
 # See docs/data-model.md → "A stored account id is a reference into a mutable graph".
 def account_membership(ids: list[str]) -> Optional[tuple[str, list]]:
     if not ids:

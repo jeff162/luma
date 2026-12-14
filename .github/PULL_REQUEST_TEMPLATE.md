@@ -1,3 +1,4 @@
+<!-- markdownlint-disable-file MD041 -->
 ## What this changes
 
 <!-- What the change does, and why. Link the issue or the backlog file if one applies. -->

@@ -279,6 +279,15 @@ class SyncedRowSourceTextTests(unittest.TestCase):
         self.assertEqual(row["category_source"], "rule")
         self.assertEqual(row["category_overridden"], 0)
 
+    def test_a_rule_that_categorizes_a_synced_row_is_credited_with_its_date(self):
+        # The stale-rule cleanup reads `last_effect_date`, so a rule fed only by a bank sync would otherwise
+        # read as unused however often it fires.
+        self._rule(match_source_text=True)
+        self._sync_one_row()
+        with self._db() as conn:
+            credited = conn.execute("SELECT last_effect_date FROM category_rule").fetchone()["last_effect_date"]
+        self.assertEqual(credited, "2026-08-01")
+
     def test_a_name_only_rule_leaves_the_same_synced_row_alone(self):
         # The guard: proves the match above came from the evidence rather than from the row's own names.
         self._rule(match_source_text=False)

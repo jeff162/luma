@@ -33,7 +33,8 @@ from backend.db import control_database
 from backend.services import backup_history, database_health
 from backend.db.control_database import auth_required
 from backend.time_utils import utcnow_iso
-from backend.db.database import CURRENT_VERSION, SHARED_OWNER_ID, _seed_default_categories, get_db, get_db_instance_id, init_db, reset_current_db_path, set_current_db_path
+from backend.db.database import SHARED_OWNER_ID, _seed_default_categories, get_db, get_db_instance_id, init_db, reset_current_db_path, set_current_db_path
+from backend.db.migrations import CURRENT_VERSION
 from backend.routers.import_export.backup import (
     BACKUP_PAYLOAD_VERSION,
     CredentialsRestoreRequest,
@@ -102,6 +103,9 @@ EXCLUDED_TABLES |= {"recurring_rescan_owed"}
 # Recorded rule conflicts: a note that a pass met a pair, re-tested on every read. The next pass that
 # meets the pair records it again (`services/rule_conflicts.py`).
 EXCLUDED_TABLES |= {"rule_conflict"}
+# Which transactions name a wallet: derived from the rows' text and the wallets' match text, and rebuilt
+# by triggers as those rows come back (`services/wallet_mentions.py`), as the document index is.
+EXCLUDED_TABLES |= {"txn_wallet_mention", "wallet_mention_term"}
 
 # Columns of a backed-up table that deliberately do not travel, per table, each with its reason. Empty on
 # purpose: a restore is meant to return the system to the state it was in when the backup was taken, so a

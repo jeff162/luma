@@ -25,9 +25,12 @@ as active content by the browser. See `_document_response`.
 
 from __future__ import annotations
 
+from typing import Optional
+
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from backend.db.database import get_db
 from backend.services import database_health
@@ -93,7 +96,12 @@ def list_stored():
 async def store_document(file: UploadFile = File(...)):
     """Keep a document that has no transaction yet. The same ingest as attaching, including the duplicate
     check, which here asks whether the file is already among the stored ones."""
-    prepared = await _prepare_upload(file)
+    payload = await file.read(MAX_DOCUMENT_BYTES + 1)
+    return await run_in_threadpool(_store_upload, payload, file.filename, file.content_type)
+
+
+def _store_upload(payload: bytes, filename: Optional[str], content_type: Optional[str]) -> dict:
+    prepared = _prepare_upload(payload, filename, content_type)
     with get_db() as conn:
         require_no_pending_restore(conn, "adding a document")
         existing = find_duplicate_attachment(conn, None, prepared.sha256)
@@ -102,12 +110,11 @@ async def store_document(file: UploadFile = File(...)):
         return {"document": attach_document(conn, None, prepared), "already_stored": False}
 
 
-async def _prepare_upload(file: UploadFile):
-    """Read and normalize an upload. The name is the file's own: a client with a better one (a paste, which
+def _prepare_upload(payload: bytes, filename: Optional[str], content_type: Optional[str]):
+    """Normalize an upload's bytes. The name is the file's own: a client with a better one (a paste, which
     arrives as "image.png" or "blob") names the file it sends rather than passing a second field."""
-    payload = await file.read(MAX_DOCUMENT_BYTES + 1)
     try:
-        return prepare_document(payload, file.filename, file.content_type)
+        return prepare_document(payload, filename, content_type)
     except DocumentRejected as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -127,7 +134,12 @@ async def attach_transaction_document(txn_id: str, file: UploadFile = File(...))
     entries a person then has to tell apart by nothing at all. The response says which document it
     already is, so the UI can say so rather than raise an error about a file that is entirely correct.
     """
-    prepared = await _prepare_upload(file)
+    payload = await file.read(MAX_DOCUMENT_BYTES + 1)
+    return await run_in_threadpool(_attach_upload, txn_id, payload, file.filename, file.content_type)
+
+
+def _attach_upload(txn_id: str, payload: bytes, filename: Optional[str], content_type: Optional[str]) -> dict:
+    prepared = _prepare_upload(payload, filename, content_type)
     with get_db() as conn:
         require_no_pending_restore(conn, "adding a document")
         _require_transaction(conn, txn_id)

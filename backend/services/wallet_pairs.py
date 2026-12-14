@@ -76,6 +76,7 @@ pairing's own source; a category the user has chosen since is theirs and is left
 
 from __future__ import annotations
 
+import heapq
 import sqlite3
 from collections import defaultdict
 from datetime import date
@@ -86,7 +87,7 @@ from backend.db.database import get_shared_owner_id
 from backend.services.account_groups import joined_group_owner_sql
 from backend.services import txn_links
 from backend.services.categorizer import category_lock_for
-from backend.services.duplicate_detection import clear_flag_between
+from backend.services.duplicate_detection import clear_flag_between, in_id_chunks
 from backend.services.excluded_categories import ensure_excluded_transfers_leaf, money_movement_sql
 from backend.services.money_movement import (
     MONEY_MOVEMENT_CATEGORY,
@@ -101,7 +102,7 @@ from backend.services.reconciliation_attention import ledger_cached
 from backend.services.reimbursements import REIMBURSEMENT_LINK_KIND, claimed_txn_ids
 from backend.services.review_flagging import REVIEW_PRIOR_KEY, restore_review_flag
 from backend.services.txn_summaries import txn_summaries
-from backend.services.wallet_accounts import descriptor_forms, match_text_sql, names_wallet, wallet_account_clause
+from backend.services.wallet_accounts import haystack_sql, match_text_sql, names_wallet, wallet_account_clause
 
 LINK_KIND = "wallet_pair"
 DECLINED_KIND = "wallet_pair_declined"
@@ -123,8 +124,7 @@ PICKER_WINDOW_DAYS = 14
 _CLAIMING_KINDS = ("amazon_order", WALLET_FUNDING_KIND)
 
 # The text of a row that a wallet's match text is looked for in.
-_HAYSTACK_SQL = ("LOWER(COALESCE(t.raw_name, '') || ' ' || COALESCE(t.merchant_name, '') || ' ' "
-                 "|| COALESCE(t.display_name, '') || ' ' || COALESCE(t.import_evidence_json, ''))")
+_HAYSTACK_SQL = haystack_sql("t")
 
 
 def _cents(amount) -> int:
@@ -136,11 +136,6 @@ def _day(value) -> Optional[date]:
         return date.fromisoformat(str(value)[:10])
     except (TypeError, ValueError):
         return None
-
-
-def _like_pattern(text: str) -> str:
-    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
 
 
 def has_wallet_account(conn: sqlite3.Connection) -> bool:
@@ -181,10 +176,9 @@ class _Ledger:
         """).fetchall()]
         texts = sorted({r["match_text"] for r in self.wallet_rows if r["match_text"]})
         self.other_rows = []
-        # Narrowed in SQL by every form a wallet's text is looked for as; `names_wallet` then decides.
-        forms = sorted({f for t in texts for f in descriptor_forms(t)})
+        # The rows that may name one of the wallets, from the table that records them
+        # (`services/wallet_mentions.py`), in ledger order; `names_wallet` then decides.
         if texts:
-            reads_as = " OR ".join(f"{_HAYSTACK_SQL} LIKE :t{i} ESCAPE '\\'" for i in range(len(forms)))
             self.other_rows = [dict(r) for r in conn.execute(f"""
                 SELECT t.id, t.account_id, t.date, t.amount, t.is_pending, t.is_split,
                        t.category_id, t.category_source, t.category_overridden, t.needs_review,
@@ -192,21 +186,28 @@ class _Ledger:
                        {_HAYSTACK_SQL} AS haystack,
                        COALESCE(a.parent_account_id, a.id) AS root_id,
                        {joined_group_owner_sql('a', 'pa')} AS owner_id
-                FROM   txn t
+                FROM   (SELECT DISTINCT txn_id FROM txn_wallet_mention
+                        WHERE  term IN ({",".join("?" * len(texts))})) m
+                CROSS  JOIN txn t ON t.id = m.txn_id
                 JOIN   account a ON a.id = t.account_id
                 LEFT   JOIN account pa ON pa.id = a.parent_account_id
                 LEFT   JOIN category cc ON cc.id = t.category_id
                 LEFT   JOIN category pc ON pc.id = cc.parent_id
                 WHERE  t.trashed_at IS NULL
                   AND  NOT {wallet_account_clause('a', 'pa')}
-                  AND  ({reads_as})
-            """, {**{f"t{i}": _like_pattern(f) for i, f in enumerate(forms)}}).fetchall()]
+                ORDER  BY t.rowid
+            """, texts).fetchall()]
         for row in self.other_rows:
             # Which wallets the row names; a candidate must read as its own wallet.
             haystack = row.pop("haystack")
             row["reads_as"] = {t for t in texts if names_wallet(haystack, t)}
         # A form the SQL found inside another word names no wallet.
         self.other_rows = [r for r in self.other_rows if r["reads_as"]]
+        # By amount, so a wallet row is compared only with the rows it could pair with rather than with
+        # every one: over the whole ledger that is the difference between linear and quadratic.
+        self.others_by_cents: dict[int, list[tuple[int, dict]]] = defaultdict(list)
+        for position, row in enumerate(self.other_rows):
+            self.others_by_cents[_cents(row["amount"])].append((position, row))
         self.wallet_by_id = {r["id"]: r for r in self.wallet_rows}
         self.other_by_id = {r["id"]: r for r in self.other_rows}
         # Asked only about rows some reimbursement holds as a member, which are few, rather than the ledger.
@@ -306,8 +307,11 @@ class _Ledger:
         if not targets or day is None:
             return []
         out = []
-        for other in self.other_rows:
-            if _cents(other["amount"]) not in targets or not self.pairable_other(other):
+        # In ledger order, whichever of the targets each was found under.
+        pool = sorted((entry for cents in set(targets) for entry in self.others_by_cents.get(cents, ())),
+                      key=lambda entry: entry[0])
+        for _, other in pool:
+            if not self.pairable_other(other):
                 continue
             if not self.reads_as(other, wallet):
                 continue
@@ -440,7 +444,8 @@ def _analyze(ledger: _Ledger) -> dict:
         if interchangeable:
             auto.extend(zip(by_date(wallet_ids, ledger.wallet_by_id), by_date(other_ids, ledger.other_by_id)))
         else:
-            for wallet_id in wallet_ids:
+            # By date, so the review lists them in the same order every time.
+            for wallet_id in by_date(wallet_ids, ledger.wallet_by_id):
                 choice[wallet_id] = wants[wallet_id]
     return {"auto": auto, "choice": choice, "unmatched": unmatched, "wanted": wanted}
 
@@ -490,16 +495,31 @@ def _attach(conn: sqlite3.Connection, wallet: dict, other: dict, *, matched_by: 
     )
 
 
-def funding_pairs(conn: sqlite3.Connection) -> set[tuple[str, str]]:
-    """Every paired (wallet row, counterpart row), as id pairs sorted low to high."""
-    rows = conn.execute(
-        """SELECT MIN(p.txn_id, c.txn_id) AS low, MAX(p.txn_id, c.txn_id) AS high
-           FROM   txn_link l
-           JOIN   txn_link_member p ON p.link_id = l.id AND p.role = ?
-           JOIN   txn_link_member c ON c.link_id = l.id AND c.role = ?
-           WHERE  l.kind = ?""",
-        (WALLET_ROLE, COUNTERPART_ROLE, LINK_KIND),
-    ).fetchall()
+def funding_pairs(conn: sqlite3.Connection, txn_ids: Optional[Iterable[str]] = None) -> set[tuple[str, str]]:
+    """Every paired (wallet row, counterpart row), or every pair with a row among `txn_ids`, as id pairs
+    sorted low to high."""
+    params = (WALLET_ROLE, COUNTERPART_ROLE, LINK_KIND)
+    if txn_ids is None:
+        rows = conn.execute(
+            """SELECT MIN(p.txn_id, c.txn_id) AS low, MAX(p.txn_id, c.txn_id) AS high
+               FROM   txn_link l
+               JOIN   txn_link_member p ON p.link_id = l.id AND p.role = ?
+               JOIN   txn_link_member c ON c.link_id = l.id AND c.role = ?
+               WHERE  l.kind = ?""", params).fetchall()
+    else:
+        # A pair is either row's, so each side is asked about separately, starting from that side's rows:
+        # CROSS JOIN fixes the order, since given a long id list SQLite otherwise starts from every link
+        # of the kind and probes each one for each id.
+        ids = list(txn_ids)
+        rows = []
+        for given, other, given_role, other_role in (("p", "c", WALLET_ROLE, COUNTERPART_ROLE),
+                                                      ("c", "p", COUNTERPART_ROLE, WALLET_ROLE)):
+            query = f"""SELECT MIN(p.txn_id, c.txn_id) AS low, MAX(p.txn_id, c.txn_id) AS high
+                        FROM   txn_link_member {given}
+                        CROSS  JOIN txn_link l ON l.id = {given}.link_id
+                        JOIN   txn_link_member {other} ON {other}.link_id = l.id AND {other}.role = ?
+                        WHERE  {given}.role = ? AND l.kind = ?"""
+            rows += in_id_chunks(conn, query, f"{given}.txn_id", ids, (other_role, given_role, LINK_KIND))
     return {(r["low"], r["high"]) for r in rows}
 
 
@@ -601,8 +621,9 @@ def pair_wallet_rows(conn: sqlite3.Connection) -> dict:
     return {"paired": len(analysis["auto"]), "healed": healed}
 
 
-def pair_after_decision(conn: sqlite3.Connection) -> int:
-    """Run the pass again once a decision in the review has changed what is there to pair.
+def pair_after_decision(connection) -> int:
+    """Run the pass again, in the connection context manager given, once a decision in the review has
+    changed what is there to pair and has committed. Returns how many rows it paired.
 
     A decision is never only about its own row: taking a transaction settles what every row cornered on it
     could have been, and declining one releases it. The pass otherwise runs only after an import, a sync or
@@ -612,11 +633,14 @@ def pair_after_decision(conn: sqlite3.Connection) -> int:
     reachable from more decisions than it used to be, since settling one row can now cascade through the
     rows it was cornered against.
 
-    Best-effort and deliberately *after* the decision's own write: the decision is what the user asked for
-    and stands whatever this finds, so a failure here is logged rather than allowed to undo it.
+    Best-effort and in a transaction of its own, after the decision's has committed: the decision is what
+    the user asked for and stands whatever this finds, so a failure here is logged rather than allowed to
+    undo it, and a pass that fails partway leaves nothing half-applied. Run inside the decision's
+    transaction it would also hold the write lock across an analysis of every wallet.
     """
     try:
-        return pair_wallet_rows(conn)["paired"]
+        with connection as conn:
+            return pair_wallet_rows(conn)["paired"]
     except Exception as e:
         log_error(f"[wallet-funding] pairing after a review decision failed: {e}", exc_info=e)
         return 0
@@ -653,6 +677,32 @@ def _scoped(ledger: _Ledger, analysis: dict, batch_id: Optional[str] = None,
         "unmatched": [p for p in analysis["unmatched"] if in_scope(p)],
         "unaccounted": _unaccounted(ledger, analysis, batch_id, wallet_root),
     }
+
+
+def _scoped_by_card(ledger: _Ledger, analysis: dict) -> dict[str, dict]:
+    """`_scoped` for every import card at once, as `{batch_id: scoped}`, in one pass over the review rather
+    than one per card: the cards multiply with the imports and each pass reads the whole ledger, so per card
+    the cost grew with imports times history. Only the cards whose wallet rows are in the review appear."""
+    def card_of(wallet_id: str) -> Optional[str]:
+        return ledger.wallet_by_id.get(wallet_id, {}).get("import_batch_id")
+
+    cards: dict[str, dict] = defaultdict(lambda: {"matched": [], "choice": {}, "unmatched": [], "unaccounted": []})
+    for link_id, pair in ledger.pairs.items():
+        if card := card_of(pair["wallet"]):
+            cards[card]["matched"].append((link_id, pair))
+    for p, cands in analysis["choice"].items():
+        if card := card_of(p):
+            cards[card]["choice"][p] = cands
+    for p in analysis["unmatched"]:
+        if card := card_of(p):
+            cards[card]["unmatched"].append(p)
+    spans: dict[tuple[str, str], tuple[str, str]] = {}
+    for row in ledger.wallet_rows:
+        if row["import_batch_id"]:
+            _widen(spans, (row["import_batch_id"], row["root_id"]), row["date"])
+    for card, ids in _unaccounted_in_spans(ledger, analysis, spans).items():
+        cards[card]["unaccounted"] = ids
+    return cards
 
 
 def _attention_ids(ledger: _Ledger, scoped: dict) -> list[str]:
@@ -759,56 +809,104 @@ def _unaccounted(ledger: _Ledger, analysis: dict, batch_id: Optional[str],
     it is. Scoped to one import, the dates are that import's; scoped to one wallet, only that wallet's
     funding accounts are looked at, so a row two wallets could own (a shared card funding both) is listed
     under each."""
+    spans: dict[tuple[None, str], tuple[str, str]] = {}
+    for row in ledger.wallet_rows:
+        if batch_id is not None and row["import_batch_id"] != batch_id:
+            continue
+        if wallet_root is not None and row["root_id"] != wallet_root:
+            continue
+        _widen(spans, (None, row["root_id"]), row["date"])
+    return _unaccounted_in_spans(ledger, analysis, spans).get(None, [])
+
+
+def _widen(spans: dict, key: tuple, day: str) -> None:
+    lo, hi = spans.get(key, (day, day))
+    spans[key] = (min(lo, day), max(hi, day))
+
+
+def _unaccounted_in_spans(ledger: _Ledger, analysis: dict,
+                          spans: dict[tuple[Optional[str], str], tuple[str, str]]) -> dict[Optional[str], list[str]]:
+    """`_unaccounted` for several scopes at once. `spans` maps `(scope, wallet root)` to the first and last
+    date of that scope's rows of that wallet; the answer maps each scope to its rows, oldest first, each
+    listed once per scope however many of its wallets it could belong to.
+
+    The rows are walked in date order against each wallet's spans sorted by their first date, keeping the
+    spans that have begun and not yet ended, so a row meets only the spans that cover it rather than every
+    scope's."""
     funds: dict[str, set[str]] = defaultdict(set)   # funding account root → wallet account roots
     for pair in ledger.pairs.values():
         wallet, other = ledger.wallet_by_id.get(pair["wallet"]), ledger.other_by_id.get(pair["counterpart"])
         if wallet and other:
             funds[other["root_id"]].add(wallet["root_id"])
-    spans: dict[str, tuple[str, str]] = {}
     wallet_of_root: dict[str, dict] = {}
     for row in ledger.wallet_rows:
         wallet_of_root.setdefault(row["root_id"], row)
-        if batch_id is not None and row["import_batch_id"] != batch_id:
-            continue
-        lo, hi = spans.get(row["root_id"], (row["date"], row["date"]))
-        spans[row["root_id"]] = (min(lo, row["date"]), max(hi, row["date"]))
-    out = []
-    for other in ledger.other_rows:
+    pending: dict[str, list[tuple[str, str, Optional[str]]]] = defaultdict(list)   # root → spans by start
+    for (scope, root), (lo, hi) in spans.items():
+        pending[root].append((lo, hi, scope))
+    for root_spans in pending.values():
+        root_spans.sort(key=lambda span: span[0], reverse=True)   # popped from the end, earliest first
+    active: dict[str, list[tuple[str, int, Optional[str]]]] = defaultdict(list)   # root → heap by end
+    order = 0
+    out: dict[Optional[str], list[str]] = defaultdict(list)
+    # Stable, so rows of one date keep the ledger's order, as the per-scope sort by date always did.
+    for other in sorted(ledger.other_rows, key=lambda r: r["date"]):
         if other["id"] in analysis["wanted"] or not ledger.pairable_other(other):
             continue
+        day = other["date"]
+        listed: set[Optional[str]] = set()
         for root in funds.get(other["root_id"], ()):
-            if wallet_root is not None and root != wallet_root:
+            if root not in pending and root not in active:
                 continue
-            span = spans.get(root)
-            if span and span[0] <= other["date"] <= span[1] and ledger.reads_as(other, wallet_of_root[root]):
-                out.append(other["id"])
-                break
-    return sorted(out, key=lambda i: ledger.other_by_id[i]["date"])
+            waiting, heap = pending[root], active[root]
+            while waiting and waiting[-1][0] <= day:
+                lo, hi, scope = waiting.pop()
+                heapq.heappush(heap, (hi, order, scope))
+                order += 1
+            while heap and heap[0][0] < day:
+                heapq.heappop(heap)
+            if not heap or not ledger.reads_as(other, wallet_of_root[root]):
+                continue
+            for _hi, _order, scope in heap:
+                if scope not in listed:
+                    listed.add(scope)
+                    out[scope].append(other["id"])
+    return out
 
 
-LEDGER_ATTENTION_KEY = "wallet_pair_attention"
+COUNTS_KEY = "wallet_pair_counts"
+
+
+def _counts(conn: sqlite3.Connection) -> dict:
+    """Every wallet's and every card's share of the review, from one analysis of the whole ledger, cached
+    against the reconciliation epoch. The Tasks poll asks for the one and the import history for the
+    other, after the same writes, and the analysis is the costly part."""
+    def compute(c: sqlite3.Connection) -> dict:
+        if not has_wallet_account(c):
+            return {"wallets": {}, "cards": {}}
+        ledger = _Ledger(c)
+        analysis = _analyze(ledger)
+        wallets = {}
+        for root in sorted({r["root_id"] for r in ledger.wallet_rows}):
+            n = _attention(ledger, _scoped(ledger, analysis, wallet_root=root))
+            if n:
+                wallets[root] = n
+        cards = {}
+        by_card = _scoped_by_card(ledger, analysis)
+        for batch_id in sorted(by_card):
+            scoped = by_card[batch_id]
+            rows = sum(len(scoped[k]) for k in ("matched", "choice", "unmatched", "unaccounted"))
+            if rows:
+                cards[batch_id] = {"rows": rows, "attention_ids": _attention_ids(ledger, scoped)}
+        return {"wallets": wallets, "cards": cards}
+    return ledger_cached(conn, COUNTS_KEY, compute)
 
 
 def wallet_attention_counts(conn: sqlite3.Connection) -> dict[str, int]:
     """Each wallet account's attention count, for its own Tasks entry, as `{account id: n}` with the
     accounts that need nothing left out. A wallet is one account, possibly someone else's, so its review
-    is its own; a row two wallets could own counts for each. One analysis serves every wallet, cached
-    against the reconciliation epoch."""
-    def compute(c: sqlite3.Connection) -> dict:
-        if not has_wallet_account(c):
-            return {}
-        ledger = _Ledger(c)
-        analysis = _analyze(ledger)
-        out = {}
-        for root in sorted({r["root_id"] for r in ledger.wallet_rows}):
-            n = _attention(ledger, _scoped(ledger, analysis, wallet_root=root))
-            if n:
-                out[root] = n
-        return out
-    return ledger_cached(conn, LEDGER_ATTENTION_KEY, compute)
-
-
-CARDS_KEY = "wallet_pair_cards"
+    is its own; a row two wallets could own counts for each."""
+    return _counts(conn)["wallets"]
 
 
 def card_counts(conn: sqlite3.Connection) -> dict[str, dict]:
@@ -817,29 +915,16 @@ def card_counts(conn: sqlite3.Connection) -> dict[str, dict]:
     rows that need the user, and the wallet accounts the card's rows are on. A card whose wallet rows have no other side (a payment from the balance, a hold) has
     nothing to show and is left out, so it offers no way into an empty review. The attention is ids rather
     than a count so a total over several cards can count each row once: a bank row with no wallet record is
-    listed by every card whose dates cover it. One analysis serves every card, cached against the
-    reconciliation epoch."""
-    def compute(c: sqlite3.Connection) -> dict:
-        if not has_wallet_account(c):
-            return {}
-        ledger = _Ledger(c)
-        analysis = _analyze(ledger)
-        out = {}
-        for batch_id in sorted({r["import_batch_id"] for r in ledger.wallet_rows if r["import_batch_id"]}):
-            scoped = _scoped(ledger, analysis, batch_id)
-            rows = sum(len(scoped[k]) for k in ("matched", "choice", "unmatched", "unaccounted"))
-            if rows:
-                out[batch_id] = {"rows": rows, "attention_ids": _attention_ids(ledger, scoped)}
-        return out
-    counts = ledger_cached(conn, CARDS_KEY, compute)
+    listed by every card whose dates cover it."""
+    counts = _counts(conn)["cards"]
     names = _card_wallet_names(conn, counts.keys())
     return {batch_id: {**card, "names": names.get(batch_id, [])} for batch_id, card in counts.items()}
 
 
 def _card_wallet_names(conn: sqlite3.Connection, batch_ids: Iterable[str]) -> dict[str, list[str]]:
     """The names of the wallet accounts each card's rows are on, so the card can say "Venmo" rather than a
-    generic term. Read outside the cached counts because renaming an account does not move the
-    reconciliation epoch, and a cached name would go on showing the old one."""
+    generic term. Read outside the cached counts, which keep only what the analysis decides; the names are
+    a cheap lookup made at each read."""
     batch_ids = list(batch_ids)
     if not batch_ids:
         return {}

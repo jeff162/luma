@@ -91,10 +91,17 @@ owned and replaced differently.
   fixes or inconsistent behavior.
 - **Merge duplicated code at the third copy, and weigh divergence risk.** Two copies may still need to
   diverge, and a forced abstraction that leaks is worse than the duplication it replaced.
+- **What a function does is visible in the function itself.** Its refusals come first and its effects
+  after, so whether it refuses before changing anything can be confirmed by reading it rather than the
+  helpers it calls. A helper keeps the same order, and one that writes never refuses; a step that must
+  check and then write, like building a row and storing it, is split so the caller shows both. Authorization sits in the function that acts, which
+  takes the caller's identity, never in a caller that checks the result afterwards. A departure is a
+  review finding. It matters most for credentials (`services/crypto_service.py` states the layout) and
+  holds everywhere, because code whose order can be seen is code whose mistakes can be seen.
 - **Do not do the same work twice.** Recomputing an answer whose inputs have not changed, or refetching
   what nothing could have changed, is a defect to fix rather than a cost to record, because the app
   already keeps derived values and drops them when their inputs move (the column-scoped epochs in
-  `db/database.py`, `services/cache_fill.py`). Measure before restructuring for performance, so the
+  `db/epochs.py`, `services/cache_fill.py`). Measure before restructuring for performance, so the
   change goes where the time is.
 
 ## Testing

@@ -22,8 +22,7 @@ from fastapi import params as fastapi_params
 from pydantic.fields import FieldInfo
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
-from backend.routers.transactions import (
-    list_transactions,
+from backend.routers.transaction_summaries import (
     monthly_by_group,
     monthly_cash_flow,
     monthly_trend,
@@ -32,6 +31,7 @@ from backend.routers.transactions import (
     spending_by_group,
     spending_by_tag_signature,
 )
+from backend.routers.transactions import list_transactions
 from backend.services.transaction_facets import AmountFilter, TransactionFacets
 
 MONTH = "2026-05"

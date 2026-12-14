@@ -765,7 +765,7 @@ class TaskOrderTests(TaskDismissalTests):
         self.counts = {"routine": 3, "alert": 0}
         self.clock = iter(f"2026-08-0{day}T00:00:00" for day in range(1, 10))
 
-    def _tasks(self, _request=None):
+    def _tasks(self, _request=None, **_kwargs):
         built = [{"id": "routine", "count": self.counts["routine"]},
                  {"id": "pinned", "count": 1, "required": True}]
         if self.counts["alert"]:

@@ -40,6 +40,17 @@ MIN_MATCH_TEXT_LENGTH = 3
 _DESCRIPTOR_FORMS = {PAYPAL_MATCH_TEXT.lower(): ("pp*",)}
 
 
+def haystack_sql(alias: str) -> str:
+    """The text of the transaction `alias` that a wallet's match text is looked for in, lowercased."""
+    return (f"LOWER(COALESCE({alias}.raw_name, '') || ' ' || COALESCE({alias}.merchant_name, '') || ' ' "
+            f"|| COALESCE({alias}.display_name, '') || ' ' || COALESCE({alias}.import_evidence_json, ''))")
+
+
+def all_descriptor_forms() -> dict[str, tuple[str, ...]]:
+    """Every service's other forms, keyed by its lowercased match text."""
+    return dict(_DESCRIPTOR_FORMS)
+
+
 def descriptor_forms(match_text: str) -> tuple[str, ...]:
     """Every text a lowercased match text is looked for as: itself, then the other forms of the service it
     names. Only the user's own text stands for itself alone, so a wallet whose text was changed finds just

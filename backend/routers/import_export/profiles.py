@@ -35,6 +35,7 @@ from .core import (
     _annotate_imported_category_settings,
     _get_imported_category_settings,
     _store_imported_category_settings,
+    _updated_imported_category_settings,
     create_mapped_new_accounts,
     insert_csv_account,
     save_batch_snapshot,
@@ -451,16 +452,8 @@ def update_profile(profile_id: str, body: ProfileUpdate):
         )
         if imported_category_fields_present:
             current_column_map = safe_json_dict(row["column_map"])
-            current_settings = _get_imported_category_settings({"column_map": current_column_map})
-            next_settings = {
-                "scope_mode": body.imported_category_scope_mode if body.imported_category_scope_mode is not None else current_settings["scope_mode"],
-                "owner_ids": body.imported_category_owner_ids if body.imported_category_owner_ids is not None else current_settings["owner_ids"],
-                "unassigned_account_tokens": (
-                    body.imported_category_unassigned_account_tokens
-                    if body.imported_category_unassigned_account_tokens is not None
-                    else current_settings["unassigned_account_tokens"]
-                ),
-            }
+            next_settings = _updated_imported_category_settings(
+                _get_imported_category_settings({"column_map": current_column_map}), body)
             if body.column_map is not None:
                 current_column_map = body.column_map
             fields.append("column_map = ?")

@@ -90,6 +90,7 @@ function open(reimbursement) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  api.getCategories.mockResolvedValue(CATEGORIES)
   api.getOutstandingReimbursements.mockResolvedValue({
     total: 0, reimbursements: [], loose: [], reminder_days: 30,
   })
@@ -456,8 +457,7 @@ describe('completing from a host with no category list', () => {
     )
   }
 
-  it('loads the categories itself, so the leftover can be moved into a real one', async () => {
-    api.getCategories.mockResolvedValue(CATEGORIES)
+  it('offers the shared category list, so the leftover can be moved into a real one', async () => {
     txnMutations.completeReimbursement.mockResolvedValue({ ...record(), completed: true })
     openWithoutCategories(record())
 
@@ -469,14 +469,6 @@ describe('completing from a host with no category list', () => {
     await waitFor(() => expect(txnMutations.completeReimbursement).toHaveBeenCalledWith(
       'link-1', { category_id: 'movies', target_txn_id: 't1' },
     ))
-    expect(api.getCategories).toHaveBeenCalledTimes(1)
-  })
-
-  it('does not fetch when the host already passed the list', async () => {
-    open(record())
-    await userEvent.click(await screen.findByRole('button', { name: 'Mark complete' }))
-    expect(await screen.findByRole('button', { name: /Choose category/ })).toBeTruthy()
-    expect(api.getCategories).not.toHaveBeenCalled()
   })
 })
 

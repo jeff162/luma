@@ -16,7 +16,8 @@ import {
   DETAIL_LIST_MAX_HEIGHT,
   getDetailMonthSectionHeight,
   DetailPanelShell,
-  DetailTrendChart,
+  DetailTrendSection,
+  DetailListFooter,
   DetailRangeControl,
   computeDetailRange,
   detailRangeStableKey,
@@ -163,18 +164,14 @@ export default function CategoryDetail({ category, categories = [], onClose, for
             Monthly activity — {category.name}
           </div>
 
-          {trendLoading && trend.length === 0 ? <Spinner /> : trend.length === 0 ? (
-            <div style={{ fontSize: 13, color: 'var(--muted)', padding: '16px 0' }}>
-              No history found for this category.
-            </div>
-          ) : (
-            <DetailTrendChart
-              trend={trend}
-              selectedMonth={selectedMonth}
-              onSelectMonth={setSelectedMonth}
-              isMonthActive={detailRangeActiveMonth(rangeMode, selectedMonth)}
-            />
-          )}
+          <DetailTrendSection
+            loading={trendLoading}
+            trend={trend}
+            emptyMessage="No history found for this category."
+            selectedMonth={selectedMonth}
+            onSelectMonth={setSelectedMonth}
+            isMonthActive={detailRangeActiveMonth(rangeMode, selectedMonth)}
+          />
 
           {anchorReady && (
             <div style={{ marginTop: 24, minHeight: monthSectionHeight }}>
@@ -211,16 +208,7 @@ export default function CategoryDetail({ category, categories = [], onClose, for
                     sortState={sortState}
                     onSort={onSort}
                   />
-                  <div style={{
-                    padding: '8px 14px', fontSize: 13, fontWeight: 600,
-                    textAlign: 'right', borderTop: '1px solid var(--border)',
-                    background: 'var(--surface2)',
-                    borderLeft: '1px solid var(--border)',
-                    borderRight: '1px solid var(--border)',
-                    borderBottom: '1px solid var(--border)',
-                    borderBottomLeftRadius: 8,
-                    borderBottomRightRadius: 8,
-                  }}>
+                  <DetailListFooter>
                     {range.count ? `${range.count} matching · ` : ''}
                     {/* Scope-signed net: prefer the monthly-trend aggregate (already signed — income
                         negated to positive, refunds negative). The local-sum fallback (used only when the
@@ -231,7 +219,7 @@ export default function CategoryDetail({ category, categories = [], onClose, for
                       ? range.total
                       : ((category.category_type ?? categories.find(c => c.id === category.id)?.category_type) === 'income' ? -1 : 1)
                         * monthTxns.reduce((s, t) => s + t.amount, 0))}
-                  </div>
+                  </DetailListFooter>
                 </div>
               )}
             </div>

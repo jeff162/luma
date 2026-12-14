@@ -13,6 +13,8 @@ import { createPortal } from 'react-dom'
 import { format, startOfMonth } from 'date-fns'
 import { useFilters } from '../lib/FilterContext.jsx'
 import { api } from '../lib/api.js'
+import { useCategories } from '../lib/useCategories.js'
+import { useTags } from '../lib/useTags.js'
 import { EMPTY_AMOUNT_FILTER, amountFilterIsActive } from '../lib/filterParams.js'
 import {
   AppConfirmDialog, AppTextEntryDialog, Button, CategoryMarker, FilterChip as ToggleChip, IconButton, LinkButton,
@@ -233,14 +235,14 @@ function FilterPopover({ onClose }) {
   const { filters, addSelection, addSelections, removeSelection, removeSelections, clearSelections } = useFilters()
   const { lens } = useOwnerLens()
   const [tab, setTab] = useState('accounts')
-  const [categories, setCategories] = useState([])
+  const { categories } = useCategories()
   const [allAccounts, setAccounts] = useState([])
   const [allOwners, setOwners] = useState([])
   // Under the owner lens, only what it shows is offered: a chip for an owner outside it, or for an
   // account one of them holds, would select nothing, since the lens ANDs with the chips.
   const owners = useMemo(() => allOwners.filter(o => ownerLensAdmits([o.id], lens)), [allOwners, lens])
   const accounts = useMemo(() => allAccounts.filter(a => ownerLensAdmits([ownerKey(a.owner_id)], lens)), [allAccounts, lens])
-  const [tags, setTags] = useState([])
+  const { tags } = useTags()
   const [attributes, setAttributes] = useState([])
   const [payeeSearch, setPayeeSearch] = useState('')
   const [payeeSuggestions, setPayeeSuggestions] = useState([])
@@ -249,10 +251,8 @@ function FilterPopover({ onClose }) {
   const [expandedGroups, setExpandedGroups] = useState(() => new Set())
 
   useEffect(() => {
-    api.getCategories().then(setCategories)
     api.getAccounts().then(setAccounts)
     api.getOwners().then(setOwners)
-    api.getTags().then(setTags)
     api.getFilterAttributes().then(setAttributes)
   }, [])
 

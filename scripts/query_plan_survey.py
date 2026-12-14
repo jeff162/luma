@@ -39,7 +39,7 @@ sys.path.insert(0, str(REPO))
 # suite runs with the environment as the shell gave it, as it does run on its own.
 _SHELL_ENV = dict(os.environ)
 
-from backend.db.database import PLANNER_STATISTICS_ANALYSIS_LIMIT  # noqa: E402
+from backend.db.database import gather_planner_statistics  # noqa: E402
 
 _ALIAS = re.compile(r"\b(?:FROM|JOIN)\s+([A-Za-z_]\w*)(?:\s+(?:AS\s+)?([A-Za-z_]\w*))?", re.I)
 _NOT_ALIAS = {"where", "on", "join", "left", "inner", "cross", "group", "order", "limit", "using",
@@ -55,8 +55,7 @@ def _copy(source: Path, target: Path, analyze: bool):
     try:
         src.backup(dst)
         if analyze:
-            dst.execute(f"PRAGMA analysis_limit = {PLANNER_STATISTICS_ANALYSIS_LIMIT}")
-            dst.execute("ANALYZE")
+            gather_planner_statistics(dst)
         else:
             # A running app gathers statistics, so the ledger usually holds some; the baseline has none.
             stat_tables = [row[0] for row in dst.execute(

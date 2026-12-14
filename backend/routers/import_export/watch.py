@@ -23,11 +23,9 @@ runs from its first file. That one is
 recoverable without touching the source's settings — an import by hand updates the stored fingerprint
 (`core.run_import_parsed`), so the folder resumes once a person has seen the new columns.
 
-**Scans are request-driven.** There is deliberately no scheduler — the app is multi-tenant with
-per-identity database paths, so a timer thread would have no tenant to run as and no way to choose
-one. `maybe_auto_scan` is the watermark-gated catch-up a client calls on app load and on entering
-Import, the same shape as `recurring_detection.maybe_auto_scan`; `scan_watched_sources` is
-the explicit *Check now*. The nav badge reads the persisted parked count and never scans.
+**Scans are request-driven** (`docs/architecture.md` → *Data flow*). `maybe_auto_scan` is the
+watermark-gated catch-up a client calls on app load and on entering Import, the same shape as
+`recurring_detection.maybe_auto_scan`; `scan_watched_sources` is the explicit *Check now*. The nav badge reads the persisted parked count and never scans.
 
 **What keeps a scan cheap** is the per-file `(size, mtime)` watermark in `import_watch_file`:
 `os.scandir` yields both for about the cost of the syscall, so only an entry that is new or has moved
@@ -56,6 +54,7 @@ PDF through the statement importer. The scan, the purge's re-hash, the folder pi
 of a parked file all look a file up there, so none of them can disagree about what a file is.
 """
 
+import errno
 import os
 import time
 import uuid
@@ -87,6 +86,7 @@ from .core import (
     IMPORTED_CATEGORY_SETTINGS_KEY,
     MAX_IMPORT_FILE_BYTES,
     PAYPAL_SOURCE_KIND,
+    decode_import_text,
     import_file_too_large,
     latest_date_by_value,
     make_import_file_hash,
@@ -270,6 +270,10 @@ def _is_candidate_name(name: str, profile: dict) -> bool:
 
 
 def _read_file_bytes(path: str) -> bytes:
+    """Every read of a watched file comes through here, so the confinement is checked on the file as well
+    as its folder: a link inside a root that points outside it is read no more than a folder outside it."""
+    if watch_folder_refusal(path):
+        raise PermissionError(errno.EACCES, "it links to a file outside the folders this server may watch")
     with open(path, "rb") as handle:
         return handle.read()
 
@@ -277,11 +281,7 @@ def _read_file_bytes(path: str) -> bytes:
 def _read_file_text(path: str) -> str:
     """Decode a watched file exactly as the upload path decodes a posted one, so the content hash of a
     file dropped in a folder equals the hash of the same file uploaded by hand."""
-    content = _read_file_bytes(path)
-    try:
-        return content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return content.decode("latin-1")
+    return decode_import_text(_read_file_bytes(path))
 
 
 def _live_account_ids(conn) -> set[str]:

@@ -861,15 +861,13 @@ class PasskeySlotTests(unittest.TestCase):
         cs.register_passkey_slot(self.alice, credential_id="cred-1", prf_output=self.prf,
                                  prf_salt="salt-1", label="Laptop")
         cs.lock_all()
-        user_id, dek = cs.unlock_with_passkey("cred-1", self.prf)
-        self.assertEqual(user_id, self.alice)
-        self.assertEqual(dek, self.dek)
+        self.assertEqual(cs.unlock_with_passkey(self.alice, "cred-1", self.prf), self.dek)
 
     def test_a_wrong_prf_output_does_not_open_the_slot(self):
         cs.register_passkey_slot(self.alice, credential_id="cred-1", prf_output=self.prf, prf_salt="salt-1")
         cs.lock_all()
         with self.assertRaises(ValueError):
-            cs.unlock_with_passkey("cred-1", cs._b64e(b"\x22" * 32))
+            cs.unlock_with_passkey(self.alice, "cred-1", cs._b64e(b"\x22" * 32))
 
     def test_several_passkeys_coexist_with_the_passphrase(self):
         # A person with two machines registers two authenticators; all three methods open one vault.
@@ -878,9 +876,9 @@ class PasskeySlotTests(unittest.TestCase):
         cs.register_passkey_slot(self.alice, credential_id="cred-2", prf_output=second, prf_salt="s2", label="Phone")
         self.assertEqual(len(cs.user_passkey_slots(self.alice)), 2)
         cs.lock_all()
-        self.assertEqual(cs.unlock_with_passkey("cred-1", self.prf)[1], self.dek)
+        self.assertEqual(cs.unlock_with_passkey(self.alice, "cred-1", self.prf), self.dek)
         cs.lock_all()
-        self.assertEqual(cs.unlock_with_passkey("cred-2", second)[1], self.dek)
+        self.assertEqual(cs.unlock_with_passkey(self.alice, "cred-2", second), self.dek)
         cs.lock_all()
         self.assertEqual(cs.unlock(self.alice, "alice's long vault passphrase"), self.dek)
 
@@ -890,7 +888,7 @@ class PasskeySlotTests(unittest.TestCase):
         result = cs.register_passkey_slot(self.bob, credential_id="cred-b", prf_output=self.prf, prf_salt="s1")
         self.assertTrue(result["pending"])
         cs.grant_access(self.alice, result["slot_id"])
-        self.assertEqual(cs.unlock_with_passkey("cred-b", self.prf)[1], self.dek)
+        self.assertEqual(cs.unlock_with_passkey(self.bob, "cred-b", self.prf), self.dek)
 
     def test_adding_a_passkey_to_a_locked_vault_is_refused(self):
         # The two wrong outcomes this rules out, both silent: writing the slot *pending* would put
@@ -923,7 +921,7 @@ class PasskeySlotTests(unittest.TestCase):
         result = cs.register_passkey_slot(self.alice, credential_id="cred-1", prf_output=self.prf, prf_salt="s1")
         cs.remove_slot(self.alice, slot["id"])  # now that the passkey works, the passphrase may go
         cs.lock_all()
-        self.assertEqual(cs.unlock_with_passkey("cred-1", self.prf)[1], self.dek)
+        self.assertEqual(cs.unlock_with_passkey(self.alice, "cred-1", self.prf), self.dek)
         with self.assertRaises(ValueError):
             cs.remove_slot(self.alice, result["slot_id"])
 
@@ -936,7 +934,7 @@ class PasskeySlotTests(unittest.TestCase):
         cs.register_passkey_slot(self.alice, credential_id="cred-1", prf_output=self.prf, prf_salt="s1")
         cs.rotate_dek(self.alice, reason="replaced")
         cs.lock_all()
-        _, dek = cs.unlock_with_passkey("cred-1", self.prf)
+        dek = cs.unlock_with_passkey(self.alice, "cred-1", self.prf)
         self.assertNotEqual(dek, self.dek)
         self.assertEqual(dek, cs.unlock(self.alice, "alice's long vault passphrase"))
 
