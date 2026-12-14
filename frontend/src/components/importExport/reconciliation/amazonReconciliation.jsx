@@ -3,7 +3,7 @@
 
 /* eslint-disable react-refresh/only-export-components -- a vendor module exports its config; the cells it renders are private to it */
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '../../../lib/api.js'
 import { useCategories } from '../../../lib/useCategories.js'
@@ -236,7 +236,7 @@ const BULK_ACTIONS = [
   { key: 'trash', label: 'Move to trash', title: 'Send each selected unaccounted charge to Trash (recoverable from Settings → Trash)' },
 ]
 
-function useColumns({ data, busy, run, reload, openPicker, reportError }) {
+function useColumns({ data, busy, run, reload, openPicker }) {
   const unaccounted = data?.payment_unmatched || []
 
   // Categorizing and splitting an order are offered *here* because this is where orders are reviewed —
