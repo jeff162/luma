@@ -2510,7 +2510,13 @@ charges, because imported ledgers rarely carry card masks.
 
 `amazon_account_id` NULL is the global default; a value is an override for that Amazon account.
 Resolution is override, then global, then last-4, then no match. A `$0` charge never matches, and the
-search excludes the target Amazon account. The map rides the data backup; a mapping whose account does
+search excludes the target Amazon account.
+
+**The search keeps to the order's owner's cards unless the order names the card.** A charge on an
+account whose owner is not compatible with the Amazon account's (`owners_compatible`: the same owner,
+either shared, or either unowned) is someone else's purchase. A card the order names, mapped or carrying
+a mask equal to the last-4, is searched whoever owns it: an in-store Whole Foods purchase lands on the
+Amazon account whose Prime number was given, paid with whoever's card was used, and the order says which. The map rides the data backup; a mapping whose account does
 not survive a restore is dropped, not turned into "untracked".
 
 **Reconciliation** (`amazon_reconciliation(batch_id)`) reports per batch:

@@ -112,6 +112,16 @@ def owners_compatible(shared_owner_id: Optional[str], a: Optional[str], b: Optio
     return shared_owner_id is not None and shared_owner_id in (a, b)
 
 
+def owners_compatible_sql(owner_expr: str, owner_id: Optional[str],
+                          shared_owner_id: Optional[str]) -> tuple[str, list]:
+    """:func:`owners_compatible` as a SQL condition on `owner_expr` (a group owner, as
+    :func:`joined_group_owner_sql` gives it) against `owner_id`, with its parameters."""
+    if owner_id is None or owner_id == shared_owner_id:
+        return "1", []
+    return (f"({owner_expr} IS NULL OR {owner_expr} = ? OR {owner_expr} = ?)",
+            [owner_id, shared_owner_id])
+
+
 def owner_accounts_sql(owner_count: int, unowned: bool = False) -> str:
     """Every account whose group is owned by one of `owner_count` owners bound as parameters, or by no one
     where `unowned`, as a subquery for `t.account_id IN ...`, for a filter built without a connection; see

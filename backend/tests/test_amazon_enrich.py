@@ -1276,6 +1276,31 @@ class AmazonOrdersTests(unittest.TestCase):
         # The matched charge is not double-reported in the reverse scan (it's linked).
         self.assertEqual(len(recon["payment_unmatched"]), 1)
 
+    def test_charge_search_keeps_to_the_owners_cards_unless_the_order_names_the_card(self):
+        # A card-less order, or one whose last-4 no carded account carries, searches only cards its Amazon
+        # account's owner may hold. A card the order names is taken whoever owns it: one person's card can
+        # pay on another's Amazon account.
+        with self._use_db_path(), get_db() as conn:
+            conn.executemany("INSERT INTO owner (id, name) VALUES (?, ?)", [("sam", "Sam"), ("robin", "Robin")])
+            conn.execute("UPDATE account SET owner_id = 'sam' WHERE id = 'amazon'")
+            conn.execute("UPDATE account SET owner_id = 'robin' WHERE id = 'card'")   # mask 4321
+            conn.execute(
+                """INSERT INTO account (id, external_account_id, provider, name, display_name, type, owner_id)
+                   VALUES ('robins', 'p_robins', 'fixture', 'Robin Card', 'Robin Card', 'credit', 'robin')""")
+        cardless = AmazonOrder(order_id="111-0000000-0000020", order_date="2024-11-19", total=8.99,
+                               items_summary="Widget;", payment_legs=[], has_order_detail=True)
+        self._add_card_charge(8.99, account_id="robins")
+        self._add_card_charge(12.00, account_id="robins")
+        named = self._add_card_charge(37.32)
+        with self._use_db_path(), get_db() as conn:
+            linked = [apply_amazon_order(conn, order, account_id="amazon", batch_id=self.batch_id,
+                                         flag_for_review=False)["charge_linked"]
+                      for order in (cardless, _cash_order(order_id="unmasked-card", last4="9999", amount=12.00),
+                                    _cash_order())]
+            link = txn_links.find_link(conn, LINK_KIND, _cash_order().order_id)
+            self.assertEqual(txn_links.member_txn_ids(conn, link["id"], role="charge"), [named])
+        self.assertEqual(linked, [False, False, True])
+
     def test_reverse_scan_skips_another_owners_card_unless_an_order_paid_with_it(self):
         # The funding map serves every Amazon account, so an unmatched charge on someone else's card must
         # not be reported as unaccounted on this one's import, until one of its orders names that card.

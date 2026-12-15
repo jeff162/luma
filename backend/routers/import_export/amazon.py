@@ -50,7 +50,8 @@ from backend.services import amazon_funding, rule_alerts, txn_links
 from backend.services.duplicate_detection import clear_flags_between_amazon_orders
 from backend.services.amazon_order_amount import ADDED_CHARGES_KEY, BASE_AMOUNT_KEY, added_charge_ids
 from backend.services.amazon_order_charges import refresh_order_from_charges
-from backend.services.account_groups import account_group_member_ids, effective_account_id, owners_compatible
+from backend.services.account_groups import (account_group_member_ids, effective_account_id, owners_compatible,
+                                              owners_compatible_sql)
 from backend.services.categorizer import category_lock_for
 from backend.services.excluded_categories import ensure_excluded_transfers_leaf
 from backend.services.import_batch_totals import refresh_batch_coverage
@@ -177,6 +178,12 @@ def _charge_candidate_ids(conn: sqlite3.Connection, *, amount, match_date, last4
     order whose real charge carries a non-Amazon descriptor now shows as "No charge found" (a miss, fixable
     with Link charges…) instead of silently excluding an unrelated charge from the user's totals.
 
+    **Only the order's owner's cards, unless the order names the card.** A charge on an account whose owner
+    is not compatible with the Amazon account's (``owners_compatible``) is someone else's purchase. A card
+    the order names — mapped, or a mask equal to its last-4 — is taken whoever owns it: one person's card
+    can pay on another's Amazon account (an in-store Whole Foods purchase under someone else's Prime
+    number), and the order says so.
+
     ``forward_only`` takes charges dated on or after ``match_date`` only, for a window too wide for a charge
     before the order to be anything but someone else's purchase: Amazon bills when an order ships."""
     if amount is None or amount <= 0:
@@ -203,12 +210,20 @@ def _charge_candidate_ids(conn: sqlite3.Connection, *, amount, match_date, last4
     if restrict_account_id:
         clauses.append("COALESCE(a.parent_account_id, a.id) = ?")
         params.append(effective_account_id(conn, restrict_account_id))
-    elif last4:
-        clauses.append("(COALESCE(p.mask, a.mask) = ? OR COALESCE(p.mask, a.mask) IS NULL OR COALESCE(p.mask, a.mask) = '')")
-        params.append(last4)
     else:
-        # No account signal at all — fall back to the payee (see the docstring's no-instrument case).
-        clauses.append(_AMAZON_NAME_LIKE)
+        owner_clause, owner_params = owners_compatible_sql(
+            joined_group_owner_sql("a", "p"),
+            _account_owner(conn, exclude_account_id) if exclude_account_id else None,
+            get_shared_owner_id(conn))
+        if last4:
+            clauses.append("(COALESCE(p.mask, a.mask) = ? OR ((COALESCE(p.mask, a.mask) IS NULL "
+                           f"OR COALESCE(p.mask, a.mask) = '') AND {owner_clause}))")
+            params += [last4, *owner_params]
+        else:
+            # No account signal at all — fall back to the payee (see the docstring's no-instrument case).
+            clauses.append(_AMAZON_NAME_LIKE)
+            clauses.append(owner_clause)
+            params += owner_params
     rows = conn.execute(
         f"""SELECT t.id
             FROM   txn t
