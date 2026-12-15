@@ -74,6 +74,7 @@ from backend.services.recurring_detection import overdue_owed_rescan_count, seri
 from backend.services.recurring_signals import compute_signals, narrow_signals
 from backend.services.rule_range_drift import find_range_drift
 from backend.services.reimbursements import due_reminders
+from backend.services.transaction_attributes import ATTRIBUTES_BY_KEY, UNCATEGORIZED_KEY
 from backend.services.transaction_facets import UNASSIGNED_OWNER_ID, owner_lens_admits, owner_membership, split_ids
 from backend.time_utils import utcnow_iso
 
@@ -552,7 +553,7 @@ def security_tasks(request: Request | None) -> list[dict]:
 # for it, so it always counts.
 def _uncategorized_count(conn, lens: list[str] | None = None) -> int:
     clauses = [
-        "t.category_id IS NULL", "t.is_pending = 0", "t.trashed_at IS NULL",
+        ATTRIBUTES_BY_KEY[UNCATEGORIZED_KEY].predicate(expanded=False), "t.is_pending = 0", "t.trashed_at IS NULL",
         f"COALESCE({group_owner_sql('t.account_id')}, '') NOT IN (SELECT id FROM owner WHERE count_uncategorized_in_tasks = 0)",
     ]
     params: list = []

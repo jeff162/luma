@@ -45,9 +45,19 @@ class Attribute:
     # deciding which of two identical-looking controls to use. It stays in the vocabulary because the
     # toolbar quick filter and the `?only=` link both need it.
     in_filter_bar: bool = True
+    # The predicate for the plain `txn` table, where a split is one row whose `category_id` is the prior
+    # its parts replaced, when that differs from `sql`, which then reads an expanded row source (one row
+    # per part; `services/txn_splits.py`). None where the two row sources need no different predicate.
+    unexpanded_sql: Optional[str] = None
+
+    def predicate(self, *, expanded: bool) -> str:
+        """The predicate for a row source that is, or is not, expanded into split parts."""
+        return self.sql if expanded or self.unexpanded_sql is None else self.unexpanded_sql
 
 
 AFTER_CLOSE_KEY = "after-close"
+EXCLUDED_FROM_TOTALS_KEY = "excluded-from-totals"
+UNCATEGORIZED_KEY = "uncategorized"
 
 ATTRIBUTES: tuple[Attribute, ...] = (
     Attribute(
@@ -57,11 +67,18 @@ ATTRIBUTES: tuple[Attribute, ...] = (
         sql="t.needs_review = 1",
     ),
     Attribute(
-        key="uncategorized",
+        key=UNCATEGORIZED_KEY,
         label="Uncategorized",
         description="No category assigned.",
         sql="t.category_id IS NULL",
         in_filter_bar=False,
+        # A split row is categorized by its parts, so it is uncategorized when any part is. Keyed on
+        # whether parts exist, not on `is_split`, as the expansion seam is.
+        unexpanded_sql=(
+            "CASE WHEN EXISTS (SELECT 1 FROM txn_split s WHERE s.txn_id = t.id) "
+            "THEN EXISTS (SELECT 1 FROM txn_split s WHERE s.txn_id = t.id AND s.category_id IS NULL) "
+            "ELSE t.category_id IS NULL END"
+        ),
     ),
     Attribute(
         key="attachment",
@@ -155,12 +172,14 @@ ATTRIBUTES: tuple[Attribute, ...] = (
         ),
         in_filter_bar=False,
     ),
-    # The ⊘ marker a report row carries beside a total that leaves it out. The parent group's flag wins
-    # over the leaf's, as in every summary (data-model.md → `exclude_from_totals`). An account report's
-    # footer counts these and opens the list on them; the FilterBar leaves it to the quick filter, where
-    # it sits beside the other states a row can be in.
+    # The ⊘ marker a report row carries beside a total that leaves it out (the list feed's
+    # `excluded_from_totals` is this predicate). The parent group's flag wins over the leaf's, as in every
+    # summary (data-model.md → `exclude_from_totals`). An account report's footer counts these and opens
+    # the list on them; the FilterBar leaves it to the quick filter, where it sits beside the other
+    # states a row can be in. A whole split carries it when any part does, since a total leaves that
+    # part out.
     Attribute(
-        key="excluded-from-totals",
+        key=EXCLUDED_FROM_TOTALS_KEY,
         label="Excluded from totals",
         description="Filed under a category or group that totals and charts leave out, such as Transfers.",
         sql=(
@@ -169,6 +188,16 @@ ATTRIBUTES: tuple[Attribute, ...] = (
             "          AND COALESCE(xpc.exclude_from_totals, xc.exclude_from_totals, 0) = 1)"
         ),
         in_filter_bar=False,
+        unexpanded_sql=(
+            "CASE WHEN EXISTS (SELECT 1 FROM txn_split s WHERE s.txn_id = t.id) "
+            "THEN EXISTS (SELECT 1 FROM txn_split s JOIN category xc ON xc.id = s.category_id "
+            "             LEFT JOIN category xpc ON xpc.id = xc.parent_id "
+            "             WHERE s.txn_id = t.id "
+            "               AND COALESCE(xpc.exclude_from_totals, xc.exclude_from_totals, 0) = 1) "
+            "ELSE EXISTS (SELECT 1 FROM category xc LEFT JOIN category xpc ON xpc.id = xc.parent_id "
+            "             WHERE xc.id = t.category_id "
+            "               AND COALESCE(xpc.exclude_from_totals, xc.exclude_from_totals, 0) = 1) END"
+        ),
     ),
     Attribute(
         key="pending",
@@ -207,7 +236,7 @@ ATTRIBUTES_BY_KEY = {attribute.key: attribute for attribute in ATTRIBUTES}
 ATTRIBUTE_KEYS = frozenset(ATTRIBUTES_BY_KEY)
 
 
-def attribute_membership(keys: list[str]) -> Optional[tuple[str, list]]:
+def attribute_membership(keys: list[str], *, expanded: bool) -> Optional[tuple[str, list]]:
     """Membership for a set of attribute keys, OR'd together (the within-facet rule every facet follows).
 
     Unknown keys are ignored rather than raising. A key is a value inside a filter parameter, not a
@@ -215,13 +244,13 @@ def attribute_membership(keys: list[str]) -> Optional[tuple[str, list]]:
     instead of failing the whole request — the same way a deleted tag id in `tag_ids` simply matches
     nothing. A *parameter* the endpoint does not know still 400s, which is where the strictness belongs.
     """
-    predicates = [ATTRIBUTES_BY_KEY[key].sql for key in keys if key in ATTRIBUTES_BY_KEY]
+    predicates = [ATTRIBUTES_BY_KEY[key].predicate(expanded=expanded) for key in keys if key in ATTRIBUTES_BY_KEY]
     if not predicates:
         return None
     return f"({' OR '.join(predicates)})", []
 
 
-def attribute_require_all_sql(keys: list[str]) -> Optional[tuple[str, list]]:
+def attribute_require_all_sql(keys: list[str], *, expanded: bool) -> Optional[tuple[str, list]]:
     """An AND constraint over attribute keys — "carries all of these" — independent of the OR facet.
 
     The facet ORs its values, which is right for a multi-select picker where two ticks mean "either".
@@ -230,7 +259,7 @@ def attribute_require_all_sql(keys: list[str]) -> Optional[tuple[str, list]]:
     facet's OR list would make a second filter **widen** the result — the one behaviour a filter must
     never have. So it applies as its own AND, exactly as `require_all_tag_ids` does for tags.
     """
-    predicates = [ATTRIBUTES_BY_KEY[key].sql for key in keys if key in ATTRIBUTES_BY_KEY]
+    predicates = [ATTRIBUTES_BY_KEY[key].predicate(expanded=expanded) for key in keys if key in ATTRIBUTES_BY_KEY]
     if not predicates:
         return None
     return " AND ".join(f"({predicate})" for predicate in predicates), []
@@ -251,6 +280,8 @@ def attribute_vocabulary() -> list[dict]:
 
 __all__ = [
     "AFTER_CLOSE_KEY",
+    "EXCLUDED_FROM_TOTALS_KEY",
+    "UNCATEGORIZED_KEY",
     "ATTRIBUTES",
     "ATTRIBUTES_BY_KEY",
     "ATTRIBUTE_KEYS",

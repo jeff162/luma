@@ -380,7 +380,7 @@ def balance_total_groups(conn, owner_filters: Optional[dict] = None) -> list[dic
         seen[row["type"]] = type_index[row["id"]] + 1
     # The owner membership selects a row by `t.account_id`; here the row is the group root itself.
     clauses, params = list(counted), []
-    append_facets(clauses, params, owner_filters)
+    append_facets(clauses, params, owner_filters, expanded=False)
     shown = {row["id"] for row in conn.execute(
         f"SELECT t.id FROM (SELECT *, id AS account_id FROM account) t WHERE {' AND '.join(clauses)}", params)}
     roots = [row for row in every if row["id"] in shown]

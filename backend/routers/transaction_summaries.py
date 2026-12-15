@@ -145,7 +145,7 @@ def _summary_signed_total_sql(type_expr: str) -> str:
 def _append_summary_filters(clauses, params, *, account_id, facets: TransactionFacets, amount):
     """The row filters every summary takes from the FilterBar: the account, the facets and the amount."""
     append_single_account_filter(clauses, params, account_id=account_id, account_ids=facets.account_ids)
-    append_facets(clauses, params, facets)
+    append_facets(clauses, params, facets, expanded=True)   # every summary expands (services/txn_splits.py)
     append_amount_filter(clauses, params, amount)
 
 

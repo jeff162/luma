@@ -38,8 +38,8 @@ from backend.services.transaction_facets import (
     AMOUNT_PARAM_NAMES,
     FACET_PARAM_NAMES,
     FACETS,
-    TransactionFacets,
     UNCATEGORIZED_EXPENSE_CATEGORY_ID,
+    facets_from,
 )
 
 # Every endpoint that filters transactions and is fed by the shared FilterBar. Listed by path rather
@@ -165,8 +165,8 @@ class FacetSemanticsTests(unittest.TestCase):
         with self._use_db_path():
             result = list_transactions(
                 month=None, date_start=None, date_end=None, import_batch_id=None,
-                sort_by="date", sort_dir="desc", account_id=None, category_id=None,
-                facets=TransactionFacets(**facet_kwargs),
+                sort_by="date", sort_dir="desc", account_id=None, category_id=None, group_id=None, view=None,
+                facets=facets_from(facet_kwargs),
                 require_all_attribute_ids=require_all_attribute_ids,
                 direction=None, search=None, quick_filter=None, limit=200, offset=0,
             )
@@ -175,7 +175,7 @@ class FacetSemanticsTests(unittest.TestCase):
     def _export_merchants(self, **facet_kwargs) -> set[str]:
         with self._use_db_path():
             resp = export_transactions_csv(
-                columns="merchant_name", facets=TransactionFacets(**facet_kwargs),
+                columns="merchant_name", facets=facets_from(facet_kwargs),
                 filters={}, sort_by="date", sort_dir="desc",
             )
 
@@ -292,6 +292,41 @@ class FacetSemanticsTests(unittest.TestCase):
             {"txn-uncat"},
         )
 
+    def test_a_split_is_uncategorized_by_its_parts_not_its_stored_prior(self):
+        # A split's own category_id is the prior its parts replaced, so a split made while uncategorized
+        # keeps NULL there. Whole, it is uncategorized only when a part is; expanded, each part is judged
+        # on its own, so the categorized part of such a split stays out.
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE txn SET is_split = 1 WHERE id = 'txn-uncat'")
+            conn.executemany("INSERT INTO txn_split (id, txn_id, category_id, amount) VALUES (?, 'txn-uncat', ?, ?)",
+                             [("part-a", self.leaf, 15.0), ("part-b", self.leaf, 10.0)])
+        self.assertEqual(self._ledger_ids(require_all_attribute_ids="uncategorized"), set())
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE txn_split SET category_id = NULL WHERE id = 'part-b'")
+            conn.execute("UPDATE txn SET category_id = ? WHERE id = 'txn-uncat'", (self.leaf,))
+        self.assertEqual(self._ledger_ids(require_all_attribute_ids="uncategorized"), {"txn-uncat"})
+        self.assertEqual(self._ledger_ids(category_ids=self.leaf, require_all_attribute_ids="uncategorized"), set())
+
+    def test_a_split_is_excluded_from_totals_by_its_parts_not_its_stored_prior(self):
+        # Whole, a split carries the mark when a part is filed where totals leave it out, whatever its
+        # stored prior says; expanded, only that part does.
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("INSERT INTO category (id, name, parent_id, category_type, exclude_from_totals) "
+                         "VALUES ('transfers', 'Transfers', NULL, 'expense', 1)")
+            conn.execute("UPDATE txn SET is_split = 1 WHERE id = 'txn-uncat'")
+            conn.executemany("INSERT INTO txn_split (id, txn_id, category_id, amount) VALUES (?, 'txn-uncat', ?, ?)",
+                             [("part-a", self.leaf, 15.0), ("part-b", "transfers", 10.0)])
+        excluded = "excluded-from-totals"
+        self.assertEqual(self._ledger_ids(require_all_attribute_ids=excluded), {"txn-uncat"})
+        self.assertEqual(self._ledger_ids(category_ids=self.leaf, require_all_attribute_ids=excluded), set())
+        with self._use_db_path():
+            rows = list_transactions(
+                month=None, date_start=None, date_end=None, import_batch_id=None, sort_by="date", sort_dir="desc",
+                account_id=None, category_id=None, group_id=None, view=None, facets=facets_from({}),
+                direction=None, search=None, quick_filter=None, limit=200, offset=0)["transactions"]
+        self.assertEqual({r["id"]: bool(r["excluded_from_totals"]) for r in rows},
+                         {"txn-uncat": True, "txn-cat": False})
+
     def test_the_toolbar_constraint_ands_several_keys(self):
         with self._use_db_path(), get_db() as conn:
             conn.execute("UPDATE txn SET notes = 'check this', is_split = 1 WHERE id = 'txn-uncat'")
@@ -359,8 +394,8 @@ class AccountTypeFacetTests(unittest.TestCase):
         with self._use_db_path():
             result = list_transactions(
                 month=None, date_start=None, date_end=None, import_batch_id=None,
-                sort_by="date", sort_dir="desc", account_id=None, category_id=None,
-                facets=TransactionFacets(**facet_kwargs),
+                sort_by="date", sort_dir="desc", account_id=None, category_id=None, group_id=None, view=None,
+                facets=facets_from(facet_kwargs),
                 direction=None, search=None, quick_filter=None, limit=200, offset=0,
             )
         return {txn["id"].removeprefix("txn-") for txn in result["transactions"]}

@@ -3263,6 +3263,10 @@ the ledger's plain search (`matched_split_label`). The stored value is capped.
   any of the `spending` / `income` / `cash_flow` views, since each of those resolves through the
   category — so a drill-down's rows sum to the total it came from. Dedupe, rule matching, recurring
   detection and import read plain `txn`.
+- **A filter on the category column reads the row source it runs on.** Expanded, a part row carries its
+  own category; on plain `txn` a split's `category_id` is the prior, so there a split is *Uncategorized*
+  when a part has no category and *Excluded from totals* (the row's ⊘) when a part is filed where totals
+  leave it out (`Attribute.unexpanded_sql`). The Uncategorized task count reads the same predicate.
 - **The CSV export follows the list.** Unscoped, a split exports once at its full amount with Category
   and Group reading `--split--`, since `category_id` on a split is the stashed prior and an empty cell
   would read as uncategorized.

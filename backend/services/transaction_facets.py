@@ -274,6 +274,9 @@ class Facet:
     # with the facet's own, which is what makes one a variant rather than a second facet: facets AND,
     # so "payee is A" and "payee contains b" as two facets would select almost nothing.
     variants: tuple['Facet', ...] = ()
+    # Whether `membership` takes `expanded=`, for a facet whose predicate depends on whether the row source
+    # is expanded into split parts (`services/txn_splits.py`).
+    reads_expansion: bool = False
 
 
 FACETS: tuple[Facet, ...] = (
@@ -295,7 +298,7 @@ FACETS: tuple[Facet, ...] = (
     # Its own facet rather than a rider on tags (which is where "recurring" briefly lived) because
     # facets AND with each other while values within one OR: "tagged Business" AND "has an attachment"
     # is the combination people reach for, and riding the tag facet would have made it an OR.
-    Facet('attribute', 'attribute_ids', 'exclude_attribute_ids', attribute_membership),
+    Facet('attribute', 'attribute_ids', 'exclude_attribute_ids', attribute_membership, reads_expansion=True),
 )
 
 # Every query-parameter name the registry owns, for callers that need the set as data rather than as
@@ -400,13 +403,13 @@ def coerce_facets(facets) -> Optional[TransactionFacets]:
     raise TypeError(f"facets must be TransactionFacets, dict or None — got {type(facets).__name__}")
 
 
-def append_facets(clauses: list, params: list, facets: TransactionFacets | dict | None) -> None:
+def append_facets(clauses: list, params: list, facets: TransactionFacets | dict | None, *, expanded: bool) -> None:
     """Append every selected facet's clause to a WHERE being assembled.
 
     Facets AND together (a row must satisfy each one that is selected); values *within* one facet OR
     together, which is what makes "Groceries or Dining, but not in Checking" the natural reading of a
     chip row. Include and exclude of the same facet both apply — the frontend splits its chips by mode,
-    so a value never appears in both.
+    so a value never appears in both. `expanded` says whether the row source is expanded into split parts.
     """
     facets = coerce_facets(facets)
     if facets is None:
@@ -414,7 +417,7 @@ def append_facets(clauses: list, params: list, facets: TransactionFacets | dict 
     values = facets.as_params()
     for facet in FACETS:
         for exclude in (False, True):
-            member = _facet_membership(facet, values, exclude=exclude)
+            member = _facet_membership(facet, values, exclude=exclude, expanded=expanded)
             if member:
                 clauses.append(facet.negate(member[0]) if exclude else member[0])
                 params.extend(member[1])
@@ -512,12 +515,15 @@ def append_totals_exclusion(
     params.extend(category_ids + group_ids)
 
 
-def _facet_membership(facet: Facet, values: dict, *, exclude: bool) -> Optional[tuple[str, list]]:
+def _facet_membership(facet: Facet, values: dict, *, exclude: bool, expanded: bool) -> Optional[tuple[str, list]]:
     """One facet's selection in one mode as a single membership, its variants ORed in."""
     parts = []
     for kind in (facet, *facet.variants):
         param = kind.exclude_param if exclude else kind.include_param
-        member = kind.membership(split_ids(values.get(param), kind.separator)) if param else None
+        if not param:
+            continue
+        selected = split_ids(values.get(param), kind.separator)
+        member = kind.membership(selected, expanded=expanded) if kind.reads_expansion else kind.membership(selected)
         if member:
             parts.append(member)
     if len(parts) <= 1:

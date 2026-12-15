@@ -325,7 +325,7 @@ class StatementImportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({k: (v["role"], [o["id"] for o in v["others"]]) for k, v in summaries.items()},
                          {payment: ("payment", [refund]), refund: ("refund", [payment])})
         # The Refunded filter finds both sides, and nothing else in the statement.
-        refunded_sql, _ = attribute_membership(["refund"])
+        refunded_sql, _ = attribute_membership(["refund"], expanded=False)
         with self._db() as conn:
             self.assertEqual({r["id"] for r in conn.execute(f"SELECT t.id FROM txn t WHERE {refunded_sql}")},
                              {payment, refund})

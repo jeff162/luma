@@ -27,7 +27,7 @@ class AfterCloseTests(_Ledger):
         self.conn.execute("UPDATE account SET closed_on = ? WHERE id = ?", (closed_on, account_id))
 
     def _matching(self):
-        clause, params = attribute_membership(["after-close"])
+        clause, params = attribute_membership(["after-close"], expanded=False)
         return {r["id"] for r in self.conn.execute(f"SELECT id FROM txn t WHERE {clause}", params)}
 
     def test_only_rows_dated_after_the_groups_close_count_members_included(self):

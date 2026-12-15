@@ -29,7 +29,8 @@ from backend.services.storage_summary import TRASH_DELETED_SQL, TRASH_DUPLICATES
 from backend.services.txn_trash import restore_txns, trash_txns
 from backend.services.account_balances import BALANCE_DAY_SQL, IN_DAY_ORDER_SQL, running_balances
 from backend.services.account_groups import effective_account_id, effective_account_id_sql, joined_group_owner_sql
-from backend.services.transaction_attributes import attribute_require_all_sql, attribute_vocabulary
+from backend.services.transaction_attributes import (ATTRIBUTES_BY_KEY, EXCLUDED_FROM_TOTALS_KEY,
+                                                     attribute_require_all_sql, attribute_vocabulary)
 from backend.services.transaction_facets import (
     AMOUNT_PARAM_NAMES,
     FACET_PARAM_NAMES,
@@ -230,10 +231,11 @@ def _append_require_all_tags_filter(clauses, params, *, require_all_tag_ids: Opt
 # The attribute counterpart, and for the same reason: the ledger's toolbar filter is a control of its own
 # rather than another tick in the facet's picker, so it has to AND. Folding its key into `attribute_ids`
 # would OR it with the FilterBar's chips, which means adding a second filter could *widen* the result.
-def _append_require_all_attributes_filter(clauses, params, *, require_all_attribute_ids: Optional[str]):
+def _append_require_all_attributes_filter(clauses, params, *, require_all_attribute_ids: Optional[str],
+                                          expanded: bool):
     if require_all_attribute_ids and isinstance(require_all_attribute_ids, str):
         keys = [k.strip() for k in require_all_attribute_ids.split(",") if k.strip()]
-        membership = attribute_require_all_sql(keys) if keys else None
+        membership = attribute_require_all_sql(keys, expanded=expanded) if keys else None
         if membership:
             clauses.append(membership[0])
             params.extend(membership[1])
@@ -805,7 +807,7 @@ def _build_transaction_filter(
     append_single_account_filter(
         clauses, params, account_id=account_id, account_ids=facet_kwargs.get('account_ids'),
     )
-    append_facets(clauses, params, facets_from(facet_kwargs))
+    append_facets(clauses, params, facets_from(facet_kwargs), expanded=expanded)
     # Rows whose captured import evidence carries a specific `Type` value (the PayPal money-movement Type).
     # Matched case-insensitively against the extra_text_fields entry whose header is "Type".
     if import_evidence_type and isinstance(import_evidence_type, str):
@@ -856,7 +858,7 @@ def _build_transaction_filter(
     # first-class 'unassigned' value.
     _append_require_all_tags_filter(clauses, params, require_all_tag_ids=require_all_tag_ids)
     _append_require_all_attributes_filter(
-        clauses, params, require_all_attribute_ids=require_all_attribute_ids,
+        clauses, params, require_all_attribute_ids=require_all_attribute_ids, expanded=expanded,
     )
     append_amount_filter(clauses, params, {
         "direction": direction, "amount_min": amount_min, "amount_max": amount_max,
@@ -1173,7 +1175,7 @@ def list_transactions(
                 t.category_id,
                 c.name        AS category_name,
                 NULL          AS category_color,
-                COALESCE(pc.exclude_from_totals, c.exclude_from_totals, 0) AS excluded_from_totals,
+                ({ATTRIBUTES_BY_KEY[EXCLUDED_FROM_TOTALS_KEY].predicate(expanded=expand_splits)}) AS excluded_from_totals,
                 {card_title_sql("b", "bconn")} AS import_batch_filename,
                 b.imported_at AS import_batch_imported_at,
                 -- Data-source (sync) provenance for the origin hover: the provider names which
