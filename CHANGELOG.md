@@ -7,6 +7,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-15
+
 ### Security
 
 - Caddy's admin interface is no longer open to every program on the server. A Caddy that Luma runs from
@@ -35,6 +37,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Category and tag pickers show categories an import or another device added, without reloading the page.
 - Tasks and the import history no longer pause for a couple of seconds after categorizing a transaction,
   and recompute their reconciliation counts faster after other edits, most of all with wallet accounts.
+- Restoring a backup over a ledger with merged wallet accounts no longer fails.
+- Amazon imports keep to the Amazon account's owner. Orders match charges, and unaccounted charges are
+  reported, only on that owner's cards, shared or unowned cards, and a card the order names; another
+  person's charge could match an order or be reported on the wrong import.
 
 ## [0.3.2] - 2026-12-03
 
@@ -120,6 +126,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 First public release. What it does is described under [Features](README.md#features) in the README;
 from here on, this log records what changes between releases.
 
-[Unreleased]: https://github.com/jeff162/luma/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/jeff162/luma/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/jeff162/luma/compare/v0.3.2...v0.3.3
+[0.3.2]: https://github.com/jeff162/luma/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/jeff162/luma/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/jeff162/luma/releases/tag/v0.3.0

@@ -380,11 +380,19 @@ guessability estimate.
    (*Reviewing the vault's cryptography*) and update its date.
 2. `release.py --set-version X.Y.Z`, commit.
 3. `release.py --check` — version declarations agree, tree clean.
-4. Consider reviewing the commits since the last release (`git log --oneline vPREV..HEAD`) to make sure
-   nothing notable has been left out of `[Unreleased]`. Then, in `CHANGELOG.md`, rename the `## [Unreleased]` heading to `## [X.Y.Z] - YYYY-MM-DD` and open a
-   fresh empty `[Unreleased]` above it. The release date enters here and nowhere else, which is why
-   this is a rename rather than a placeholder filled in later — the file is never in a wrong state.
-   Update the link definitions at the foot of the file to match.
+4. **`CHANGELOG.md` updates:**
+   - Rename the `## [Unreleased]` heading to `## [X.Y.Z] - YYYY-MM-DD` and open a fresh empty
+     `[Unreleased]` above it. The release date enters here and nowhere else, which is why this is a
+     rename rather than a placeholder filled in later — the file is never in a wrong state.
+   - Update the link definitions at the foot of the file to match.
+   - Consider reviewing the commits since the last release (`git log --oneline vPREV..HEAD`) for any
+     that should be mentioned and are not.
+   - Commit:
+
+     ```bash
+     git commit -m "CHANGELOG updates for vX.Y.Z"
+     ```
+
 5. Tag `vX.Y.Z` on the release commit and push the tag. Pushing the branch does not push its tags, and
    the tag push is what starts the Release workflow, which builds all five artifacts:
 
