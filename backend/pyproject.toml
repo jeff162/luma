@@ -1,6 +1,6 @@
 [project]
 name = "luma"
-version = "0.3.2"
+version = "0.3.3"
 description = "Self-hosted personal finance tracker"
 requires-python = ">=3.12"
 # Each list below is mirrored by a backend/requirements*.txt file: make every addition, removal and
