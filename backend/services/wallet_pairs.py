@@ -97,7 +97,7 @@ from typing import Iterable, Optional
 
 from backend.app_logging import log_error
 from backend.db.database import get_shared_owner_id
-from backend.services.account_groups import joined_group_owner_sql
+from backend.services.account_groups import joined_group_owner_sql, owners_compatible
 from backend.services import txn_links
 from backend.services.categorizer import category_lock_for
 from backend.services.duplicate_detection import clear_flag_between, in_id_chunks
@@ -156,12 +156,6 @@ def has_wallet_account(conn: sqlite3.Connection) -> bool:
         f"""SELECT 1 FROM account a LEFT JOIN account pa ON pa.id = a.parent_account_id
             WHERE a.trashed_at IS NULL AND {wallet_account_clause('a', 'pa')} LIMIT 1"""
     ).fetchone() is not None
-
-
-def _owners_compatible(shared_owner_id: Optional[str], a: Optional[str], b: Optional[str]) -> bool:
-    if a is None or b is None or a == b:
-        return True
-    return shared_owner_id is not None and shared_owner_id in (a, b)
 
 
 class _Ledger:
@@ -287,7 +281,7 @@ class _Ledger:
                     self.covered_legs.add(leg_id)
 
     def owners_compatible(self, a: Optional[str], b: Optional[str]) -> bool:
-        return _owners_compatible(self.shared_owner_id, a, b)
+        return owners_compatible(self.shared_owner_id, a, b)
 
     def targets(self, row: dict) -> tuple[list[int], bool]:
         """The counterpart amounts (in cents, signed as the counterpart row is) a wallet row could have,
@@ -617,7 +611,7 @@ def _heal(conn: sqlite3.Connection) -> int:
             (WALLET_ROLE, COUNTERPART_ROLE, LINK_KIND),
         ).fetchall()
         if not r["wallet_on_wallet"] or r["counterpart_on_wallet"]
-        or not _owners_compatible(shared_owner_id, r["wallet_owner"], r["counterpart_owner"])
+        or not owners_compatible(shared_owner_id, r["wallet_owner"], r["counterpart_owner"])
     ]
     for link_id in disallowed:
         _release(conn, link_id)

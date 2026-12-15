@@ -43,14 +43,14 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from backend.app_logging import log_error
-from backend.db.database import SHARED_OWNER_ID, get_db, get_tenant_workflow_state, set_tenant_workflow_state
+from backend.db.database import get_db, get_shared_owner_id, get_tenant_workflow_state, set_tenant_workflow_state
 from backend.json_utils import safe_json_dict
 from backend.services.account_groups import group_owner_sql, joined_group_owner_sql
 from backend.services import amazon_funding, rule_alerts, txn_links
 from backend.services.duplicate_detection import clear_flags_between_amazon_orders
 from backend.services.amazon_order_amount import ADDED_CHARGES_KEY, BASE_AMOUNT_KEY, added_charge_ids
 from backend.services.amazon_order_charges import refresh_order_from_charges
-from backend.services.account_groups import account_group_member_ids, effective_account_id
+from backend.services.account_groups import account_group_member_ids, effective_account_id, owners_compatible
 from backend.services.categorizer import category_lock_for
 from backend.services.excluded_categories import ensure_excluded_transfers_leaf
 from backend.services.import_batch_totals import refresh_batch_coverage
@@ -1195,18 +1195,11 @@ def _txn_summary(conn: sqlite3.Connection, txn_id: str) -> Optional[dict]:
     return txn_summaries(conn, [txn_id]).get(txn_id)
 
 
-def _owner_may_hold(amazon_owner: Optional[str], card_owner: Optional[str]) -> bool:
-    """Whether a card's charges can be the purchases of an Amazon account with ``amazon_owner``: the same
-    owner, or either side shared or unowned, which says nothing about whose purchases they are."""
-    return (not amazon_owner or not card_owner or card_owner == amazon_owner
-            or SHARED_OWNER_ID in (amazon_owner, card_owner))
-
-
 def _charge_accounts(conn: sqlite3.Connection, amazon_account_id: Optional[str], seed_accounts) -> set:
     """The accounts this batch's Amazon charges can land on: the seed (the accounts this batch's orders
     point at — their matched charges and their mapped instruments, whoever owns them) plus every funding
-    account in the map that the Amazon account's owner may hold (:func:`_owner_may_hold`). The search space
-    for the reverse scan and the split-charge suggestion.
+    account in the map whose owner is compatible with the Amazon account's (``owners_compatible``). The
+    search space for the reverse scan and the split-charge suggestion.
 
     Scoped by owner because the map serves every Amazon account: unscoped, one person's unmatched charges
     are reported as unaccounted on another person's import.
@@ -1217,12 +1210,13 @@ def _charge_accounts(conn: sqlite3.Connection, amazon_account_id: Optional[str],
     the charge is simply invisible to the report (see ``services/account_groups.py``)."""
     accounts = set(seed_accounts)
     amazon_owner = _account_owner(conn, amazon_account_id) if amazon_account_id else None
+    shared_owner_id = get_shared_owner_id(conn)
     for r in conn.execute(
         f"""SELECT DISTINCT f.funding_account_id, {group_owner_sql('f.funding_account_id')} AS owner_id
             FROM   amazon_funding_map f
             WHERE  f.funding_account_id IS NOT NULL"""
     ).fetchall():
-        if _owner_may_hold(amazon_owner, r["owner_id"]):
+        if owners_compatible(shared_owner_id, amazon_owner, r["owner_id"]):
             accounts.add(r["funding_account_id"])
     return account_group_member_ids(conn, accounts)
 

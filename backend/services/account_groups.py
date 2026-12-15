@@ -103,6 +103,15 @@ def joined_group_owner_sql(member: str = "a", parent: str = "p") -> str:
     return f"CASE WHEN {member}.parent_account_id IS NULL THEN {member}.owner_id ELSE {parent}.owner_id END"
 
 
+def owners_compatible(shared_owner_id: Optional[str], a: Optional[str], b: Optional[str]) -> bool:
+    """Whether rows owned by `a` and `b` can be one person's money: the same owner, either the shared owner
+    (`shared_owner_id`, from `get_shared_owner_id`), or either unowned, which says nothing about whose it is.
+    For matching across accounts; merging accounts has its own, stricter rule."""
+    if a is None or b is None or a == b:
+        return True
+    return shared_owner_id is not None and shared_owner_id in (a, b)
+
+
 def owner_accounts_sql(owner_count: int, unowned: bool = False) -> str:
     """Every account whose group is owned by one of `owner_count` owners bound as parameters, or by no one
     where `unowned`, as a subquery for `t.account_id IN ...`, for a filter built without a connection; see
