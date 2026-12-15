@@ -390,7 +390,9 @@ guessability estimate.
    - Commit:
 
      ```bash
+     git add CHANGELOG.md 
      git commit -m "CHANGELOG updates for vX.Y.Z"
+     git push
      ```
 
 5. Tag `vX.Y.Z` on the release commit and push the tag. Pushing the branch does not push its tags, and
@@ -455,6 +457,11 @@ to keep the other in step.
   compromised action cannot silently move a tag to different code.
 - **Private vulnerability reporting stays enabled**, because `SECURITY.md` and the issue form's contact
   link send reporters there rather than to a public issue.
+- **Releases are immutable.** Once a release is published, its tag cannot be moved or deleted and its
+  assets cannot be replaced or removed; its title and notes stay editable. The draft in step 6 of the
+  release checklist is the last point at which a release can be corrected, and a mistake found after
+  publishing is fixed by a new version. A workflow cannot attach anything to a release once it is
+  published, so one that needs to must do it before then.
 - **No approving review is required.** For a sole maintainer it adds friction without an independent
   review. If collaborators gain merge access, revisit this and the ruleset's bypass list together.
 
