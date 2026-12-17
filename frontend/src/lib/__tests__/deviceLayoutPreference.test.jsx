@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
 import { readDeviceLayoutKey } from '../deviceLayout.js'
-import { UserPreferencesProvider, useDeviceLayoutPreference } from '../UserPreferencesContext.jsx'
+import { UserPreferencesProvider, useDeviceLayoutPreference, useDevicePreference } from '../UserPreferencesContext.jsx'
 
 const saveUserPreference = vi.hoisted(() => vi.fn(() => Promise.resolve()))
 vi.mock('../api.js', () => ({ api: { saveUserPreference } }))
@@ -74,5 +74,35 @@ describe('useDeviceLayoutPreference', () => {
       'ui.test.columns': [{ key: 'date', width: 200 }],
     })
     expect(seen.value).toEqual([{ key: 'date', width: 200 }])
+  })
+})
+
+// A setting about the hardware (the top margin) is the device's alone, since another device's value would
+// be wrong here. Held the other way, the device starts from the first way's value until it needs its own.
+describe('useDevicePreference', () => {
+  function renderMargin(initialPreferences) {
+    const seen = {}
+    function Probe() {
+      const [value, setValue] = useDevicePreference('ui.test.margin', 0)
+      seen.value = value
+      seen.setValue = setValue
+      return null
+    }
+    render(<UserPreferencesProvider initialPreferences={initialPreferences}><Probe /></UserPreferencesProvider>)
+    return seen
+  }
+
+  it('starts a device with no value of its own from the default, not from another device', () => {
+    emulateDevice({ touch: false, width: 1920, height: 1080 })
+    const seen = renderMargin({ 'ui.test.margin': 36, 'ui.test.margin@touch-810x1080-portrait': 36 })
+    expect(seen.value).toBe(0)
+  })
+
+  it('starts one orientation from the other, and saves a change for this orientation only', () => {
+    emulateDevice({ touch: true, portrait: false, width: 810, height: 1080 })
+    const seen = renderMargin({ 'ui.test.margin@touch-810x1080-portrait': 18 })
+    expect(seen.value).toBe(18)
+    act(() => { seen.setValue(20) })
+    expect(Object.fromEntries(saveUserPreference.mock.calls)).toEqual({ 'ui.test.margin@touch-810x1080-landscape': 20 })
   })
 })

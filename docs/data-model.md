@@ -3063,7 +3063,11 @@ is collapsed, a splitter's position, a floating panel's place and size. Each is 
 the screen size, shorter side first, plus the orientation on a touch screen (`@mouse-1080x1920`,
 `@touch-810x1080-portrait`). It is the screen and not the window, so resizing a window keeps its layout.
 Each save also writes the plain `<key>`, the latest layout from any device, which a screen with no layout
-of its own starts from (`useDeviceLayoutPreference`). Every other preference is shared across devices,
+of its own starts from (`useDeviceLayoutPreference`). **A preference about the device's hardware** (the
+top margin, for a band the screen draws over the app without reporting it) is saved under
+`<key>@<device>` too, but never starts from another device's value (`useDevicePreference`): what one
+screen's hardware needs is wrong on the next. A touch screen with no value for its orientation starts from
+the one set for the other orientation instead. Every other preference is shared across devices,
 and a page left open picks up another device's change on its next catch-up (`architecture.md` → *Data flow*).
 
 **A restore keeps preferences only for the users who exist once it is done**: the backup's users when its

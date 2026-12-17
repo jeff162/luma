@@ -30,6 +30,13 @@ export function readDeviceLayoutKey() {
   return `touch-${size}-${matches(PORTRAIT_QUERY) ? 'portrait' : 'landscape'}`
 }
 
+// The same device held the other way, or null for a screen with no orientation in its key.
+export function otherOrientationKey(deviceKey) {
+  const [, device, orientation] = deviceKey.match(/^(.*)-(portrait|landscape)$/) || []
+  if (!orientation) return null
+  return `${device}-${orientation === 'portrait' ? 'landscape' : 'portrait'}`
+}
+
 // Rotating, moving a window to another monitor and attaching a pointer all fire one of these.
 function subscribe(onChange) {
   if (typeof window === 'undefined') return () => {}

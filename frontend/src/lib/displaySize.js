@@ -91,3 +91,8 @@ export function cssScreenWidth() {
 export const vh = amount => `calc(${amount}vh / var(--ui-scale, 1))`
 export const dvh = amount => `calc(${amount}dvh / var(--ui-scale, 1))`
 export const vw = amount => `calc(${amount}vw / var(--ui-scale, 1))`
+// The band the device reports an edge of the screen covers: a status bar the page runs under, a phone's
+// camera cutout, the home indicator. A browser that draws over none, or a page without
+// `viewport-fit=cover`, reports 0. What a device covers without reporting it is the top margin's to
+// clear (`topMargin.js`). In screen pixels, so it is undone by the zoom as the viewport units are.
+export const safeArea = side => `calc(env(safe-area-inset-${side}, 0px) / var(--ui-scale, 1))`

@@ -3,7 +3,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Luma</title>
     <!-- Generated from assets/luma-icon.svg by scripts/build_icons.py. The SVG is preferred wherever it
          is understood, since it stays crisp on any display; the .ico is the fallback. -->
@@ -19,9 +19,9 @@
       below.
     -->
     <script>
-      // Anti-FOUC: set the theme and display size on <html> before first paint, ahead of the bundle.
+      // Anti-FOUC: set the theme, display size and top margin on <html> before first paint, ahead of the bundle.
       // Preferences round-trip from the backend, so we cannot wait for them here; src/lib/theme.js and
-      // src/lib/displaySize.js mirror each choice into a localStorage cache on every change to keep the
+      // src/lib/displaySize.js and src/lib/topMargin.js mirror each choice into a localStorage cache on every change to keep the
       // next load correct.
       (function () {
         try {
@@ -39,6 +39,13 @@
             document.documentElement.style.setProperty('--ui-scale', String(size / 100))
           }
         } catch (e) { /* private mode: full size */ }
+        try {
+          // Top margin, mirrored by src/lib/topMargin.js; keep the step and the maximum in sync with it.
+          var margin = Number(localStorage.getItem('luma.topMargin'))
+          if (margin > 0 && margin <= 80 && margin % 2 === 0) {
+            document.documentElement.style.setProperty('--top-margin', margin + 'px')
+          }
+        } catch (e) { /* private mode: no margin */ }
       })()
     </script>
     <style>

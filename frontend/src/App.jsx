@@ -40,8 +40,9 @@ import DataLocationLine from './components/DataLocationLine.jsx'
 import { useShownDataLocation } from './lib/dataLocation.js'
 import { describeServerName } from './lib/serverName.js'
 import { THEME_PREF_KEY, THEME_SYSTEM, applyTheme, normalizeThemeChoice, reconcileAppearanceCacheForDb } from './lib/theme.js'
-import { DISPLAY_SIZE_CHOICES, applyDisplaySize, toCssPx, vh, dvh } from './lib/displaySize.js'
+import { DISPLAY_SIZE_CHOICES, applyDisplaySize, toCssPx, vh, dvh, safeArea } from './lib/displaySize.js'
 import { useDisplaySize } from './lib/useDisplaySize.js'
+import { applyTopMargin, topInset, useTopMargin } from './lib/topMargin.js'
 import { AppSessionProvider } from './lib/AppSessionContext.jsx'
 import {
   UnifiedDuplicatesViewerProvider,
@@ -245,7 +246,10 @@ const s = {
   shell: { display: 'flex', height: dvh(100), overflow: 'hidden' },
   nav: {
     background: 'var(--surface)', borderRight: '1px solid var(--border)',
-    display: 'flex', flexDirection: 'column', padding: '24px 0', flexShrink: 0,
+    // Clear of what a device draws over the screen's edges (`lib/topMargin.js`), while the pane's surface
+    // still runs under them.
+    display: 'flex', flexDirection: 'column', flexShrink: 0,
+    padding: `calc(24px + ${topInset()}) 0 calc(24px + ${safeArea('bottom')}) ${safeArea('left')}`,
     position: 'relative',
     // The pane is exactly the width the user dragged it to, whatever is inside it. A flex item's
     // `min-width: auto` is content-based, so one long unbreakable string — a filesystem path — would
@@ -272,8 +276,14 @@ const s = {
     position: 'absolute', width: 1, height: 1, margin: -1, padding: 0,
     overflow: 'hidden', clip: 'rect(0 0 0 0)', border: 0,
   },
-  main: { flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minHeight: 0 },
-  pageArea: { flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, position: 'relative' },
+  // The band kept clear at the top takes the colour of what sits under it (`mainTopBand`), as the
+  // navigation pane's surface runs up under it, so it never reads as a strip of its own.
+  main: {
+    flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minHeight: 0,
+    padding: `${topInset()} ${safeArea('right')} ${safeArea('bottom')} 0`,
+  },
+  // Its own page background, so the main column's colour (`mainTopBand`) shows only in the band above it.
+  pageArea: { flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, position: 'relative', background: 'var(--bg)' },
   content: { flex: 1, overflow: 'hidden', minHeight: 0 },
   navFooter: { marginTop: 'auto', padding: '18px 16px 0', borderTop: '1px solid var(--border)' },
   navFooterCollapsed: {
@@ -534,6 +544,15 @@ function getLocalProfileStorageKey(dbInstanceId) {
 // that does nothing. The Import page deliberately uses its own local filter panel so the
 // shared chip can stay scoped to the user's "what am I looking at" view without dragging the export
 // scope along with it.
+const DEMO_BANNER_BACKGROUND = 'color-mix(in srgb, var(--danger) 12%, var(--surface))'
+
+// The main column's background, seen only in the band kept clear at its top: the demo banner's or the
+// FilterBar's surface where one is first in the column, and the page's own otherwise.
+function mainTopBand(demoLoaded, filterBarShown) {
+  if (demoLoaded) return DEMO_BANNER_BACKGROUND
+  return filterBarShown ? 'var(--surface)' : undefined
+}
+
 function shouldShowFilterBar(pathname) {
   if (pathname === '/') return true
   if (pathname === '/transactions') return true
@@ -1115,6 +1134,13 @@ function ThemeController() {
 function DisplaySizeController() {
   const [displaySize] = useDisplaySize()
   useEffect(() => { applyDisplaySize(displaySize) }, [displaySize])
+  return null
+}
+
+// Applies this device's top margin to <html>, reconciling the pre-paint cache as DisplaySizeController does.
+function TopMarginController() {
+  const [topMargin] = useTopMargin()
+  useEffect(() => { applyTopMargin(topMargin) }, [topMargin])
   return null
 }
 
@@ -1955,6 +1981,7 @@ export default function App() {
                             <SyncStatusProvider>
                               <ThemeController />
                               <DisplaySizeController />
+                              <TopMarginController />
                               <BackgroundCatchUp />
                               <UnifiedDuplicatesViewerRenderer />
                               <ReconciliationViewerRenderer />
@@ -2204,7 +2231,7 @@ export default function App() {
                                         </div>
                                       )}
                                     </nav>
-                                    <div style={s.main}>
+                                    <div style={{ ...s.main, background: mainTopBand(demoLoaded, shouldShowFilterBar(location.pathname)) }}>
                                       {demoLoaded ? (
                                         <div style={{
                                           display: 'flex',
@@ -2213,7 +2240,7 @@ export default function App() {
                                           flexWrap: 'wrap',
                                           padding: '7px 16px',
                                           fontSize: 12.5,
-                                          background: 'color-mix(in srgb, var(--danger) 12%, var(--surface))',
+                                          background: DEMO_BANNER_BACKGROUND,
                                           borderBottom: '1px solid color-mix(in srgb, var(--danger) 30%, var(--border))',
                                         }}>
                                           <span style={{ fontWeight: 700, color: 'color-mix(in srgb, var(--danger) 72%, var(--text))', letterSpacing: '0.02em' }}>

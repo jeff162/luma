@@ -4100,6 +4100,10 @@ export const HELP_TOPICS = [
             on the user profile at the bottom of the navigation pane that also allows the scaling
             factor to be changed. Administrators can also choose whether the navigation pane shows where
             the database files are.
+            The top margin keeps space clear at the top of the screen, for a device that hazes the top of the
+            app without reporting it (an iPad's status bar in a Home Screen app). It is set per device and
+            never carries over to another device. A tablet or phone starts its second orientation from the
+            first, and keeps its own once it is changed there.
           </li>
           <li>
             <strong>Security</strong> (only visible when sign-in protection is enabled) supports

@@ -105,6 +105,10 @@ scroll behavior and first-paint placement belong to the shared control, not to p
   drags gives the slack to one fluid column instead, down to a floor that keeps that column readable;
   below it the list holds its width and scrolls, since a column squeezed to nothing hides its content and
   clips every column past it.
+- **What sits at the very top of the app clears it by `topInset()`** (`lib/topMargin.js`): the inset the
+  device reports plus the user's Top margin for this device. A device can draw over the top of the app
+  without reporting it (an iPad Home Screen app hazes the page below its status bar), and nothing the
+  page can read says where that ends, so the user sets where the line goes. Do not try to detect it.
 
 ## Buttons
 

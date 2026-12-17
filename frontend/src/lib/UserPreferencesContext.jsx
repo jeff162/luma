@@ -35,7 +35,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Spinner } from '../components/ui.jsx'
 import { api } from './api.js'
-import { deviceLayoutPreferenceKey, useDeviceLayoutKey } from './deviceLayout.js'
+import { deviceLayoutPreferenceKey, otherOrientationKey, useDeviceLayoutKey } from './deviceLayout.js'
 import { vh } from './displaySize.js'
 
 const UserPreferencesContext = createContext(null)
@@ -318,6 +318,28 @@ export function useDeviceLayoutPreference(baseKey, defaultValue) {
     setPreference(baseKey, next, stableDefault)
     return saved
   }, [baseKey, deviceKey, seed, setPreference, stableDefault])
+  return [value, setValue]
+}
+
+// A preference about one device's hardware, such as a band its screen draws over the app. Saved under
+// `baseKey@<device>` like a layout, but never seeded from another device: what fits one screen's hardware
+// is wrong on the next, where the default is right. A device held the other way, with no value of its own
+// yet, starts from the one set for the first way, since the hardware is the same; a change saves for this
+// way only, so the two differ once they need to.
+export function useDevicePreference(baseKey, defaultValue) {
+  const { preferences, setPreference } = useUserPreferences()
+  const layoutKey = useDeviceLayoutKey()
+  const key = deviceLayoutPreferenceKey(baseKey, layoutKey)
+  const otherWay = otherOrientationKey(layoutKey)
+  const stableDefault = useStablePreferenceValue(defaultValue)
+  const seed = otherWay
+    ? getPreferenceValue(preferences, deviceLayoutPreferenceKey(baseKey, otherWay), stableDefault)
+    : stableDefault
+  const value = getPreferenceValue(preferences, key, seed)
+  const setValue = useCallback(
+    nextValueOrUpdater => setPreference(key, nextValueOrUpdater, seed),
+    [key, seed, setPreference],
+  )
   return [value, setValue]
 }
 

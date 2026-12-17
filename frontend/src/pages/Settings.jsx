@@ -36,6 +36,7 @@ import CsvExportSection from '../components/settings/CsvExportSection.jsx'
 import DeveloperOptionsSection from '../components/administration/DeveloperOptionsSection.jsx'
 import ThemeSection from '../components/settings/ThemeSection.jsx'
 import DisplaySizeSection from '../components/settings/DisplaySizeSection.jsx'
+import TopMarginSection from '../components/settings/TopMarginSection.jsx'
 import DataLocationSection from '../components/settings/DataLocationSection.jsx'
 import CurrencySection from '../components/settings/CurrencySection.jsx'
 import DisplayFormatSection from '../components/settings/DisplayFormatSection.jsx'
@@ -99,6 +100,7 @@ export default function Settings() {
             <div style={{ display: 'grid', gap: 18 }}>
               <Subsection title="Theme"><ThemeSection /></Subsection>
               <Subsection title="Display size"><DisplaySizeSection /></Subsection>
+              <Subsection title="Top margin"><TopMarginSection /></Subsection>
               <Subsection title="Dates and numbers"><DisplayFormatSection /></Subsection>
               {balancesHidden ? <Subsection title="Dashboard"><DashboardSection /></Subsection> : null}
               {dataLocation ? (
