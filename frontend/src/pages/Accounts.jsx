@@ -2421,18 +2421,24 @@ export default function Accounts() {
     map.set(account.parent_account_id, list)
     return map
   }, new Map())
+  // The owner lens narrows the list, its counts and its owner pills before anything else reads them; a member
+  // follows its group's top account, which holds the owner. The owners themselves stay manageable below, and
+  // the unowned-accounts warning stays, since assigning an owner is setup work for everyone.
+  const lensRootAccounts = allRootAccounts.filter(account => ownerLensAdmits([ownerKey(account.owner_id)], ownerLens))
+  const lensRootIds = new Set(lensRootAccounts.map(account => account.id))
   // The open and the closed accounts are listed apart. A closed group is listed with the closed ones whole; a
   // member closed on its own is listed there under its group's top row, which gives it its context, and the
   // group stays with the open ones without it. With none closed there is nothing to switch to, so the list is
   // the open ones whatever was last chosen.
-  const closedRootIds = new Set(allRootAccounts.filter(account => account.closed_on).map(account => account.id))
+  const closedRootIds = new Set(lensRootAccounts.filter(account => account.closed_on).map(account => account.id))
   const closedRootCount = closedRootIds.size
   const closedMembers = activeAccounts.filter(account =>
-    account.parent_account_id && account.closed_on && !closedRootIds.has(account.parent_account_id))
+    account.parent_account_id && account.closed_on && lensRootIds.has(account.parent_account_id)
+    && !closedRootIds.has(account.parent_account_id))
   const rootsWithClosedMembers = new Set(closedMembers.map(account => account.parent_account_id))
   const closedCount = closedRootCount + closedMembers.length
   const showingClosed = accountState === 'closed' && closedCount > 0
-  const rootAccounts = allRootAccounts.filter(account => showingClosed
+  const rootAccounts = lensRootAccounts.filter(account => showingClosed
     ? account.closed_on || rootsWithClosedMembers.has(account.id)
     : !account.closed_on)
   const visibleChildrenByParent = new Map([...childAccountsByParent].map(([parentId, members]) => [
@@ -2440,11 +2446,8 @@ export default function Accounts() {
     closedRootIds.has(parentId) ? members : members.filter(member => !!member.closed_on === showingClosed),
   ]))
 
-  // The owner lens narrows the list and its owner pills; the owners themselves stay manageable below, and
-  // the unowned-accounts warning stays, since assigning an owner is setup work for everyone.
-  const lensRootAccounts = rootAccounts.filter(account => ownerLensAdmits([ownerKey(account.owner_id)], ownerLens))
-  const orderedRootAccounts = lensRootAccounts
-  const accountCountsByOwnerId = lensRootAccounts.reduce((counts, account) => {
+  const orderedRootAccounts = rootAccounts
+  const accountCountsByOwnerId = rootAccounts.reduce((counts, account) => {
     const id = account.owner_id || ''
     counts.set(id, (counts.get(id) || 0) + 1)
     return counts
@@ -2466,16 +2469,16 @@ export default function Accounts() {
   // A pill picked before the lens changed may name an owner it now hides; it then filters nothing.
   const effectiveOwnerFilter = ownerFilterPills.some(pill => pill.id === ownerFilter) ? ownerFilter : null
   const displayRootAccounts = effectiveOwnerFilter !== null
-    ? lensRootAccounts.filter(account => (account.owner_id || '') === effectiveOwnerFilter)
-    : lensRootAccounts
+    ? rootAccounts.filter(account => (account.owner_id || '') === effectiveOwnerFilter)
+    : rootAccounts
   const draggingAccount = draggingAccountId ? activeAccounts.find(account => account.id === draggingAccountId) : null
   const detachDropActive = dropIntent?.kind === 'detach' && !!draggingAccount?.parent_account_id
 
   const ownerCount = owners.length
   const unownedCount = allRootAccounts.filter(a => !a.owner_id).length
-  const mergedChildCount = lensRootAccounts.reduce((n, root) => n + (visibleChildrenByParent.get(root.id) || []).length, 0)
-  const accountListSummary = lensRootAccounts.length
-    ? `${formatCountSummary(lensRootAccounts.length, 'account')}${mergedChildCount ? `, ${formatCountSummary(mergedChildCount, 'merged account')}` : ''}`
+  const mergedChildCount = rootAccounts.reduce((n, root) => n + (visibleChildrenByParent.get(root.id) || []).length, 0)
+  const accountListSummary = rootAccounts.length
+    ? `${formatCountSummary(rootAccounts.length, 'account')}${mergedChildCount ? `, ${formatCountSummary(mergedChildCount, 'merged account')}` : ''}`
     : 'No accounts'
   const ownerWarning = ownerCount > 0 && unownedCount > 0 ? `${unownedCount} account${unownedCount > 1 ? 's' : ''} need${unownedCount === 1 ? 's' : ''} an owner assigned` : ''
   const renameOwnerName = ownerRenameDialog?.name || ''
@@ -2827,7 +2830,7 @@ export default function Accounts() {
                           onChange={setAccountState}
                           disabled={showCreateAccount}
                           options={[
-                            { value: 'open', label: 'Open', badge: allRootAccounts.length - closedRootCount },
+                            { value: 'open', label: 'Open', badge: lensRootAccounts.length - closedRootCount },
                             { value: 'closed', label: 'Closed', badge: closedCount },
                           ]}
                         />
@@ -2858,7 +2861,8 @@ export default function Accounts() {
                     >
                       {rootAccounts.length === 0 && !showCreateAccount ? (
                         <div style={{ padding: '12px 16px 14px', fontSize: 14, color: 'var(--muted)', lineHeight: 1.4 }}>
-                          {allRootAccounts.length ? 'Every account is closed.' : 'No accounts yet.'}
+                          {lensRootAccounts.length ? 'Every account is closed.'
+                            : allRootAccounts.length ? 'No accounts match this owner filter.' : 'No accounts yet.'}
                         </div>
                       ) : displayRootAccounts.length === 0 && !showCreateAccount ? (
                         <div style={{ padding: '12px 16px 14px', fontSize: 14, color: 'var(--muted)', lineHeight: 1.4 }}>
