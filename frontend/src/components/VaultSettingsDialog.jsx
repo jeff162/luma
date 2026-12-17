@@ -13,7 +13,7 @@
 // a session that could not prove it holds one.
 
 import { useCallback, useEffect, useState } from 'react'
-import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, DialogActions, Input, SectionEyebrow, Spinner } from './ui.jsx'
+import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, Input, SectionEyebrow, Spinner } from './ui.jsx'
 import { NO_AUTOFILL_PROPS } from '../lib/sensitiveFields.js'
 import { PASSKEY_UNAVAILABLE, passkeyAvailability, registerPasskey } from '../lib/vaultPasskey.js'
 import { passkeyAnswersHere } from '../lib/passkeyHost.js'
@@ -101,7 +101,9 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
   // it — otherwise a code created here can never show up as created.
   const [recoveryCode, setRecoveryCode] = useState(null)
   const [busy, setBusy] = useState('')          // which action is running, so only that control disables
-  const [error, setError] = useState('')
+  // A failure opens a notice rather than a line of text: the dialog scrolls, and a message written at its
+  // foot was never seen by someone looking at the control they had just pressed near the top.
+  const [failure, setFailure] = useState(null)   // { title, description }
   const [status, setStatus] = useState('')
   const [newPasskeyLabel, setNewPasskeyLabel] = useState('')
   const [issuedRecoveryCode, setIssuedRecoveryCode] = useState('')
@@ -162,7 +164,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
   // Every other caller keeps the swallowing behaviour, which is what makes an error land in one place.
   async function run(key, action, successMessage, { rethrow = false } = {}) {
     setBusy(key)
-    setError('')
+    setFailure(null)
     setStatus('')
     try {
       await action()
@@ -171,7 +173,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
       if (successMessage) setStatus(successMessage)
     } catch (e) {
       if (rethrow) throw e
-      setError(e?.message || 'That did not work.')
+      setFailure({ title: 'Could not finish', description: e?.message || 'That did not work.' })
     } finally {
       setBusy('')
     }
@@ -234,7 +236,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
     } catch (e) {
       if (e?.detail?.code === 'proof_required') { setProofPending({ action: attempt, mode: 'confirm' }); return }
       if (e?.status === 423) { setProofPending({ action: attempt, mode: 'unlock' }); return }
-      setError(e?.message || 'That did not work.')
+      setFailure({ title: 'Could not finish', description: e?.message || 'That did not work.' })
     }
   }
 
@@ -249,7 +251,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
   // lapsing between the check above and the ceremony finishing.
   async function addPasskeyProved() {
     setBusy('add-passkey')
-    setError('')
+    setFailure(null)
     setStatus('')
     try {
       // Params are re-fetched rather than reused: the salt they carry is minted per registration, so a
@@ -262,7 +264,10 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
         // when they know what they declined, and a ceremony can end without them meaning to end it. The
         // silent version left the dialog looking untouched, which reads as "press it again", not as
         // "nothing was added".
-        setError(PASSKEY_UNAVAILABLE[result.reason] || 'That authenticator could not be registered.')
+        setFailure({
+          title: 'Passkey not added',
+          description: PASSKEY_UNAVAILABLE[result.reason] || 'That authenticator could not be registered.',
+        })
         return
       }
       try {
@@ -278,7 +283,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
       await onChanged?.()
       setStatus('Passkey added.')
     } catch (e) {
-      setError(e?.message || 'That authenticator could not be registered.')
+      setFailure({ title: 'Passkey not added', description: e?.message || 'That authenticator could not be registered.' })
     } finally {
       setBusy('')
     }
@@ -291,7 +296,16 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
       description="How this vault is opened, who else can open it, and the key protecting your data provider credentials."
       onClose={onClose}
       width="min(560px, 100%)"
-      actions={<DialogActions><Button onClick={onClose}>Done</Button></DialogActions>}
+      footerAlign="between"
+      actions={(
+        <>
+          {/* The outcome sits in the pinned footer because the body scrolls: the line it replaced was
+              written below the last section, out of sight of the control that had just been pressed.
+              Always rendered, so Done keeps its place on the right when there is nothing to say. */}
+          <span role="status" style={{ fontSize: 13, color: 'var(--muted)', alignSelf: 'center' }}>{status}</span>
+          <Button onClick={onClose}>Done</Button>
+        </>
+      )}
     >
       <div style={{ display: 'grid', gap: 20 }}>
         <Section
@@ -545,8 +559,6 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
           </Section>
         ) : null}
 
-        {error ? <div style={{ fontSize: 13, color: '#dc2626' }}>{error}</div> : null}
-        {status ? <div style={{ fontSize: 13, color: 'var(--muted)' }}>{status}</div> : null}
       </div>
 
       {confirmingErase ? (
@@ -559,14 +571,14 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
           cancelDisabled={busy === 'erase'}
           onConfirm={async () => {
             setBusy('erase')
-            setError('')
+            setFailure(null)
             try {
               const resp = await api.eraseVault()
               if (resp?.user) session?.setCurrentUser?.(resp.user)
               await onChanged?.()
               onClose()
             } catch (e) {
-              setError(e?.message || 'The vault was not erased.')
+              setFailure({ title: 'Vault not erased', description: e?.message || 'The vault was not erased.' })
               setConfirmingErase(false)
             } finally {
               setBusy('')
@@ -646,6 +658,15 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
             ))}
           </div>
         </AppConfirmDialog>
+      ) : null}
+
+      {failure ? (
+        <AppNoticeDialog
+          title={failure.title}
+          description={failure.description}
+          onClose={() => setFailure(null)}
+          width="min(460px, 100%)"
+        />
       ) : null}
 
       {rotateResult ? (

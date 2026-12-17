@@ -339,7 +339,9 @@ describe('adding a passkey', () => {
     const label = await screen.findByPlaceholderText('Name this device (optional)')
     await userEvent.type(label, 'Laptop')
     await userEvent.click(screen.getByText('Add a passkey').closest('button'))
-    expect(await screen.findByText(/closed before it finished, so nothing was added/)).toBeTruthy()
+    // In a notice, not a line at the foot of the dialog: that one sat below the fold and was never seen.
+    expect(await screen.findByText('Passkey not added')).toBeTruthy()
+    expect(screen.getByText(/closed before it finished, so nothing was added/)).toBeTruthy()
     // And the typing survives, so a retry does not start by re-entering the name.
     expect(label.value).toBe('Laptop')
   })

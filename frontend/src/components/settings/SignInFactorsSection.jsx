@@ -5,7 +5,7 @@ import { useState, useEffect, useId, useRef } from 'react'
 import { useFlash } from '../../lib/useFlash.js'
 import { api } from '../../lib/api.js'
 import { EXISTING_SECRET_PROPS, NEW_SECRET_PROPS, ONE_TIME_CODE_PROPS } from '../../lib/sensitiveFields.js'
-import { Card, Button, FieldIssue, InsetPanel, PasswordInput, PasswordManagerUsername, Tooltip, getFormControlStyle } from '../ui.jsx'
+import { AppNoticeDialog, Card, Button, FieldIssue, InsetPanel, PasswordInput, PasswordManagerUsername, Tooltip, getFormControlStyle } from '../ui.jsx'
 import { PASSWORD_MISMATCH, passwordIssue, passwordMismatchShown, passwordPolicyHelpText, usePasswordChecks } from '../../lib/passwordPolicy.js'
 import { PASSKEY_SIGN_IN_UNAVAILABLE, ceremonyAvailability, registerSignInPasskey } from '../../lib/appPasskey.js'
 import { formatDate } from '../../lib/utils.js'
@@ -112,6 +112,10 @@ function SignInPasskeysPanel({ user, onUserChange }) {
   const [label, setLabel] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // A failed add is told in a notice, a dismissed prompt included. The ceremony takes the user out to the
+  // device's own windows, and a prompt that closes without saving leaves this panel looking as it did
+  // before, which reads as "press it again" rather than "nothing was added".
+  const [addFailure, setAddFailure] = useState('')
   const passkeys = user?.app_passkeys || []
 
   useEffect(() => {
@@ -129,16 +133,17 @@ function SignInPasskeysPanel({ user, onUserChange }) {
       const { options } = await api.beginSignInPasskeyRegistration()
       const result = await registerSignInPasskey(options)
       if (!result.ok) {
-        if (result.reason !== 'cancelled') {
-          setError(PASSKEY_SIGN_IN_UNAVAILABLE[result.reason] || 'That passkey could not be added.')
-        }
+        // The shared wording for a dismissed prompt is the sign-in screen's ("nothing was signed in").
+        setAddFailure(result.reason === 'cancelled'
+          ? 'The passkey prompt was closed before it finished, so nothing was added.'
+          : PASSKEY_SIGN_IN_UNAVAILABLE[result.reason] || 'That passkey could not be added.')
         return
       }
       const resp = await api.completeSignInPasskeyRegistration(result.credential, label.trim())
       onUserChange(resp.user)
       setLabel('')
     } catch (err) {
-      setError(err.message || 'That passkey could not be added.')
+      setAddFailure(err.message || 'That passkey could not be added.')
     } finally {
       setBusy(false)
     }
@@ -216,6 +221,9 @@ function SignInPasskeysPanel({ user, onUserChange }) {
       )}
 
       {error && <div style={{ marginTop: 10, color: 'var(--danger)', fontSize: 13 }}>{error}</div>}
+      {addFailure && (
+        <AppNoticeDialog title="Passkey not added" description={addFailure} onClose={() => setAddFailure('')} />
+      )}
     </div>
   )
 }

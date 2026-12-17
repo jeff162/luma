@@ -299,6 +299,10 @@ scroll behavior and first-paint placement belong to the shared control, not to p
 - **Separate facts go one per line, not in a paragraph.** A result or confirmation that reports several
   outcomes (what a restore loaded and left out, what it will replace, what an import recorded) lists them,
   so the one that matters is not lost mid-sentence. A short run of names inside one fact stays inline.
+- **A result goes where it is guaranteed to be seen.** An error or outcome appears in a place that is on
+  screen when it arrives: beside the control that caused it, in a pinned footer, or in a notice
+  (`AppNoticeDialog`). A spot that may have scrolled out of view tells the user nothing. A failure the
+  user would not expect takes the notice.
 - **A bulk action reports partial success as partial** (`Promise.allSettled` with
   `summarizeBulkOutcome`). Rows that failed stay selected and the reload runs regardless.
 
