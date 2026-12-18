@@ -20,7 +20,7 @@ import ReimbursementEditorDialog from './ReimbursementEditorDialog.jsx'
 import AmountDisplay from './AmountDisplay.jsx'
 import TagPickerWithCreate from './TagPickerWithCreate.jsx'
 import { ActionMenu } from './ActionMenu.jsx'
-import { Tooltip, ROW_HOVER_OPEN_DELAY_MS, getFloatingPanelSurfaceStyle, IconButton, HighlightedText, MatchExcerpt, PencilGlyph } from './ui.jsx'
+import { AppNoticeDialog, Tooltip, ROW_HOVER_OPEN_DELAY_MS, getFloatingPanelSurfaceStyle, IconButton, HighlightedText, MatchExcerpt, PencilGlyph } from './ui.jsx'
 import { MerchantOriginHoverCard } from './OriginFields.jsx'
 import { getTxnSourceType, hasFileOriginDetail } from '../lib/importSourceFields.js'
 import { formatSignedMoneyAmount, getTransactionAmountColor, transactionDirection } from '../lib/moneyDisplay.js'
@@ -193,13 +193,22 @@ export function MerchantCell({ txn, onOpenDetail, onRename, showReport = true })
     editing,
     draft,
     setDraft,
+    error: renameError,
     beginEdit,
     cancelEdit,
     commitEdit,
   } = useTransientTextEdit(name, {
     onCommit: async nextName => {
+      // Shown at once, and taken back if the write fails: the editor reopens on the typed name, and a cancel
+      // from there falls back to `name`, which must still be the saved one.
+      const savedName = name
       setName(nextName)
-      await api.updateMerchant(txn.id, nextName)
+      try {
+        await api.updateMerchant(txn.id, nextName)
+      } catch (error) {
+        setName(savedName)
+        throw error
+      }
       onRename?.(txn.id, nextName)
     },
   })
@@ -240,6 +249,7 @@ export function MerchantCell({ txn, onOpenDetail, onRename, showReport = true })
           onChange={setDraft}
           onCommit={commitEdit}
           onCancel={cancelEdit}
+          error={renameError}
           restoreOnEscape
           blurOnEscape={false}
           onKeyDown={e => e.stopPropagation()}
@@ -1091,6 +1101,13 @@ export function CategoryCell({ txn, categories, onSave, onAddCategory, onRulePro
   const hasOpenedRef = useRef(false)
   // Persistence flows through onSave; without it the cell is display-only (e.g. the Rules preview list).
   const editable = Boolean(onSave)
+  // The reason a save failed. The picker has closed by then and the row has been put back, so a notice is
+  // the only place left to say it. Every host's onSave returns the write's promise so that it lands here.
+  const [failure, setFailure] = useState('')
+  const failureNotice = failure ? createPortal(
+    <AppNoticeDialog title="Category not saved" description={failure} onClose={() => setFailure('')} />,
+    document.body,
+  ) : null
 
   function fireRulePrompt(catId, catObj) {
     if (!onRulePrompt) return
@@ -1120,13 +1137,20 @@ export function CategoryCell({ txn, categories, onSave, onAddCategory, onRulePro
 
   // Picking an existing category and creating-then-assigning a new one both arrive here through the
   // picker's onChange; createdRef lets the new-category case carry the real object to the save + rule prompt.
-  function handlePick(catId) {
+  async function handlePick(catId) {
     // catId === null is the picker's "Uncategorized" clear; persist it but never fire a rule prompt
     // (there's no category to learn a rule from).
     const created = catId != null && createdRef.current?.id === catId ? createdRef.current : null
     createdRef.current = null
     setEditing(false)
-    onSave(txn.id, catId ?? null, created || undefined)
+    try {
+      // A host that shows the failure itself answers false instead of throwing.
+      if (await onSave(txn.id, catId ?? null, created || undefined) === false) return
+    } catch (error) {
+      setFailure(error?.message || 'The category could not be saved.')
+      return
+    }
+    // Only once saved: a rule offered for a refused change would carry a category the row never got.
     if (catId != null) fireRulePrompt(catId, created)
   }
 
@@ -1215,28 +1239,32 @@ export function CategoryCell({ txn, categories, onSave, onAddCategory, onRulePro
 
   if (editing) {
     return (
-      <CategoryPicker
-        value={txn.category_id ?? null}
-        categories={categories}
-        compact
-        showSelectedBadge
-        clearable
-        openToken={1}
-        onChange={handlePick}
-        onAddCategory={onAddCategory}
-        onCategoryCreated={created => { createdRef.current = created }}
-        onOpenChange={open => {
-          if (open) { hasOpenedRef.current = true; return }
-          if (!hasOpenedRef.current) return
-          createdRef.current = null
-          setEditing(false)
-        }}
-      />
+      <>
+        {failureNotice}
+        <CategoryPicker
+          value={txn.category_id ?? null}
+          categories={categories}
+          compact
+          showSelectedBadge
+          clearable
+          openToken={1}
+          onChange={handlePick}
+          onAddCategory={onAddCategory}
+          onCategoryCreated={created => { createdRef.current = created }}
+          onOpenChange={open => {
+            if (open) { hasOpenedRef.current = true; return }
+            if (!hasOpenedRef.current) return
+            createdRef.current = null
+            setEditing(false)
+          }}
+        />
+      </>
     )
   }
 
   return (
     <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+      {failureNotice}
       {editable ? (
         <button
           type="button"

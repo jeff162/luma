@@ -92,6 +92,17 @@ describe('applying a category change to a row', () => {
     expect(getTransactions).toHaveBeenCalledWith({ ids: 'r1', limit: 1 })
     expect(applied).toEqual([['t1', 'cat-dining'], ['t1', 'cat-dining'], ['r1', 'cat-dining']])
   })
+
+  it('puts the row back as the server has it when the write fails, and rethrows', async () => {
+    // The first phase painted a category that was never saved; left there, the row claims a success.
+    overrideCategory.mockRejectedValue(new Error('refused'))
+    getTransactions.mockResolvedValue({ transactions: [{ id: 't1', category_id: 'cat-groceries' }] })
+    const applied = []
+
+    await expect(applyCategoryChange('t1', DINING, (patch, id) => applied.push([id, patch.category_id])))
+      .rejects.toThrow('refused')
+    expect(applied).toEqual([['t1', 'cat-dining'], ['t1', 'cat-groceries']])
+  })
 })
 
 describe('categoryReconcilePatch', () => {

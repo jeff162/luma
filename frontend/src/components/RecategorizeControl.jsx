@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api.js'
-import { Button, IconButton } from './ui.jsx'
+import { AppNoticeDialog, Button, IconButton } from './ui.jsx'
 import { useBusyIndicator } from '../lib/useBusyIndicator.js'
 
 // Shared "re-run categorization" control, used by the Rules page and the imported rule-suggestions
@@ -62,27 +62,34 @@ export function RecategorizeButton({ onRun, label = '↻ Categorize', pendingCou
   // the first press started anything; the result banner only arrives at the end.
   const [running, setRunning] = useState(false)
   const busy = useBusyIndicator(running)
+  // A failed run has no result banner to land in, so it is told here, where the press was.
+  const [failure, setFailure] = useState('')
   async function run() {
     if (running) return
     setRunning(true)
     try {
       await onRun?.()
+    } catch (err) {
+      setFailure(err?.message || 'The rules could not be run over the transactions.')
     } finally {
       setRunning(false)
     }
   }
   const hasPending = pendingCount > 0
   return (
-    <Button
-      variant="secondary"
-      onClick={run}
-      disabled={running}
-      title={running ? 'Re-categorizing transactions…' : hasPending
-        ? `${pendingCount} transaction${pendingCount === 1 ? '' : 's'} could be re-categorized`
-        : 'Run every rule over the transactions not categorized by hand'}
-    >
-      {busy ? 'Categorizing…' : hasPending ? `${label} (${pendingCount})` : label}
-    </Button>
+    <>
+      <Button
+        variant="secondary"
+        onClick={run}
+        disabled={running}
+        title={running ? 'Re-categorizing transactions…' : hasPending
+          ? `${pendingCount} transaction${pendingCount === 1 ? '' : 's'} could be re-categorized`
+          : 'Run every rule over the transactions not categorized by hand'}
+      >
+        {busy ? 'Categorizing…' : hasPending ? `${label} (${pendingCount})` : label}
+      </Button>
+      {failure ? <AppNoticeDialog title="Not categorized" description={failure} onClose={() => setFailure('')} /> : null}
+    </>
   )
 }
 

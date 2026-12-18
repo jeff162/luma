@@ -110,6 +110,8 @@ one file, not scan a monolith for the paragraph that applies.
 - [Reference docs that state intent, not a retelling of the code](documentation-review.md) — review each
   reference doc for goals, concerns, decisions, contracts and patterns, and cut what only copies the code.
   Paused after `architecture.md`; `scale-and-limits.md` is next.
+- [Every failed action says so](unshown-action-failures.md) — actions whose server failure shows nothing,
+  page by page, and a guard against new ones. Started.
 - [Small UI cleanups to batch](cleanup-pass.md) — the import card's rejected count, button labels that
   flash for an instant, and dates in the Stored documents dialog.
 - [Screens that refresh themselves when the data they show changes](query-cache-invalidation.md) —

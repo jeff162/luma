@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jeffrey Orlin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 /*
  * These hooks centralize the app's dismissal and inline-edit conventions so popovers, menus, and text edits
@@ -179,6 +179,10 @@ export function useDismissibleLayer({
   }, [closeOnScrollResize, onClose, open])
 }
 
+/*
+ * `error` is why the last commit failed. It lasts only as long as the draft it was about: typing, trying
+ * again, cancelling or starting over clears it. Pass it to `TransientTextInput`, or show it beside the field.
+ */
 export function useTransientTextEdit(value, {
   onCommit,
   onCommitError,
@@ -186,11 +190,16 @@ export function useTransientTextEdit(value, {
   allowEmpty = false,
 } = {}) {
   const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(value ?? '')
+  const [draft, setDraftValue] = useState(value ?? '')
+  const [error, setError] = useState('')
+  const setDraft = useCallback(next => {
+    setError('')
+    setDraftValue(next)
+  }, [])
 
   useEffect(() => {
     // Server refreshes should hydrate idle fields, but never overwrite an in-progress draft mid-typing.
-    if (!editing) setDraft(value ?? '')
+    if (!editing) setDraftValue(value ?? '')
   }, [editing, value])
 
   function beginEdit(initialValue = value ?? '') {
@@ -213,15 +222,17 @@ export function useTransientTextEdit(value, {
       cancelEdit()
       return false
     }
+    setError('')
     setEditing(false)
     try {
       await onCommit?.(normalized)
       setDraft(value ?? '')
       return true
-    } catch (error) {
+    } catch (failure) {
       setDraft(normalized)
+      setError(failure?.message || 'That could not be saved.')
       setEditing(true)
-      onCommitError?.(error, normalized)
+      onCommitError?.(failure, normalized)
       return false
     }
   }
@@ -231,6 +242,7 @@ export function useTransientTextEdit(value, {
     setEditing,
     draft,
     setDraft,
+    error,
     beginEdit,
     cancelEdit,
     commitEdit,

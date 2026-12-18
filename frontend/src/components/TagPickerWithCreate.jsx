@@ -6,7 +6,7 @@ import { api } from '../lib/api.js'
 import { useDismissibleLayer } from '../lib/uiInteractions.js'
 import { TagGlyph, TAG_COLOR_PALETTE } from './TagUi.jsx'
 import { addTagToCache } from '../lib/useTags.js'
-import { Button, LinkButton } from './ui.jsx'
+import { Button, FieldIssue, LinkButton } from './ui.jsx'
 
 /*
  * Shared tag picker used wherever the user can attach tags — transaction rows,
@@ -42,6 +42,9 @@ export default function TagPickerWithCreate({
   const [createColor, setCreateColor] = useState(TAG_COLOR_PALETTE[0])
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState('')
+  // Why the last tick or untick was not saved. Shown under the list, beside the box that was clicked; the
+  // box itself follows the host's state, so it has already gone back.
+  const [toggleError, setToggleError] = useState('')
   const nameInputRef = useRef(null)
 
   useDismissibleLayer({
@@ -69,6 +72,12 @@ export default function TagPickerWithCreate({
     tag => String(tag.name || '').trim().toLowerCase() === trimmedName.toLowerCase(),
   )
 
+  function toggleTag(tag, present) {
+    setToggleError('')
+    Promise.resolve(onToggleTag?.(tag, present))
+      .catch(err => setToggleError(err?.message || `"${tag.name}" could not be ${present ? 'added' : 'removed'}.`))
+  }
+
   async function submitCreate() {
     if (!trimmedName || creating || nameAlreadyTaken) return
     setCreating(true)
@@ -81,7 +90,7 @@ export default function TagPickerWithCreate({
         addTagToCache(created)
         onTagCreated?.(created)
         // Auto-select the newly created tag so users do not have to click again.
-        onToggleTag?.(created, true)
+        toggleTag(created, true)
       }
       setCreateName('')
       setCreateMode(false)
@@ -156,7 +165,7 @@ export default function TagPickerWithCreate({
                   disabled={readOnly}
                   onChange={() => {
                     if (readOnly) return
-                    onToggleTag?.(tag, !checked)
+                    toggleTag(tag, !checked)
                   }}
                 />
                 <TagGlyph color={tag.color} size={13} outline={inherited || blocked} />
@@ -180,6 +189,8 @@ export default function TagPickerWithCreate({
           })}
         </div>
       )}
+
+      <FieldIssue style={{ marginTop: 6 }}>{toggleError}</FieldIssue>
 
       <div style={{ borderTop: '1px solid var(--border)', marginTop: 8, paddingTop: 8 }}>
         {createMode ? (

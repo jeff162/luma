@@ -104,7 +104,7 @@ export default function TagDetail({
 
   function saveCategory(txnId, catId, catObj) {
     const cat = catObj || categories.find(c => c.id === catId)
-    applyCategoryChange(txnId, cat, (patch, id) => setTransactions(prev => prev.map(t => (
+    return applyCategoryChange(txnId, cat, (patch, id) => setTransactions(prev => prev.map(t => (
       t.id === id ? { ...t, ...patch } : t
     ))))
   }

@@ -87,8 +87,10 @@ export function ReconciliationReportDialog({
     try {
       await call()
       onReload?.()
+      return true
     } catch (e) {
       setActionError(e?.message || failMessage)
+      return false
     } finally {
       setRowBusy(false)
     }

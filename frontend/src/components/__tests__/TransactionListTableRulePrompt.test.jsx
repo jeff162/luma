@@ -45,8 +45,7 @@ async function pickCategory(user, name, placeholder = /type to search/i) {
   fireEvent.mouseDown(document.querySelector('[data-picker-row-active]'))
 }
 
-function renderTable(txn) {
-  const onCategorySave = vi.fn()
+function renderTable(txn, onCategorySave = vi.fn()) {
   // The row menu the table owns can navigate, so it needs a router like the app provides.
   render(
     <MemoryRouter>
@@ -81,5 +80,18 @@ describe('TransactionListTable rule offer', () => {
     await pickCategory(user, 'Dining', 'Groceries')
 
     expect(await screen.findByText('Create a rule?')).toBeTruthy()
+  })
+
+  it('offers nothing when the category was not saved', async () => {
+    const user = userEvent.setup()
+    renderTable(
+      { id: 't3', date: '2026-09-03', merchant_name: 'Harborline Market', amount: 42 },
+      vi.fn().mockRejectedValue(new Error('refused')),
+    )
+
+    await pickCategory(user, 'Groc')
+
+    expect(await screen.findByText('Category not saved')).toBeTruthy()
+    expect(screen.queryByText('Create a rule?')).toBeNull()
   })
 })

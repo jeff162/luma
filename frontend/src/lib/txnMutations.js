@@ -241,14 +241,27 @@ export function categoryReconcilePatch(cat, resolved = null) {
  * and the write names those rows so they are refetched rather than left showing the old category. A
  * surface not showing one simply matches nothing. `write` names the mutation, since "clear the override"
  * and "set the category to nothing" are different intents that answer the same way.
+ *
+ * A write that fails puts the row back as the server has it and rethrows, so the caller can say so: the
+ * first phase has already painted a category that was never saved. The row is re-read rather than
+ * restored from a copy, because the caller hands over only a patch function, not the row it held.
  */
 export async function applyCategoryChange(txnId, cat, applyPatch, write = null) {
   applyPatch(categoryReconcilePatch(cat), txnId)
-  const resolved = await (write ? write() : txnMutations.setCategory(txnId, cat?.id ?? null))
+  let resolved
+  try {
+    resolved = await (write ? write() : txnMutations.setCategory(txnId, cat?.id ?? null))
+  } catch (error) {
+    const current = await api.getTransactions({ ids: txnId, limit: 1 }).catch(() => null)
+    const row = current?.transactions?.[0]
+    if (row) applyPatch(row, txnId)
+    throw error
+  }
   applyPatch(categoryReconcilePatch(cat, resolved), txnId)
   const followedIds = resolved?.followed_ids || []
   if (followedIds.length) {
-    const resp = await api.getTransactions({ ids: followedIds.join(','), limit: followedIds.length })
+    // The change is saved by now, so a failed refresh must not read to the caller as a failed save.
+    const resp = await api.getTransactions({ ids: followedIds.join(','), limit: followedIds.length }).catch(() => null)
     for (const row of resp?.transactions || []) applyPatch(row, row.id)
   }
   return resolved

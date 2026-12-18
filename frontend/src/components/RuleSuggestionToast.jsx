@@ -124,14 +124,21 @@ function RuleModal({ prompt, onSave, onCancel }) {
 
   async function confirmMerge() {
     const { ruleData, applyToExisting, existingRuleId, fromEdit, editedRuleId } = pendingMerge
-    if (fromEdit) {
-      await txnMutations.updateRule(editedRuleId, ruleData, { onExisting: 'merge' })
-    } else {
-      await api.createRule(ruleData, { onExisting: 'merge' })
-    }
+    setError('')
     let applied = null
-    if (applyToExisting && existingRuleId) {
-      applied = await txnMutations.applyRule(existingRuleId)
+    try {
+      if (fromEdit) {
+        await txnMutations.updateRule(editedRuleId, ruleData, { onExisting: 'merge' })
+      } else {
+        await api.createRule(ruleData, { onExisting: 'merge' })
+      }
+      if (applyToExisting && existingRuleId) {
+        applied = await txnMutations.applyRule(existingRuleId)
+      }
+    } catch (err) {
+      // The question stays open beside the reason, so the merge can be tried again or cancelled.
+      setError(err?.message || 'The rules could not be merged.')
+      return
     }
     setPendingMerge(null)
     onSave({ applyToExisting, ruleData, ruleId: existingRuleId, updatedExisting: true, transactionIds: applied?.transaction_ids })

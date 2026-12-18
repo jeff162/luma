@@ -32,10 +32,11 @@ describe('InlineRename', () => {
     await waitFor(() => expect(onRename).toHaveBeenCalledWith(''))
   })
 
-  it('keeps the field open when the save fails', async () => {
+  it('keeps the field open and says why when the save fails', async () => {
     const onRename = vi.fn().mockRejectedValue(new Error('Connection not found'))
     render(<InlineRename shown="Harborline" onRename={onRename} ariaLabel="Name" />)
     edit('Harborline Joint')
     await waitFor(() => expect(screen.getByRole('textbox').getAttribute('aria-invalid')).toBe('true'))
+    expect(screen.getByRole('alert').textContent).toBe('Connection not found')
   })
 })

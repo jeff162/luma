@@ -608,13 +608,20 @@ export default function Rules() {
 
   async function mergeCollision() {
     const { ruleData, applyToExisting, existingRuleId, fromEdit, editedRuleId } = collision
-    if (fromEdit) {
-      // Folds this rule's actions into the other rule and deletes this one (backend).
-      await txnMutations.updateRule(editedRuleId, ruleData, { onExisting: 'merge' })
-    } else {
-      await api.createRule(ruleData, { onExisting: 'merge' })
+    // The reason rides on the collision itself, so it goes when the question does.
+    setCollision(prev => (prev ? { ...prev, error: null } : prev))
+    try {
+      if (fromEdit) {
+        // Folds this rule's actions into the other rule and deletes this one (backend).
+        await txnMutations.updateRule(editedRuleId, ruleData, { onExisting: 'merge' })
+      } else {
+        await api.createRule(ruleData, { onExisting: 'merge' })
+      }
+      if (applyToExisting && existingRuleId) await txnMutations.applyRule(existingRuleId)
+    } catch (err) {
+      setCollision(prev => (prev ? { ...prev, error: err?.message || 'The rules could not be merged.' } : prev))
+      return
     }
-    if (applyToExisting && existingRuleId) await txnMutations.applyRule(existingRuleId)
     setCollision(null)
     if (fromEdit) {
       setEditingRuleId(null)
@@ -996,6 +1003,7 @@ export default function Rules() {
               : 'An identical rule already exists, so nothing was created. Open it to review or edit.'
           }
           borderColor={collision.status === 'conflict' ? 'var(--danger)' : 'var(--border)'}
+          error={collision.error}
           onClose={() => setCollision(null)}
           actions={(
             <>

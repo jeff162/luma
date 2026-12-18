@@ -1,8 +1,33 @@
 // SPDX-FileCopyrightText: 2026 Jeffrey Orlin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { forwardRef, useRef } from 'react'
+import { forwardRef, useId, useImperativeHandle, useRef } from 'react'
+import { createPortal } from 'react-dom'
+import { useAnchoredPopup } from '../lib/anchoredPopup.js'
 import { ESCAPE_BEHAVIOR } from '../lib/uiInteractions.js'
+import { getTooltipSurfaceStyle } from './ui.jsx'
+
+function FloatingFieldError({ id, anchorRef, children }) {
+  const { popupStyle, contentRef } = useAnchoredPopup({ open: true, anchorRef })
+  return createPortal(
+    <div
+      id={id}
+      role="alert"
+      style={{
+        ...getTooltipSurfaceStyle({ tone: 'warning' }),
+        ...popupStyle,
+        maxWidth: 320,
+        zIndex: 1400,
+        pointerEvents: 'none',
+        color: 'var(--danger)',
+        lineHeight: 1.4,
+      }}
+    >
+      <div ref={contentRef}>{children}</div>
+    </div>,
+    document.body,
+  )
+}
 
 /*
  * Inline editors all funnel through this wrapper so Enter, blur, and Escape mean the same thing everywhere.
@@ -19,6 +44,10 @@ import { ESCAPE_BEHAVIOR } from '../lib/uiInteractions.js'
  * `multiline` renders a <textarea> instead of an <input> for free-text fields like notes. Enter then keeps its
  * native meaning (insert a newline) rather than committing, since a multi-line value can't use Enter-to-commit;
  * such fields commit through blur or an explicit Save action instead, while Escape-to-revert stays shared.
+ *
+ * `error` is why the last save failed (`useTransientTextEdit` returns it). It outlines the field and floats
+ * the reason under it, so a row of fixed height does not grow. It is not a dialog, because a dialog would
+ * take focus and the blur would send the save again.
  */
 const TransientTextInput = forwardRef(function TransientTextInput({
   value,
@@ -34,6 +63,7 @@ const TransientTextInput = forwardRef(function TransientTextInput({
   onBlurCommit = true,
   autoFocus = true,
   multiline = false,
+  error = '',
   onKeyDown,
   onFocus,
   onBlur,
@@ -43,11 +73,16 @@ const TransientTextInput = forwardRef(function TransientTextInput({
   const escapeRestoreValueRef = useRef(value ?? '')
   const hasEscapeRestoreValueRef = useRef(false)
   const Field = multiline ? 'textarea' : 'input'
+  const fieldRef = useRef(null)
+  useImperativeHandle(ref, () => fieldRef.current)
+  const errorId = useId()
+  const errorProps = error ? { 'aria-invalid': 'true', 'aria-describedby': errorId } : null
 
-  return (
+  const field = (
     <Field
       {...rest}
-      ref={ref}
+      {...errorProps}
+      ref={fieldRef}
       autoFocus={autoFocus}
       value={value}
       onChange={event => {
@@ -99,8 +134,15 @@ const TransientTextInput = forwardRef(function TransientTextInput({
         }
         onKeyDown?.(event)
       }}
-      style={style}
+      style={error ? { ...style, border: '1px solid var(--danger)' } : style}
     />
+  )
+
+  return (
+    <>
+      {field}
+      {error ? <FloatingFieldError id={errorId} anchorRef={fieldRef}>{error}</FloatingFieldError> : null}
+    </>
   )
 })
 

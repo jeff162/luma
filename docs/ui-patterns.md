@@ -304,7 +304,7 @@ scroll behavior and first-paint placement belong to the shared control, not to p
   (`AppNoticeDialog`). A spot that may have scrolled out of view tells the user nothing. A failure the
   user would not expect takes the notice. In a dialog the pinned place is its `error` or `status`, which
   render above the actions (`DialogOutcome`). A follow-up question an action raises, such as "merge into
-  the existing rule?", is held to the same rule.
+  the existing rule?", is held to the same rule. *(not yet built: [unshown-action-failures](backlog/unshown-action-failures.md))*
 - **A bulk action reports partial success as partial** (`Promise.allSettled` with
   `summarizeBulkOutcome`). Rows that failed stay selected and the reload runs regardless.
 

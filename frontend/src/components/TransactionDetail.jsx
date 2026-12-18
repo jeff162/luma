@@ -9,7 +9,7 @@ import { txnMutations, reconcileRowsAfterRuleApply, makeRowReconciler, applyCate
 import { formatDate } from '../lib/utils.js'
 import { formatTransactionAmount } from '../lib/moneyDisplay.js'
 import { useTags } from '../lib/useTags.js'
-import { AppConfirmDialog, AppNoticeDialog, Button, IconButton, Spinner, LinkButton, PencilGlyph } from './ui.jsx'
+import { AppConfirmDialog, AppNoticeDialog, Button, FieldIssue, IconButton, Spinner, LinkButton, PencilGlyph } from './ui.jsx'
 import RuleActionModal from './RuleActionModal.jsx'
 import { CategoryCell, NamelessMerchant, getTxnMerchantLabel, getTxnName } from './TransactionRow.jsx'
 import SplitEditorDialog from './SplitEditorDialog.jsx'
@@ -288,6 +288,7 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
     editing: editingName,
     draft: nameDraft,
     setDraft: setNameDraft,
+    error: nameError,
     beginEdit: beginEditingName,
     cancelEdit: cancelEditingName,
     commitEdit: commitEditingName,
@@ -386,24 +387,28 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
   const header = (
     <>
       {editingName ? (
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <TransientTextInput
-            value={nameDraft}
-            onChange={setNameDraft}
-            onCommit={commitEditingName}
-            onCancel={cancelEditingName}
-            restoreOnEscape
-            onBlurCommit={false}
-            style={{
-              ...inputStyle,
-              fontSize: 17,
-              fontWeight: 600,
-              border: '1px solid var(--accent)',
-              minWidth: 220,
-            }}
-          />
-          <Button onClick={commitEditingName}>Save</Button>
-          <Button variant="secondary" onClick={cancelEditingName}>Cancel</Button>
+        <div style={{ display: 'grid', gap: 4 }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <TransientTextInput
+              value={nameDraft}
+              onChange={setNameDraft}
+              onCommit={commitEditingName}
+              onCancel={cancelEditingName}
+              restoreOnEscape
+              onBlurCommit={false}
+              aria-invalid={nameError ? 'true' : undefined}
+              style={{
+                ...inputStyle,
+                fontSize: 17,
+                fontWeight: 600,
+                border: `1px solid ${nameError ? 'var(--danger)' : 'var(--accent)'}`,
+                minWidth: 220,
+              }}
+            />
+            <Button onClick={commitEditingName}>Save</Button>
+            <Button variant="secondary" onClick={cancelEditingName}>Cancel</Button>
+          </div>
+          <FieldIssue>{nameError}</FieldIssue>
         </div>
       ) : (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

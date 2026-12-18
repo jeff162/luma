@@ -1152,6 +1152,7 @@ function AccountRow({
     setEditing: setEditingName,
     draft: nameDraft,
     setDraft: setNameDraft,
+    error: nameError,
     beginEdit: beginEditingName,
     cancelEdit: cancelEditingName,
     commitEdit: commitName,
@@ -1330,6 +1331,7 @@ function AccountRow({
               value={nameDraft}
               onChange={setNameDraft}
               onCommit={commitName}
+              error={nameError}
               onCancel={cancelEditingName}
               restoreOnEscape
               style={controlStyle({

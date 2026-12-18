@@ -370,15 +370,14 @@ export default function Transactions() {
     setEditId(null)
     if (catId == null) {
       // The picker's "Uncategorized" clear: drop the override back to unassigned.
-      applyCategoryChange(txnId, null, (patch, id) => reconcileCategorizedRow(id, patch),
+      return applyCategoryChange(txnId, null, (patch, id) => reconcileCategorizedRow(id, patch),
         () => txnMutations.uncategorize(txnId))
-      return
     }
     const cat = catObj || categories.find(c => c.id === catId)
     // Checked inside the updater, not against `categories`: a picker that just created the category has
     // already queued its own add, which this render's list does not show yet.
     if (catObj) addCategory(catObj)
-    applyCategoryChange(txnId, cat, (patch, id) => reconcileCategorizedRow(id, patch))
+    return applyCategoryChange(txnId, cat, (patch, id) => reconcileCategorizedRow(id, patch))
   }
 
   // Single reconcile callback for a TransactionDetail panel: it persisted through txnMutations (which

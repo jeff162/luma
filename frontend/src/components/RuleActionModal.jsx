@@ -111,13 +111,20 @@ export default function RuleActionModal({ state, onClose, onSaved }) {
 
   async function confirmMerge() {
     const { ruleData, applyToExisting, existingRuleId, fromEdit, editedRuleId } = pendingMerge
-    if (fromEdit) {
-      await txnMutations.updateRule(editedRuleId, ruleData, { onExisting: 'merge' })
-    } else {
-      await api.createRule(ruleData, { onExisting: 'merge' })
-    }
-    if (applyToExisting && existingRuleId) {
-      await txnMutations.applyRule(existingRuleId)
+    setError('')
+    try {
+      if (fromEdit) {
+        await txnMutations.updateRule(editedRuleId, ruleData, { onExisting: 'merge' })
+      } else {
+        await api.createRule(ruleData, { onExisting: 'merge' })
+      }
+      if (applyToExisting && existingRuleId) {
+        await txnMutations.applyRule(existingRuleId)
+      }
+    } catch (err) {
+      // The question stays open beside the reason, so the merge can be tried again or cancelled.
+      setError(err?.message || 'The rules could not be merged.')
+      return
     }
     setPendingMerge(null)
     onSaved?.({ applyToExisting, mode: fromEdit ? 'edit' : 'create', ruleId: existingRuleId })

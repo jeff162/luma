@@ -3400,7 +3400,7 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
                           {...selectedCatBulk.tableProps}
                           onCategorySave={(txnId, catId, catObj) => {
                             const cat = catObj || categories.find(c => c.id === catId)
-                            applyCategoryChange(txnId, cat, (patch, id) => setTxnData(prev => prev.map(
+                            return applyCategoryChange(txnId, cat, (patch, id) => setTxnData(prev => prev.map(
                               x => x.id === id ? { ...x, ...patch } : x)))
                           }}
                           onRowsChange={setTxnData}
@@ -3451,7 +3451,7 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
                       {...selectedGroupBulk.tableProps}
                       onCategorySave={(txnId, catId, catObj) => {
                         const cat = catObj || categories.find(c => c.id === catId)
-                        applyCategoryChange(txnId, cat, (patch, id) => setGroupTxnData(prev => prev.map(
+                        return applyCategoryChange(txnId, cat, (patch, id) => setGroupTxnData(prev => prev.map(
                           x => x.id === id ? { ...x, ...patch } : x)))
                       }}
                       onRowsChange={setGroupTxnData}
