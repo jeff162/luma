@@ -578,6 +578,11 @@ export function FloatingPanelHeader({ children, active = true, onPointerDown, st
 //     `overflow: clip` rather than `overflow: hidden` for rounded corners: the body is a grid, where a
 //     scroll container's minimum height is zero, so such a child is squeezed and cut off with no scrollbar.
 //   - **`actions` is wrapped in `DialogActions` here.** Pass the buttons bare, or in a fragment.
+//   - **An action's outcome goes in `error` or `status`, not in the body.** They render in a strip pinned
+//     above the actions (`DialogOutcome`), so the result is on screen however far the body has scrolled;
+//     a line written at the end of the body was never seen by someone looking at the control they had
+//     just pressed. `outcome` takes anything else an action raises that must stay in view, such as a
+//     follow-up question with its own buttons.
 export function AppDialog({
   title,
   description,
@@ -598,6 +603,9 @@ export function AppDialog({
   refresh = null,
   // A `FeatureExplainer`, placed before the title like a page's (see `PageHeader`).
   help = null,
+  error = null,
+  status = null,
+  outcome = null,
 }) {
   const area = useVisibleViewport()
 
@@ -655,6 +663,7 @@ export function AppDialog({
             {children}
           </div>
         ) : null}
+        <DialogOutcome error={error} status={status}>{outcome}</DialogOutcome>
         {actions ? (
           <DialogActions align={footerAlign} style={{ flexShrink: 0 }}>
             {actions}
@@ -796,6 +805,29 @@ export function AppTextEntryDialog({
         </div>
       ) : null}
     </AppDialog>
+  )
+}
+
+// The outcome of an action taken in a dialog, in a strip pinned between the scrolling body and the actions,
+// where it is on screen whatever part of the body is showing (ui-patterns → *A result goes where it is
+// guaranteed to be seen*). `AppDialog` and `FloatingDialog` render it from their `error`, `status` and
+// `outcome` props; a dialog with its own shell places it above its `DialogActions`. The live region stays
+// mounted while empty, because one inserted together with its text is not reliably announced.
+export function DialogOutcome({ error, status, children }) {
+  const shown = !!(error || status || children)
+  return (
+    <div
+      aria-live="polite"
+      style={shown ? {
+        flexShrink: 0, padding: '10px 20px', display: 'grid', gap: 8,
+        borderTop: '1px solid var(--border)', background: 'var(--surface)',
+        fontSize: 13, lineHeight: 1.5,
+      } : { flexShrink: 0 }}
+    >
+      {error ? <div role="alert" style={{ color: 'var(--danger)' }}>{error}</div> : null}
+      {status ? <div style={{ color: 'var(--muted)' }}>{status}</div> : null}
+      {children}
+    </div>
   )
 }
 

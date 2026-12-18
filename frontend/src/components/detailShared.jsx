@@ -915,6 +915,9 @@ export function DetailPanelShell({
   // Actions pinned under the body, so a long form keeps its Save and Cancel in reach.
   footer = null,
   footerAlign = 'between',
+  // An action's outcome, pinned above the footer so it is seen however far the body has scrolled: a
+  // `DialogOutcome`, as `FloatingDialog` passes it.
+  outcome = null,
 }) {
   const stack = usePanelStackSlot()
   const effectiveIsTopmost = stack.isTopmost && isTopmost
@@ -1024,6 +1027,7 @@ export function DetailPanelShell({
         <div style={{ flex: 1, minHeight: 0, overflow: 'auto', overscrollBehavior: 'contain', padding: bodyPadding, display: 'flex', flexDirection: 'column' }}>
           {children}
         </div>
+        {outcome}
         {footer ? (
           <DialogActions align={footerAlign} style={{ flexShrink: 0, borderRadius: '0 0 11px 11px' }}>
             {footer}

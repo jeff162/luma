@@ -87,6 +87,7 @@ export default function AccountBalanceDialog({ account, initialDate = null, onCl
       onClose={onClose}
       width="min(420px, 100%)"
       footerAlign={editing ? 'between' : 'end'}
+      error={error}
       actions={
         <>
           {editing ? (
@@ -160,7 +161,6 @@ export default function AccountBalanceDialog({ account, initialDate = null, onCl
           </div>
         </div>
       ) : null}
-      {error ? <div style={{ fontSize: 12.5, color: 'var(--danger)' }}>{error}</div> : null}
     </AppDialog>,
     document.body,
   )

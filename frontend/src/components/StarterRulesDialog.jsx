@@ -70,6 +70,7 @@ export default function StarterRulesDialog({ onClose, onAdded }) {
       description="Rules automatically assign a category to matching transactions as you import. Pick the ones you want — you can change or remove any of them later."
       width="min(520px, 100%)"
       onClose={busy ? undefined : onClose}
+      error={total > 0 ? error : null}
       actions={(
         <>
           <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
@@ -116,7 +117,6 @@ export default function StarterRulesDialog({ onClose, onAdded }) {
               </label>
             ))}
           </div>
-          {error ? <div style={{ fontSize: 12, color: 'var(--danger)' }}>{error}</div> : null}
         </>
       )}
     </AppDialog>

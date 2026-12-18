@@ -62,6 +62,7 @@ export default function WatchedFolderDialog({ profile, canEdit, onClose, onSaved
       title={`Watched folder — ${profile?.name || ''}`}
       description="Files placed in this folder are imported without opening the import page."
       onClose={onClose}
+      error={error}
       actions={
         <>
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
@@ -153,7 +154,6 @@ export default function WatchedFolderDialog({ profile, canEdit, onClose, onSaved
             Choosing a folder on the server needs an admin.
           </div>
         ) : null}
-        {error ? <div style={{ fontSize: 12, color: 'var(--danger)' }}>{error}</div> : null}
       </div>
     </AppDialog>
   )

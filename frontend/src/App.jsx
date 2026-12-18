@@ -1026,24 +1026,8 @@ function LocalPreferenceProfileScreen({
               })}
             </div>
 
-            <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.45 }}>
-              Connecting links bank accounts through one of the supported <DataProviderInfoButton />.
-            </div>
-
-            <Toggle
-              checked={skipHints}
-              onChange={setSkipHints}
-              label="Skip first-use hints (can be changed from the Help page)"
-              style={{ fontSize: 12, color: 'var(--muted)' }}
-            />
-
-            <Toggle
-              checked={checkForUpdates}
-              onChange={setCheckForUpdates}
-              label="Check for new versions (can be changed under Settings → About)"
-              style={{ fontSize: 12, color: 'var(--muted)' }}
-            />
-
+            {/* Under the choices rather than at the foot of the form: the toggles below can take the foot
+                off a short screen, out of view of the choice that was just pressed. */}
             {creating ? (
               <div style={{ fontSize: 12, color: 'var(--muted)' }}>Setting up…</div>
             ) : null}
@@ -1062,6 +1046,25 @@ function LocalPreferenceProfileScreen({
                 {error}
               </div>
             ) : null}
+
+            <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.45 }}>
+              Connecting links bank accounts through one of the supported <DataProviderInfoButton />.
+            </div>
+
+            <Toggle
+              checked={skipHints}
+              onChange={setSkipHints}
+              label="Skip first-use hints (can be changed from the Help page)"
+              style={{ fontSize: 12, color: 'var(--muted)' }}
+            />
+
+            <Toggle
+              checked={checkForUpdates}
+              onChange={setCheckForUpdates}
+              label="Check for new versions (can be changed under Settings → About)"
+              style={{ fontSize: 12, color: 'var(--muted)' }}
+            />
+
           </div>
         )}
       </div>

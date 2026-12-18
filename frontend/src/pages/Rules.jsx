@@ -303,6 +303,7 @@ export function EditRuleOverlay({ rule, categories, owners, accounts, onSave, on
       bodyPadding={0}
       bodyStyle={{ gap: 0 }}
       footerAlign="between"
+      error={error}
       actions={(
         <>
           <label
@@ -334,11 +335,6 @@ export function EditRuleOverlay({ rule, categories, owners, accounts, onSave, on
         </div>
       )}
     >
-          {error ? (
-            <div style={{ padding: '8px 20px 0', fontSize: 12, color: 'var(--danger)' }}>
-              {error}
-            </div>
-          ) : null}
           <RuleForm
             ref={formRef}
             initialValues={ruleFormInitialValues(rule)}

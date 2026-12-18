@@ -11,7 +11,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import RuleForm from '../RuleForm.jsx'
-import { Button, DialogActions, IconButton } from '../ui.jsx'
+import { Button, DialogActions, DialogOutcome, IconButton } from '../ui.jsx'
 import { useVisibleViewport, visibleHeightCss, visibleLayerBox } from '../../lib/visibleViewport.js'
 import { vw } from '../../lib/displaySize.js'
 
@@ -305,17 +305,7 @@ export function RuleEditorModal({
           ) : null}
         </div>
 
-        {error ? (
-          <div style={{
-            padding: '8px 20px',
-            background: 'var(--surface2)',
-            borderTop: '1px solid var(--border)',
-            fontSize: 12,
-            color: 'var(--danger)',
-          }}>
-            {error}
-          </div>
-        ) : null}
+        <DialogOutcome error={error} />
         <DialogActions style={{ flexShrink: 0 }}>
           {renderFooterActions()}
         </DialogActions>

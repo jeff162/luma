@@ -3,7 +3,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { api } from '../../lib/api.js'
-import { Card, Spinner, InsetPanel, SectionEyebrow, AppConfirmDialog, Tooltip } from '../ui.jsx'
+import { Card, Spinner, InsetPanel, SectionEyebrow, AppConfirmDialog, AppNoticeDialog, Tooltip } from '../ui.jsx'
 import { LABEL_PILL_COLORS } from '../pillStyles.js'
 
 // The configuration report: every resolved setting and which layer supplied it. Read-only on purpose.
@@ -132,7 +132,7 @@ function splitConfigRows(rows) {
  * generate themselves — there is no value worth typing — and because everything on this panel is read at
  * startup, so a field accepting input that visibly does nothing until a restart reads as broken.
  */
-function ConfigRow({ row, onReset, resetting }) {
+function ConfigRow({ row, onReset, resetting, note }) {
   const derived = !!row.derived_from
   return (
     <div
@@ -164,6 +164,7 @@ function ConfigRow({ row, onReset, resetting }) {
           ) : null}
         </div>
         <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.5 }}>{row.help}</div>
+        {note ? <div role="status" style={{ fontSize: 12, color: 'var(--success, #16a34a)', lineHeight: 1.5 }}>{note}</div> : null}
       </div>
       <div style={{ display: 'inline-flex', alignItems: 'baseline', gap: 6 }}>
         {row.resettable ? (
@@ -206,7 +207,11 @@ export default function ConfigurationSection({ authEnabled, currentUser }) {
   const [pendingReset, setPendingReset] = useState(null)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [resettingKey, setResettingKey] = useState('')
-  const [notice, setNotice] = useState('')
+  // What a reset will do is said on the row that was reset, since it stays true of that row until the restart,
+  // and a reset that fails is told in a notice. Both used to be a line above the list, out of view of a
+  // Reset pressed further down it or among the Advanced rows.
+  const [notice, setNotice] = useState(null)   // { key, text }
+  const [resetFailure, setResetFailure] = useState('')
 
   const canManage = !authEnabled || currentUser?.role === 'admin'
 
@@ -249,18 +254,20 @@ export default function ConfigurationSection({ authEnabled, currentUser }) {
   async function handleReset(row) {
     setPendingReset(null)
     setResettingKey(row.key)
-    setError('')
-    setNotice('')
+    setResetFailure('')
     try {
       const result = await api.resetConfigValue(row.key)
       // The row still reads as stored until the backend restarts — the value in force was resolved at
       // startup — so the panel says what will happen rather than implying it already has.
-      setNotice(result.pending_value
-        ? `${row.label} will be ${result.pending_value} after the backend restarts.`
-        : `${row.label} will be regenerated when the backend restarts. Everyone will need to sign in again.`)
+      setNotice({
+        key: row.key,
+        text: result.pending_value
+          ? `${row.label} will be ${result.pending_value} after the backend restarts.`
+          : `${row.label} will be regenerated when the backend restarts. Everyone will need to sign in again.`,
+      })
       await load()
     } catch (err) {
-      setError(err.message || 'Failed to reset the setting')
+      setResetFailure(err.message || 'The setting could not be reset.')
     } finally {
       setResettingKey('')
     }
@@ -289,9 +296,6 @@ export default function ConfigurationSection({ authEnabled, currentUser }) {
           {error && (
             <div style={{ fontSize: 13, color: 'var(--danger)' }}>{error}</div>
           )}
-          {notice && (
-            <div style={{ fontSize: 13, color: '#16a34a' }}>{notice}</div>
-          )}
 
           <div style={{ display: 'grid', gap: 2 }}>
             {rowGroups.primary.map(row => (
@@ -300,6 +304,7 @@ export default function ConfigurationSection({ authEnabled, currentUser }) {
                 row={row}
                 onReset={setPendingReset}
                 resetting={resettingKey === row.key}
+                note={notice?.key === row.key ? notice.text : null}
               />
             ))}
           </div>
@@ -325,6 +330,7 @@ export default function ConfigurationSection({ authEnabled, currentUser }) {
                   row={row}
                   onReset={setPendingReset}
                   resetting={resettingKey === row.key}
+                  note={notice?.key === row.key ? notice.text : null}
                 />
               )) : null}
             </div>
@@ -339,6 +345,9 @@ export default function ConfigurationSection({ authEnabled, currentUser }) {
               onCancel={() => setPendingReset(null)}
               width="min(520px, 100%)"
             />
+          ) : null}
+          {resetFailure ? (
+            <AppNoticeDialog title="Not reset" description={resetFailure} onClose={() => setResetFailure('')} />
           ) : null}
         </div>
       )}

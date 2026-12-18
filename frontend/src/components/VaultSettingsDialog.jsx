@@ -296,16 +296,8 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
       description="How this vault is opened, who else can open it, and the key protecting your data provider credentials."
       onClose={onClose}
       width="min(560px, 100%)"
-      footerAlign="between"
-      actions={(
-        <>
-          {/* The outcome sits in the pinned footer because the body scrolls: the line it replaced was
-              written below the last section, out of sight of the control that had just been pressed.
-              Always rendered, so Done keeps its place on the right when there is nothing to say. */}
-          <span role="status" style={{ fontSize: 13, color: 'var(--muted)', alignSelf: 'center' }}>{status}</span>
-          <Button onClick={onClose}>Done</Button>
-        </>
-      )}
+      status={status}
+      actions={<Button onClick={onClose}>Done</Button>}
     >
       <div style={{ display: 'grid', gap: 20 }}>
         <Section

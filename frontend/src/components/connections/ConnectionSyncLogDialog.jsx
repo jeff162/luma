@@ -486,6 +486,7 @@ function ConnectionSyncLogBody({ initialConnectionIds = EMPTY_IDS, initialProvid
       description="Every sync, connect, reconnect and disconnect of a data connection — how much arrived, whether the full history was fetched or the pull stopped early, and anything the provider reported along the way."
       onClose={onClose}
       width={860}
+      error={error}
       actions={<Button variant="secondary" onClick={onClose}>Close</Button>}
       // A filter pill reloads the list too, and that load reaches the icon only through `useBusyIndicator`
       // — a quick one leaves it still, where the old relabelling button twitched on every pill click.
@@ -543,7 +544,6 @@ function ConnectionSyncLogBody({ initialConnectionIds = EMPTY_IDS, initialProvid
             ) : null}
           </div>
         ) : null}
-        {error ? <div style={{ fontSize: 12, color: 'var(--danger)' }}>{error}</div> : null}
         {entries && entries.length === 0 && !loading ? (
           <div style={{ fontSize: 13, color: 'var(--muted)' }}>
             {filtered

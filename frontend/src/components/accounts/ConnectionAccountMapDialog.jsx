@@ -102,6 +102,8 @@ export default function ConnectionAccountMapDialog({
         // band above it that rows scroll through. The states without the grid supply their own top space.
         bodyPadding="0 20px 20px"
         onClose={saving ? undefined : onClose}
+        // Pinned, because Save sits under a grid long enough to scroll the top of the body out of view.
+        error={error}
         actions={
           <DialogActions align="between">
             <span style={{ fontSize: 12, color: 'var(--muted)' }}>
@@ -118,15 +120,6 @@ export default function ConnectionAccountMapDialog({
           </DialogActions>
         }
       >
-        {error ? (
-          <div style={{
-            marginTop: 16, padding: '8px 12px', borderRadius: 8, fontSize: 13,
-            background: 'color-mix(in srgb, var(--danger) 10%, var(--surface2))',
-            border: '1px solid color-mix(in srgb, var(--danger) 40%, var(--border))',
-            color: 'var(--danger)',
-          }}>{error}</div>
-        ) : null}
-
         {loading ? (
           <div style={{ display: 'flex', justifyContent: 'center', padding: 24 }}><Spinner /></div>
         ) : rows.length === 0 ? (

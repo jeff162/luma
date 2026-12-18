@@ -154,6 +154,20 @@ function RuleModal({ prompt, onSave, onCancel }) {
       width={560}
       bodyPadding={0}
       bodyStyle={{ gap: 0 }}
+      error={error}
+      // Pinned above the actions, like the error: both answer the Save just pressed, and at the top of the
+      // form they were scrolled out of view of it.
+      outcome={pendingMerge ? (
+        <div style={{ display: 'grid', gap: 8 }}>
+          <span>{pendingMerge.fromEdit
+            ? 'Your changes make this match another rule. Fold them into it? This rule will then be removed.'
+            : 'A rule already matches this merchant and scope. Add your changes to it instead of creating a second rule?'}</span>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <Button variant="secondary" onClick={() => setPendingMerge(null)}>Cancel</Button>
+            <Button onClick={confirmMerge}>Add to existing rule</Button>
+          </div>
+        </div>
+      ) : null}
       actions={loading ? null : (
         <>
           <Button variant="secondary" onClick={onCancel} disabled={saving}>Cancel</Button>
@@ -167,30 +181,6 @@ function RuleModal({ prompt, onSave, onCancel }) {
         <div style={{ padding: 40, textAlign: 'center', color: 'var(--muted)' }}>Loading…</div>
       ) : (
         <>
-          {error ? (
-            <div style={{
-              margin: '12px 20px 0', padding: '10px 12px', borderRadius: 8,
-              border: '1px solid var(--danger)', background: 'color-mix(in srgb, var(--danger) 10%, transparent)',
-              color: 'var(--danger)', fontSize: 13, lineHeight: 1.5,
-            }}>
-              {error}
-            </div>
-          ) : null}
-          {pendingMerge ? (
-            <div style={{
-              margin: '12px 20px 0', padding: '10px 12px', borderRadius: 8,
-              border: '1px solid var(--border)', background: 'var(--surface2)',
-              fontSize: 13, lineHeight: 1.5, display: 'flex', flexDirection: 'column', gap: 8,
-            }}>
-              <span>{pendingMerge.fromEdit
-                ? 'Your changes make this match another rule. Fold them into it? This rule will then be removed.'
-                : 'A rule already matches this merchant and scope. Add your changes to it instead of creating a second rule?'}</span>
-              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                <Button variant="secondary" onClick={() => setPendingMerge(null)}>Cancel</Button>
-                <Button onClick={confirmMerge}>Add to existing rule</Button>
-              </div>
-            </div>
-          ) : null}
           <RuleForm
             ref={formRef}
             initialValues={existingRule ? {

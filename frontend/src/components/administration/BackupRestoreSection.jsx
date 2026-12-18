@@ -35,7 +35,7 @@
 import { useEffect, useState } from 'react'
 import { api, downloadUrl, holdSessionLost, saveUrlToFile } from '../../lib/api.js'
 import { useAppSession } from '../../lib/AppSessionContext.jsx'
-import { AppConfirmDialog, AppDialog, Button, Card, Input, PasswordInput, PasswordManagerUsername } from '../ui.jsx'
+import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, FieldIssue, Card, Input, PasswordInput, PasswordManagerUsername } from '../ui.jsx'
 import { Subsection } from '../SectionListPage.jsx'
 import { BackupRecipients } from './BackupRecipients.jsx'
 import { BackupHistoryList } from './BackupHistoryList.jsx'
@@ -159,7 +159,11 @@ export default function BackupRestoreSection() {
   const [privateKeyFile, setPrivateKeyFile] = useState(null)
   const [privateKeyPassphrase, setPrivateKeyPassphrase] = useState('')
   const [restoring, setRestoring] = useState(false)
+  // What the restorer can act on (a wrong secret, a closed passkey prompt) shows beside the Restore button;
+  // a restore that fails for any other reason is told in a notice (`restoreFailure`). Both used to sit at the
+  // top of the card, above an inspection panel long enough that the button pressed was well below it.
   const [restoreMsg, setRestoreMsg] = useState(null)
+  const [restoreFailure, setRestoreFailure] = useState('')
   const [restoreSuccess, setRestoreSuccess] = useState(null)
   const [restoreGaveNewIdentifier, setRestoreGaveNewIdentifier] = useState(false)
   // Whether the databases failed the check run after the restore finished.
@@ -169,7 +173,11 @@ export default function BackupRestoreSection() {
   const [history, setHistory] = useState(null)
   const [historyRetention, setHistoryRetention] = useState(null)
   const [savingRetention, setSavingRetention] = useState(false)
+  // A failed load or rename shows above the list it concerns; a retention that will not save shows beside its
+  // field, under a list tall enough to push the top of the card out of view; a failed trash is a notice.
   const [historyError, setHistoryError] = useState('')
+  const [retentionError, setRetentionError] = useState('')
+  const [trashFailure, setTrashFailure] = useState('')
   // What to put back from a backup holding both parts. Both by default: that restores the system.
   const [restoreData, setRestoreData] = useState(true)
   const [restoreAccounts, setRestoreAccounts] = useState(true)
@@ -272,23 +280,22 @@ export default function BackupRestoreSection() {
   }
 
   async function trashHistoryEntry(id) {
-    setHistoryError('')
     try {
       setHistory((await api.trashBackupHistoryEntry(id)).backups || [])
     } catch (e) {
-      setHistoryError(e.message || 'That backup could not be moved to the trash.')
+      setTrashFailure(e.message || 'That backup could not be moved to the trash.')
     }
   }
 
   async function saveHistoryRetention(count) {
     setSavingRetention(true)
-    setHistoryError('')
+    setRetentionError('')
     try {
       const res = await api.setBackupHistoryRetention(count)
       setHistory(res.backups || [])
       setHistoryRetention(res.retention_count ?? null)
     } catch (e) {
-      setHistoryError(e.message || 'That setting could not be saved.')
+      setRetentionError(e.message || 'That setting could not be saved.')
     } finally {
       setSavingRetention(false)
     }
@@ -414,6 +421,7 @@ export default function BackupRestoreSection() {
     setAdminUsername('')
     setAdminPassword('')
     setRestoreMsg(null)
+    setRestoreFailure('')
     setRestoreSuccess(null)
     if (!file) return
     setInspectingRestore(true)
@@ -469,9 +477,9 @@ export default function BackupRestoreSection() {
         // A late 423: the vault flags said unlocked but the server's DEK had already expired (or was
         // never open). The gate prompts and the one retry runs against the state the unlock produced.
         try { await restoreCredentialsOnce(file, secret) }
-        catch (retry) { setRestoreMsg(`❌ ${retry.message}`) }
+        catch (retry) { setRestoreFailure(retry.message || 'The credentials could not be restored.') }
       } else {
-        setRestoreMsg(`❌ ${e.message}`)
+        setRestoreFailure(e.message || 'The credentials could not be restored.')
       }
     }
     setRestoring(false)
@@ -592,7 +600,7 @@ export default function BackupRestoreSection() {
         })
         return
       }
-      setRestoreMsg(`❌ ${e.message}`)
+      setRestoreFailure(e.message || 'The backup could not be restored.')
     }
     setRestoring(false)
   }
@@ -746,6 +754,7 @@ export default function BackupRestoreSection() {
               <span>backups in the history</span>
             </div>
           ) : null}
+          <FieldIssue style={{ marginTop: -6 }}>{retentionError}</FieldIssue>
         </Card>
       </Subsection>
 
@@ -815,26 +824,6 @@ export default function BackupRestoreSection() {
 
       <Subsection title="Restore">
         <Card style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-          {restoreMsg && (
-            <div
-              style={{
-                padding: '10px 14px',
-                borderRadius: 8,
-                fontSize: 14,
-                background: restoreMsg.startsWith('✅')
-                  ? 'color-mix(in srgb, var(--success) 12%, var(--surface2))'
-                  : 'color-mix(in srgb, var(--danger) 12%, var(--surface2))',
-                border: `1px solid ${restoreMsg.startsWith('✅') ? 'color-mix(in srgb, var(--success) 35%, var(--border))' : 'color-mix(in srgb, var(--danger) 35%, var(--border))'}`,
-                display: 'flex',
-                gap: 10,
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-              }}
-            >
-              <div>{restoreMsg}</div>
-            </div>
-          )}
           <div>
             <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>Restore from backup</div>
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1034,6 +1023,27 @@ export default function BackupRestoreSection() {
                 )}
               </div>
             )}
+            {restoreMsg && (
+              <div
+                style={{
+                  marginTop: 12,
+                  padding: '10px 14px',
+                  borderRadius: 8,
+                  fontSize: 14,
+                  background: restoreMsg.startsWith('✅')
+                    ? 'color-mix(in srgb, var(--success) 12%, var(--surface2))'
+                    : 'color-mix(in srgb, var(--danger) 12%, var(--surface2))',
+                  border: `1px solid ${restoreMsg.startsWith('✅') ? 'color-mix(in srgb, var(--success) 35%, var(--border))' : 'color-mix(in srgb, var(--danger) 35%, var(--border))'}`,
+                  display: 'flex',
+                  gap: 10,
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div>{restoreMsg}</div>
+              </div>
+            )}
             <div style={{ marginTop: 12, display: 'flex', justifyContent: 'flex-start' }}>
               <Button
                 variant={restoreIsCredentials ? 'secondary' : 'danger'}
@@ -1195,6 +1205,12 @@ export default function BackupRestoreSection() {
         </AppDialog>
       ) : null}
 
+      {trashFailure ? (
+        <AppNoticeDialog title="Not moved to the trash" description={trashFailure} onClose={() => setTrashFailure('')} />
+      ) : null}
+      {restoreFailure ? (
+        <AppNoticeDialog title="Restore failed" description={restoreFailure} onClose={() => setRestoreFailure('')} />
+      ) : null}
       {restoreSuccess && (
         <div
           style={{

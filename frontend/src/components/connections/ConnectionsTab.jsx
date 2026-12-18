@@ -142,6 +142,7 @@ function ProviderConfigDialog({ provider, initial, onSave, onRemove, onClose, en
       description="These app credentials identify this app to the provider. The secret is stored in the encrypted vault."
       onClose={onClose}
       width="min(520px, 100%)"
+      error={error}
       actions={
         <>
           {/* Apart from Save and Cancel, since it takes the provider's connections with it; its own
@@ -181,7 +182,6 @@ function ProviderConfigDialog({ provider, initial, onSave, onRemove, onClose, en
             { value: 'production', label: 'Production' },
           ]} />
         </div>
-        {error ? <div style={{ fontSize: 13, color: '#dc2626' }}>{error}</div> : null}
       </div>
     </AppDialog>
   )
@@ -249,6 +249,7 @@ function TokenConnectDialog({ provider, spec, historyDays, onConnect, onClose,
       description={`Paste the ${(spec?.label || 'token').toLowerCase()} to link accounts. It is exchanged for a credential that is stored in the encrypted vault.`}
       onClose={onClose}
       width="min(560px, 100%)"
+      error={error}
       actions={
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
@@ -328,7 +329,6 @@ function TokenConnectDialog({ provider, spec, historyDays, onConnect, onClose,
             title={HISTORY_DEPTH_TITLE}
           />
         </div>
-        {error ? <div style={{ fontSize: 13, color: '#dc2626' }}>{error}</div> : null}
       </div>
     </AppDialog>
   )

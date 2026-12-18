@@ -272,10 +272,10 @@ export default function ReimbursementsReportDialog({
       onClose={onClose}
       width={700}
       bodyStyle={{ display: 'flex', flexDirection: 'column' }}
+      error={error}
       actions={<Button variant="secondary" onClick={onClose}>Close</Button>}
     >
       {report === null && !error ? <Spinner /> : null}
-      {error ? <div style={{ fontSize: 12.5, color: 'var(--danger)' }}>{error}</div> : null}
 
       {report ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, flex: '1 1 auto', minHeight: 0 }}>

@@ -6,7 +6,7 @@ import { api } from '../../lib/api.js'
 import { NEW_SECRET_PROPS } from '../../lib/sensitiveFields.js'
 import SoleVaultMemberWarning from '../SoleVaultMemberWarning.jsx'
 import { useSoleVaultMember } from '../../lib/useSoleVaultMember.js'
-import { Card, Button, Spinner, FieldIssue, FormLabel, SectionEyebrow, getFormControlStyle, PasswordInput, AppConfirmDialog, Tooltip } from '../ui.jsx'
+import { Card, Button, Spinner, FieldIssue, FormLabel, SectionEyebrow, getFormControlStyle, PasswordInput, AppConfirmDialog, AppNoticeDialog, Tooltip } from '../ui.jsx'
 import { passwordIssue, passwordPolicyHelpText, usePasswordChecks } from '../../lib/passwordPolicy.js'
 import { formatTimestamp } from '../../lib/utils.js'
 
@@ -21,7 +21,11 @@ export default function UserAdminSection({ passwordPolicy }) {
   const [editingUserId, setEditingUserId] = useState(null)
   const [pendingDeleteUser, setPendingDeleteUser] = useState(null)
   const deletingSoleVaultMember = useSoleVaultMember(pendingDeleteUser?.id, () => api.listUsers().then(r => r.users))
-  const [error, setError] = useState('')
+  const [error, setError] = useState('')   // a load or an add: shown under the add form
+  // An edit's refusal shows under the row being edited, and a failed delete in a notice; under the add form
+  // they were out of view of a row further down the list.
+  const [editError, setEditError] = useState('')
+  const [deleteFailure, setDeleteFailure] = useState('')
   const [form, setForm] = useState({
     username: '',
     display_name: '',
@@ -111,11 +115,12 @@ export default function UserAdminSection({ passwordPolicy }) {
       status: user.status || 'active',
       must_change_password: !!user.must_change_password,
     })
-    setError('')
+    setEditError('')
   }
 
   function cancelEditing() {
     setEditingUserId(null)
+    setEditError('')
     setEditForm({
       username: '',
       display_name: '',
@@ -128,7 +133,7 @@ export default function UserAdminSection({ passwordPolicy }) {
 
   async function handleSaveUser(userId) {
     setSavingUserId(userId)
-    setError('')
+    setEditError('')
     try {
       const payload = {
         username: editForm.username,
@@ -142,7 +147,7 @@ export default function UserAdminSection({ passwordPolicy }) {
       cancelEditing()
       await load()
     } catch (err) {
-      setError(err.message || 'Failed to update user')
+      setEditError(err.message || 'Failed to update user')
     } finally {
       setSavingUserId(null)
     }
@@ -151,14 +156,14 @@ export default function UserAdminSection({ passwordPolicy }) {
   async function handleDeleteUser(user) {
     setPendingDeleteUser(null)
     setDeletingUserId(user.id)
-    setError('')
+    setDeleteFailure('')
     try {
       await api.deleteUser(user.id)
       if (editingUserId === user.id) cancelEditing()
       await load()
       userTableHeaderRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     } catch (err) {
-      setError(err.message || 'Failed to delete user')
+      setDeleteFailure(err.message || 'Failed to delete user')
     } finally {
       setDeletingUserId(null)
     }
@@ -264,7 +269,7 @@ export default function UserAdminSection({ passwordPolicy }) {
                   <input id={`${fieldIdBase}-edit-${user.id}-display-name`} name={`settings-edit-user-${user.id}-display-name`} value={editForm.display_name} onChange={e => setEditForm(prev => ({ ...prev, display_name: e.target.value }))} style={inputStyle} />
                 </div>
                 <div>
-                  <PasswordInput label={<FormLabel style={{ marginBottom: 0 }}>Password</FormLabel>} aria-label="New password" value={editForm.password} onChange={value => { setError(''); setEditForm(prev => ({ ...prev, password: value })) }} placeholder="Leave blank to keep current" style={inputStyle} {...NEW_SECRET_PROPS} suggestion="password" />
+                  <PasswordInput label={<FormLabel style={{ marginBottom: 0 }}>Password</FormLabel>} aria-label="New password" value={editForm.password} onChange={value => { setEditError(''); setEditForm(prev => ({ ...prev, password: value })) }} placeholder="Leave blank to keep current" style={inputStyle} {...NEW_SECRET_PROPS} suggestion="password" />
                 </div>
                 <div>
                   <FormLabel htmlFor={`${fieldIdBase}-edit-${user.id}-role`} style={{ marginBottom: 4 }}>Role</FormLabel>
@@ -293,6 +298,7 @@ export default function UserAdminSection({ passwordPolicy }) {
                 />
                 Require a password change at next sign-in
               </label>
+              <FieldIssue>{editError}</FieldIssue>
               <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                 <Tooltip describeTrigger content={editIssue && savingUserId !== user.id ? editIssue : ''} align="right">
                   <Button
@@ -338,6 +344,9 @@ export default function UserAdminSection({ passwordPolicy }) {
           )
         ))}
       </Card>
+      {deleteFailure ? (
+        <AppNoticeDialog title="User not deleted" description={deleteFailure} onClose={() => setDeleteFailure('')} />
+      ) : null}
     </>
   )
 }

@@ -66,6 +66,7 @@ function AmazonSourceEditor({ profile, accounts, onClose, onSaved, onAccountCrea
       title={profile ? 'Edit Amazon source' : 'Add Amazon source'}
       onClose={onClose}
       width="min(520px, 100%)"
+      error={error}
       actions={(
         <>
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
@@ -102,7 +103,6 @@ function AmazonSourceEditor({ profile, accounts, onClose, onSaved, onAccountCrea
           </span>
         </div>
         <Toggle checked={categorize} onChange={setCategorize} label="Apply my rules to imported orders" />
-        {error ? <div style={{ color: 'var(--danger)', fontSize: 12 }}>{error}</div> : null}
       </div>
     </AppDialog>
   )

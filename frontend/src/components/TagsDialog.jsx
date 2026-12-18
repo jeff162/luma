@@ -4,7 +4,7 @@
 import { useState, useEffect, useId, useRef } from 'react'
 import { api } from '../lib/api.js'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
-import { AppDialog, Button, Spinner, getFormControlStyle, AppConfirmDialog, IconButton } from './ui.jsx'
+import { AppDialog, AppNoticeDialog, Button, Spinner, getFormControlStyle, AppConfirmDialog, IconButton } from './ui.jsx'
 import { useTransientTextEdit } from '../lib/uiInteractions.js'
 import TransientTextInput from './TransientTextInput.jsx'
 import { TagGlyph, TAG_COLOR_PALETTE } from './TagUi.jsx'
@@ -126,6 +126,7 @@ export default function TagsDialog({ onClose }) {
   const [loading, setLoading] = useState(true)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
+  const [deleteFailure, setDeleteFailure] = useState('')
   const [pendingDeleteTag, setPendingDeleteTag] = useState(null)
   const [form, setForm] = useState({
     name: '',
@@ -175,13 +176,14 @@ export default function TagsDialog({ onClose }) {
 
   async function handleDeleteTag(tag) {
     setPendingDeleteTag(null)
+    setDeleteFailure('')
     try {
       await api.deleteTag(tag.id)
       setTags(prev => prev.filter(item => item.id !== tag.id))
       setError('')
       changedRef.current = true
     } catch (err) {
-      setError(err.message || 'Failed to delete tag')
+      setDeleteFailure(err.message || 'The tag could not be deleted.')
     }
   }
 
@@ -200,6 +202,9 @@ export default function TagsDialog({ onClose }) {
         bodyPadding={0}
         bodyStyle={{ gap: 0 }}
         actions={<Button onClick={() => onClose({ changed: changedRef.current })}>Close</Button>}
+        // Pinned, not between the form and the list: a rename or recolour is made on a row that can be far
+        // down the scrolling list.
+        error={error}
       >
         <form onSubmit={handleCreate} style={{ display: 'grid', gap: 12, padding: '16px 20px', borderBottom: '1px solid var(--border)' }}>
           <input
@@ -224,12 +229,6 @@ export default function TagsDialog({ onClose }) {
             </Button>
           </div>
         </form>
-
-        {error ? (
-          <div style={{ padding: '10px 20px', color: 'var(--danger)', fontSize: 13, borderBottom: '1px solid var(--border)' }}>
-            {error}
-          </div>
-        ) : null}
 
         {loading && tags.length === 0 ? <Spinner /> : tags.length === 0 ? (
           <div style={{ padding: '18px 20px', color: 'var(--muted)', fontSize: 13 }}>
@@ -282,6 +281,9 @@ export default function TagsDialog({ onClose }) {
           onCancel={() => setPendingDeleteTag(null)}
           width="min(500px, 100%)"
         />
+      ) : null}
+      {deleteFailure ? (
+        <AppNoticeDialog title="Tag not deleted" description={deleteFailure} onClose={() => setDeleteFailure('')} />
       ) : null}
     </>
   )

@@ -24,7 +24,7 @@ import { useState, useEffect, useRef, useId } from 'react'
 import { useFlash } from '../../lib/useFlash.js'
 import { api, saveBlob } from '../../lib/api.js'
 import {
-  Card, Button, Spinner, Input, PasswordInput, AppDialog, AppConfirmDialog,
+  Card, Button, Spinner, Input, PasswordInput, AppDialog, AppConfirmDialog, AppNoticeDialog,
   PasswordManagerUsername, Tooltip, getFormControlStyle, IconButton
 } from '../ui.jsx'
 import { useTransientTextEdit } from '../../lib/uiInteractions.js'
@@ -46,7 +46,9 @@ function isNameTaken(existingNames, label) {
 export function BackupRecipients({ onRecipientsChange }) {
   const [recipients, setRecipients] = useState([])
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const [error, setError] = useState('')   // the list could not be loaded
+  // A change made on a row that fails is told in a notice, since the row can be below the card's top.
+  const [rowFailure, setRowFailure] = useState('')
   const [pendingDeleteRecipient, setPendingDeleteRecipient] = useState(null)
   const [addOpen, setAddOpen] = useState(false)
   const [generateOpen, setGenerateOpen] = useState(false)
@@ -108,7 +110,7 @@ export function BackupRecipients({ onRecipientsChange }) {
       const updated = await api.updateBackupRecipient(recipient.id, { enabled: !recipient.enabled })
       setRecipients(prev => prev.map(item => item.id === recipient.id ? updated : item))
     } catch (err) {
-      setError(err.message || 'Failed to update recipient')
+      setRowFailure(err.message || 'Failed to update recipient')
     }
   }
 
@@ -118,7 +120,7 @@ export function BackupRecipients({ onRecipientsChange }) {
       await api.deleteBackupRecipient(recipient.id)
       setRecipients(prev => prev.filter(item => item.id !== recipient.id))
     } catch (err) {
-      setError(err.message || 'Failed to delete recipient')
+      setRowFailure(err.message || 'Failed to delete recipient')
     }
   }
 
@@ -188,9 +190,8 @@ export function BackupRecipients({ onRecipientsChange }) {
                     try {
                       const updated = await api.updateBackupRecipient(recipient.id, { label: next })
                       setRecipients(prev => prev.map(item => item.id === recipient.id ? updated : item))
-                      setError('')
                     } catch (err) {
-                      setError(err.message || 'Failed to update recipient')
+                      setRowFailure(err.message || 'Failed to update recipient')
                       throw err
                     }
                   }}
@@ -230,6 +231,9 @@ export function BackupRecipients({ onRecipientsChange }) {
           <Button variant="secondary" onClick={() => setGenerateOpen(true)}>Generate a key pair</Button>
         </div>
       </Card>
+      {rowFailure ? (
+        <AppNoticeDialog title="Backup key not changed" description={rowFailure} onClose={() => setRowFailure('')} />
+      ) : null}
     </>
   )
 }
@@ -286,6 +290,7 @@ function AddRecipientDialog({ existingNames, onAdded, onClose }) {
       title="Add a backup key"
       description="Paste or drop an RSA public key. The matching private key is what will read those backups back, so it has to be one you hold."
       onClose={onClose}
+      error={error}
       actions={<>
         <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
         <Button onClick={submit} disabled={saving || nameTaken || !label.trim() || !publicKey.trim()}>
@@ -347,7 +352,6 @@ function AddRecipientDialog({ existingNames, onAdded, onClose }) {
             style={{ ...inputStyle, minHeight: 120, resize: 'vertical', fontFamily: 'monospace', borderRadius: 10, lineHeight: 1.5 }}
           />
         )}
-        {error && <div style={{ fontSize: 13, color: 'var(--danger)' }}>{error}</div>}
       </div>
     </AppDialog>
   )
@@ -466,6 +470,7 @@ function GenerateKeypairDialog({ existingNames, onAdded, onClose }) {
       description={description}
       onClose={onClose}
       borderColor={generated ? 'var(--warning)' : 'var(--border)'}
+      error={error}
       actions={actions}
     >
       <div style={{ display: 'grid', gap: 12 }}>
@@ -547,7 +552,6 @@ function GenerateKeypairDialog({ existingNames, onAdded, onClose }) {
             </div>
           </div>
         )}
-        {error && <div style={{ fontSize: 13, color: 'var(--danger)' }}>{error}</div>}
       </div>
     </AppDialog>
   )

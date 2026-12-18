@@ -27,7 +27,7 @@ import { formatBytes } from '../../lib/storageFormat.js'
 import { formatTimestamp } from '../../lib/utils.js'
 import { StatusPill } from '../connections/ConnectionStatus.jsx'
 import { Subsection } from '../SectionListPage.jsx'
-import { Button, Card, LinkButton } from '../ui.jsx'
+import { AppNoticeDialog, Button, Card, LinkButton } from '../ui.jsx'
 import ImportStorageSection from '../settings/ImportStorageSection.jsx'
 
 const DATABASES = [
@@ -187,15 +187,17 @@ export default function DatabaseSection({ db, storage, onStorageChanged }) {
   const [repairing, setRepairing] = useState(false)
   const [compacting, setCompacting] = useState(false)
   const [freedMessage, setFreedMessage] = useState('')
-  const [actionError, setActionError] = useState('')
+  // A rebuild or compaction that fails is told in a notice. A line at the top of the section was out of
+  // view of the buttons, which sit in their own cards further down.
+  const [actionError, setActionError] = useState(null)   // { title, description }
 
   async function repair() {
     setRepairing(true)
-    setActionError('')
+    setActionError(null)
     try {
       setState(await api.repairDatabaseIndexes())
     } catch (err) {
-      setActionError(err?.message || 'The indexes could not be rebuilt.')
+      setActionError({ title: 'Indexes not rebuilt', description: err?.message || 'The indexes could not be rebuilt.' })
     } finally {
       setRepairing(false)
     }
@@ -203,7 +205,7 @@ export default function DatabaseSection({ db, storage, onStorageChanged }) {
 
   async function compact() {
     setCompacting(true)
-    setActionError('')
+    setActionError(null)
     setFreedMessage('')
     try {
       const result = await api.compactDatabase()
@@ -211,7 +213,7 @@ export default function DatabaseSection({ db, storage, onStorageChanged }) {
       setFreedMessage(result.freed_bytes ? `Gave back ${formatBytes(result.freed_bytes)}.` : 'Nothing was given back.')
       onStorageChanged?.()
     } catch (err) {
-      setActionError(err?.message || 'The database could not be compacted.')
+      setActionError({ title: 'Not compacted', description: err?.message || 'The database could not be compacted.' })
     } finally {
       setCompacting(false)
     }
@@ -226,7 +228,6 @@ export default function DatabaseSection({ db, storage, onStorageChanged }) {
   return (
     <div style={{ display: 'grid', gap: 18 }}>
       {error ? <div role="alert" style={{ fontSize: 13, color: 'var(--danger)' }}>{error}</div> : null}
-      {actionError ? <div role="alert" style={{ fontSize: 13, color: 'var(--danger)' }}>{actionError}</div> : null}
       {check ? (
         <Subsection title="Database Integrity">
           <Card style={{ padding: 0 }}>
@@ -274,6 +275,9 @@ export default function DatabaseSection({ db, storage, onStorageChanged }) {
         </div>
         <ImportStorageSection storage={storage} onChanged={() => { onStorageChanged?.(); db.load() }} />
       </Subsection>
+      {actionError ? (
+        <AppNoticeDialog title={actionError.title} description={actionError.description} onClose={() => setActionError(null)} />
+      ) : null}
     </div>
   )
 }

@@ -116,6 +116,7 @@ export default function DocumentViewerDialog({ document: doc, onClose, onDocumen
       onClose={onClose}
       title={doc.filename}
       width={920}
+      error={error}
       actions={editing ? (
         <>
           <Button variant="secondary" onClick={cancelEditing}>Cancel</Button>
@@ -149,9 +150,6 @@ export default function DocumentViewerDialog({ document: doc, onClose, onDocumen
         </>
       )}
     >
-      {error ? (
-        <div style={{ fontSize: 13, color: 'var(--danger)', marginBottom: 8 }}>{error}</div>
-      ) : null}
       {editing ? (
         <textarea
           aria-label="Document text"

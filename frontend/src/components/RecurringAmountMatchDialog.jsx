@@ -95,6 +95,7 @@ export default function RecurringAmountMatchDialog({ series, suggested = null, o
       description={series.display_name}
       onClose={onClose}
       width={460}
+      error={error}
       actions={(
         <>
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
@@ -159,9 +160,6 @@ export default function RecurringAmountMatchDialog({ series, suggested = null, o
         </div>
       ) : null}
 
-      {error ? (
-        <div style={{ marginTop: 12, fontSize: 12.5, color: 'var(--danger)' }}>{error}</div>
-      ) : null}
     </FloatingDialog>
   )
 }

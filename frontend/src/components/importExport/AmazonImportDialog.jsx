@@ -181,7 +181,10 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
   const [applyCategorization, setApplyCategorization] = useState(true)
   const [busy, setBusy] = useState(false)           // a mapping/category save in flight
   const [loading, setLoading] = useState(false)     // the import itself
-  const [error, setError] = useState('')
+  const [error, setError] = useState('')   // the files could not be read: pinned, so seen beside Import
+  // A change that fails is told in a notice. The import's own failure used to be a line at the foot of the
+  // form, and a card mapping or the category, saved as it is picked, had nowhere to say it failed at all.
+  const [failure, setFailure] = useState(null)   // { title, description }
   const fileInputRef = useRef(null)
 
   const loadAccounts = useCallback(
@@ -217,6 +220,7 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
   const rescan = useCallback((currentFiles, currentAccountId) => {
     if (!currentFiles.length) { setScan(null); return Promise.resolve() }
     setScanning(true)
+    setError('')
     return api.scanAmazonFiles(currentFiles, currentAccountId)
       .then(result => {
         setScan(result)
@@ -249,6 +253,8 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
       else body.funding_account_id = value
       await api.saveAmazonFundingSource(body)
       await rescan(files, accountId)
+    } catch (e) {
+      setFailure({ title: 'Card not mapped', description: e?.message || 'That card could not be mapped.' })
     } finally { setBusy(false) }
   }
   const createFundingAccount = async (instrument, name) => {
@@ -258,21 +264,27 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
       await loadAccounts()
       await api.saveAmazonFundingSource({ last4: instrument.last4, network: instrument.network || null, funding_account_id: created.id })
       await rescan(files, accountId)
+    } catch (e) {
+      setFailure({ title: 'Card not mapped', description: e?.message || 'The account could not be created for that card.' })
     } finally { setBusy(false) }
   }
 
   const chooseCategory = async (categoryId) => {
     if (!categoryId) return
     setBusy(true)
-    try { setFundingCategory(await api.setAmazonFundingCategory(categoryId)) } finally { setBusy(false) }
+    try {
+      setFundingCategory(await api.setAmazonFundingCategory(categoryId))
+    } catch (e) {
+      setFailure({ title: 'Category not saved', description: e?.message || 'That category could not be saved.' })
+    } finally { setBusy(false) }
   }
 
   const run = async () => {
-    setError(''); setLoading(true)
+    setFailure(null); setLoading(true)
     try {
       onImported(await api.importAmazon(files, accountId, applyCategorization))
     } catch (e) {
-      setError(e?.message || 'Import failed')
+      setFailure({ title: 'Not imported', description: e?.message || 'Import failed' })
     } finally {
       setLoading(false)
     }
@@ -299,6 +311,7 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
       help={<FeatureExplainer topic="amazon-funding-sources" placement="bottom-left" />}
       onClose={onClose}
       width="min(640px, 100%)"
+      error={error}
       actions={(
         <>
           <Button variant="secondary" onClick={onClose} disabled={loading}>Cancel</Button>
@@ -466,7 +479,9 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
         </div>
       </div>
 
-      {error ? <div style={{ marginTop: 14, color: 'var(--danger)', fontSize: 13 }}>{error}</div> : null}
+      {failure ? (
+        <AppNoticeDialog title={failure.title} description={failure.description} onClose={() => setFailure(null)} />
+      ) : null}
 
       <FileInput ref={fileInputRef} pickerId={PICKER_IDS.amazonImport} accept=".csv" multiple hidden
         onChange={e => { addFiles(e.target.files || []); e.target.value = '' }} />

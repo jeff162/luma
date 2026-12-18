@@ -3,6 +3,7 @@
 
 import { createPortal } from 'react-dom'
 import { useDetailPanelChrome, useRestorablePanelGeometry, DetailPanelShell } from './detailShared.jsx'
+import { DialogOutcome } from './ui.jsx'
 
 /*
  * A dialog the user works in while looking at the page: it floats without a backdrop, moves by its
@@ -12,6 +13,7 @@ import { useDetailPanelChrome, useRestorablePanelGeometry, DetailPanelShell } fr
  * It takes `AppDialog`'s props, so moving a dialog across is a change of component plus a `panelKey`:
  *   title, description, help, refresh  the header, laid out as AppDialog lays it out
  *   actions, footerAlign               the buttons, pinned under the body
+ *   error, status, outcome             an action's outcome, pinned above the buttons (`DialogOutcome`)
  *   bodyPadding, bodyStyle             the body, a grid with AppDialog's gap
  *   width                              the opening width in px; `height` (px) opens at a fixed height,
  *                                      and without it the dialog fits its content until resized
@@ -36,6 +38,9 @@ export default function FloatingDialog({
   children,
   actions = null,
   footerAlign = 'end',
+  error = null,
+  status = null,
+  outcome = null,
   onClose,
   width = 560,
   height = null,
@@ -72,6 +77,7 @@ export default function FloatingDialog({
       bodyPadding={0}
       footer={actions}
       footerAlign={footerAlign}
+      outcome={<DialogOutcome error={error} status={status}>{outcome}</DialogOutcome>}
     >
       <div style={{ padding: bodyPadding, display: 'grid', gap: 12, alignContent: 'start', ...bodyStyle }}>
         {children}

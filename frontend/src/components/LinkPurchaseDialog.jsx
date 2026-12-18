@@ -83,6 +83,7 @@ export default function LinkPurchaseDialog({ rows, onClose, onLinked }) {
       }
       onClose={onClose}
       width={560}
+      error={error}
       actions={
         <>
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
@@ -159,7 +160,6 @@ export default function LinkPurchaseDialog({ rows, onClose, onLinked }) {
             )}
           </div>
 
-          {error ? <div style={{ fontSize: 12.5, color: 'var(--danger)' }}>{error}</div> : null}
         </div>
       )}
     </FloatingDialog>

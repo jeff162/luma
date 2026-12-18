@@ -296,6 +296,7 @@ export default function SplitEditorDialog({ txn, categories, onAddCategory, onCl
       description={txn?.display_name || txn?.merchant_name || undefined}
       width={600}
       onClose={onClose}
+      error={error}
       actions={(
         <>
           {txn?.is_split ? (
@@ -545,7 +546,6 @@ export default function SplitEditorDialog({ txn, categories, onAddCategory, onCl
             )}
           </div>
 
-          {error ? <div style={{ color: 'var(--danger)', fontSize: 13 }}>{error}</div> : null}
         </div>
       )}
     </FloatingDialog>

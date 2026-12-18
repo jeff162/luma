@@ -353,6 +353,7 @@ export default function ReimbursementEditorDialog({
       onClose={onClose}
       width={620}
       footerAlign="between"
+      error={reimbursement ? error : null}
       actions={
         <>
           {/* Unpairing sits with the other actions rather than loose in the body, and apart from them:
@@ -522,7 +523,6 @@ export default function ReimbursementEditorDialog({
             </div>
           ) : null}
 
-          {error ? <div style={{ fontSize: 12.5, color: 'var(--danger)' }}>{error}</div> : null}
         </div>
       ) : null}
 

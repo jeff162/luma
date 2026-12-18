@@ -141,6 +141,7 @@ export default function PurchaseEditorDialog({ txnId, onClose, onSaved }) {
       }
       onClose={onClose}
       width={560}
+      error={purchase ? error : null}
       actions={
         <>
           <Button variant="secondary" onClick={onClose} disabled={saving}>{purchase ? 'Cancel' : 'Close'}</Button>
@@ -216,7 +217,6 @@ export default function PurchaseEditorDialog({ txnId, onClose, onSaved }) {
             >Ungroup this purchase</Button>
           </div>
 
-          {error ? <div style={{ fontSize: 12.5, color: 'var(--danger)' }}>{error}</div> : null}
         </div>
       ) : null}
 

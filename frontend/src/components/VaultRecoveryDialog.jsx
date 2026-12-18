@@ -36,7 +36,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFlash } from '../lib/useFlash.js'
-import { AppDialog, Button, Input, InsetPanel, PasswordInput, PasswordManagerUsername, SectionEyebrow, Spinner } from './ui.jsx'
+import { AppDialog, AppNoticeDialog, Button, Input, InsetPanel, PasswordInput, PasswordManagerUsername, SectionEyebrow, Spinner } from './ui.jsx'
 import { NEW_SECRET_PROPS, NO_AUTOFILL_PROPS, VAULT_PASSWORD_MANAGER_USERNAME } from '../lib/sensitiveFields.js'
 import { passphraseLimits, passphraseMeetsFloor, usePassphraseStrength } from '../lib/vaultPassphrase.js'
 import { useAppSession } from '../lib/AppSessionContext.jsx'
@@ -158,6 +158,10 @@ export function VaultRecoveryDialog({ onClose, onRecovered, onReset }) {
   const [reason, setReason] = useState('lost')
   const [confirmPhrase, setConfirmPhrase] = useState('')
   const [outcome, setOutcome] = useState(null)
+  // A request or a rebuild that fails is told in a notice: nothing on screen would lead anyone to expect it,
+  // and the button that ran it can be anywhere down this long dialog. A refused recovery code or a mismatch
+  // is the kind of thing that happens, so it goes in the pinned strip (`error`).
+  const [failure, setFailure] = useState(null)   // { title, description }
 
   const limits = passphraseLimits(session?.currentUser)
   const fitsFloor = value => passphraseMeetsFloor(value, limits)
@@ -200,25 +204,25 @@ export function VaultRecoveryDialog({ onClose, onRecovered, onReset }) {
 
   async function reenrol() {
     if (reenrolPassphrase !== reenrolConfirm) { setError('The passphrases do not match.'); return }
-    setBusy('reenrol'); setError('')
+    setBusy('reenrol'); setError(''); setFailure(null)
     try {
       await api.requestVaultReenrolment(reenrolPassphrase)
       setReenrolled(true)
     } catch (e) {
-      setError(e?.message || 'That request could not be made.')
+      setFailure({ title: 'Request not made', description: e?.message || 'That request could not be made.' })
     } finally {
       setBusy('')
     }
   }
 
   async function reset() {
-    setBusy('reset'); setError('')
+    setBusy('reset'); setError(''); setFailure(null)
     try {
       const result = await api.resetVault(reason, confirmPhrase)
       setOutcome(result)
       await onReset?.(result)
     } catch (e) {
-      setError(e?.message || 'The vault could not be reset.')
+      setFailure({ title: 'Vault not rebuilt', description: e?.message || 'The vault could not be reset.' })
     } finally {
       setBusy('')
     }
@@ -330,6 +334,7 @@ export function VaultRecoveryDialog({ onClose, onRecovered, onReset }) {
       onClose={onClose}
       width="min(560px, 100%)"
       actions={<Button variant="secondary" onClick={onClose}>Close</Button>}
+      error={error}
     >
       {preview === null && !error ? <Spinner /> : (
         <div style={{ display: 'grid', gap: 14 }}>
@@ -556,10 +561,16 @@ export function VaultRecoveryDialog({ onClose, onRecovered, onReset }) {
               </div>
             </Rung>
           )}
-
-          {error ? <div style={{ fontSize: 13, color: 'var(--danger)' }}>{error}</div> : null}
         </div>
       )}
+      {failure ? (
+        <AppNoticeDialog
+          title={failure.title}
+          description={failure.description}
+          onClose={() => setFailure(null)}
+          width="min(460px, 100%)"
+        />
+      ) : null}
     </AppDialog>
   )
 }

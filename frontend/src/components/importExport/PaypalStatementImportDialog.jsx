@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api.js'
 import { formatDateRange, monthLabel } from '../../lib/utils.js'
-import { AppDialog, Button, Input, Select, Spinner } from '../ui.jsx'
+import { AppDialog, AppNoticeDialog, Button, FieldIssue, Input, Select, Spinner } from '../ui.jsx'
 
 // PayPal monthly statements dropped on the importer: which PayPal account each belongs to, and the account
 // in the ledger its statements go into, then the import — one card per statement under the PayPal data
@@ -34,6 +34,7 @@ function AccountChoice({ group, remembered, options, owners, value, busy, onChan
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('PayPal')
   const [ownerId, setOwnerId] = useState('')
+  const [createError, setCreateError] = useState('')
   if (remembered) {
     return (
       <div style={{ fontSize: 13 }}>
@@ -42,8 +43,13 @@ function AccountChoice({ group, remembered, options, owners, value, busy, onChan
       </div>
     )
   }
+  // The refusal shows under the row it came from: with several PayPal accounts in the drop, the dialog's
+  // foot can be well below it.
   const submit = async () => {
-    if (await onCreate(name.trim(), ownerId || null)) setCreating(false)
+    setCreateError('')
+    const refusal = await onCreate(name.trim(), ownerId || null)
+    if (refusal) setCreateError(refusal)
+    else setCreating(false)
   }
   return (
     <div style={{ display: 'grid', gap: 8 }}>
@@ -67,9 +73,10 @@ function AccountChoice({ group, remembered, options, owners, value, busy, onChan
               options={[{ value: '', label: 'Owner…' }, ...owners.map(o => ({ value: o.id, label: o.name }))]} />
           ) : null}
           <Button onClick={submit} disabled={busy || !name.trim()}>Create</Button>
-          <Button variant="secondary" onClick={() => setCreating(false)}>Cancel</Button>
+          <Button variant="secondary" onClick={() => { setCreating(false); setCreateError('') }}>Cancel</Button>
         </div>
       ) : null}
+      {creating ? <FieldIssue>{createError}</FieldIssue> : null}
     </div>
   )
 }
@@ -103,7 +110,8 @@ export function PaypalStatementImportDialog({ files, accounts, onClose, onImport
   const [owners, setOwners] = useState([])
   const [assignments, setAssignments] = useState({})
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState('')   // the files could not be read
+  const [importFailure, setImportFailure] = useState('')
   const [result, setResult] = useState(null)
 
   useEffect(() => {
@@ -136,27 +144,27 @@ export function PaypalStatementImportDialog({ files, accounts, onClose, onImport
   const needed = groups.filter(g => g.statements.some(importable))
   const canImport = needed.length > 0 && needed.every(g => chosen(g)) && !busy
 
+  // Resolves to the reason it was refused, or null once the account exists.
   const createAccount = async (group, name, ownerId) => {
-    setBusy(true); setError('')
+    setBusy(true)
     try {
       const created = await api.createAccount({ name, type: 'paypal', ...(ownerId ? { owner_id: ownerId } : {}) })
       await onAccountsChanged?.()
       setAssignments(prev => ({ ...prev, [group.paypalAccountId]: created.id }))
-      return true
+      return null
     } catch (e) {
-      setError(e?.message || 'Could not create the account')
-      return false
+      return e?.message || 'Could not create the account'
     } finally { setBusy(false) }
   }
 
   const runImport = async () => {
-    setBusy(true); setError('')
+    setBusy(true); setImportFailure('')
     try {
       const body = Object.fromEntries(needed.map(g => [g.paypalAccountId, chosen(g)]))
       setResult(await api.importPaypalStatements(files, body))
       onImported?.()
     } catch (e) {
-      setError(e?.message || 'The import failed')
+      setImportFailure(e?.message || 'The import failed')
     } finally { setBusy(false) }
   }
 
@@ -169,6 +177,7 @@ export function PaypalStatementImportDialog({ files, accounts, onClose, onImport
       description={result ? null : 'Each statement becomes its own card under the PayPal data source. Transactions already in the ledger are recognized as duplicates and enriched with the statement’s detail.'}
       onClose={onClose}
       width="min(620px, 100%)"
+      error={error}
       actions={result ? (
         <Button onClick={onClose}>Done</Button>
       ) : (
@@ -217,7 +226,9 @@ export function PaypalStatementImportDialog({ files, accounts, onClose, onImport
           ) : null}
         </div>
       )}
-      {error ? <div role="alert" style={{ marginTop: 12, fontSize: 13, color: 'var(--danger, #ef4444)' }}>{error}</div> : null}
+      {importFailure ? (
+        <AppNoticeDialog title="Statements not imported" description={importFailure} onClose={() => setImportFailure('')} />
+      ) : null}
     </AppDialog>
   )
 }

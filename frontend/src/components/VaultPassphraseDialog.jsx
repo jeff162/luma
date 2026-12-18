@@ -210,6 +210,7 @@ export function VaultPassphraseDialog({ mode, onSubmit, onClose, onUnlockedByPas
       // z-index the dialog underneath would paint over the passphrase field.
       zIndex={1400}
       width="min(460px, 100%)"
+      error={error}
       actions={
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
@@ -311,7 +312,6 @@ export function VaultPassphraseDialog({ mode, onSubmit, onClose, onUnlockedByPas
             hard to guess — several unrelated words work well.
           </p>
         ) : null}
-        {error ? <div style={{ fontSize: 13, color: '#dc2626' }}>{error}</div> : null}
       </div>
     </AppDialog>
   )

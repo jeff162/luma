@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { formatTimestamp } from '../lib/utils.js'
 import DocumentViewerDialog from './DocumentViewerDialog.jsx'
-import { Button } from './ui.jsx'
+import { AppNoticeDialog, Button } from './ui.jsx'
 import FloatingDialog from './FloatingDialog.jsx'
 
 /*
@@ -47,7 +48,6 @@ export default function StoredDocumentPicker({ documents, onAttach, onClose }) {
         width={560}
         actions={<Button variant="secondary" onClick={onClose}>Cancel</Button>}
       >
-        {error ? <div style={{ fontSize: 13, color: 'var(--danger)' }}>{error}</div> : null}
         <div style={{ display: 'grid', gap: 4 }}>
           {documents.map(doc => (
             <div
@@ -78,6 +78,11 @@ export default function StoredDocumentPicker({ documents, onAttach, onClose }) {
         </div>
       </FloatingDialog>
       {viewing ? <DocumentViewerDialog document={viewing} onClose={() => setViewing(null)} /> : null}
+      {/* A notice, because the Attach pressed can be far down the list, below where a line would go. */}
+      {error ? createPortal(
+        <AppNoticeDialog title="Not attached" description={error} onClose={() => setError(null)} />,
+        document.body,
+      ) : null}
     </>
   )
 }
