@@ -89,8 +89,6 @@ delete (`handleDeleteLocalProfile`, whose confirm closes first). The chooser has
 
 - Saved filters (`FilterBar.jsx`): applying one can do nothing; "Replace with current" and Delete are
   quiet, so the list snaps back with no reason.
-- Lock vault (`VaultGateContext.jsx` `lockVault`): quiet; the vault stays unlocked and nothing says so.
-  A security control, so first among these.
 - Balance discrepancy dismiss and "Disable reconciliation check" (`BalanceDiscrepancies.jsx`), and
   history-flag dismiss (`useHistoryFlagRemedies.jsx`): quiet.
 - Link marker on a ledger row (`TransactionRow.jsx` `openLinkedTransaction`): the click does nothing.
@@ -101,7 +99,7 @@ delete (`handleDeleteLocalProfile`, whose confirm closes first). The chooser has
 
 Background or best-effort work, where saying nothing is right: preference saves (sort, look-back, column
 layout, collapsed filters), cache warming, `markTasksVisited`, error-log acknowledge, client failure
-logging, the Plaid error report, list reloads after a successful write, the auto-scan on page entry, and
+logging, the Plaid error report, locking the vault (the server locks it minutes later regardless), list reloads after a successful write, the auto-scan on page entry, and
 the backup-history cleanup inside a path that already reports.
 
 Borderline, to decide: the welcome screen's hints and update-check choices (`App.jsx`, saved with

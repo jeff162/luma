@@ -59,9 +59,9 @@ published to the internet does not.
 - **The server is trusted, and the crypto runs server-side.** The unlock secret reaches the backend,
   which derives the KEK, unseals the DEK and uses it. This defends **theft of the data at rest**, not a
   compromised *running* host — someone who owns the box can read the ledger off disk anyway. **What is
-  given up is more than the ledger, though:** while a user is unlocked the DEK sits in process memory, on
-  a sliding idle window sized for a working day, so an attacker on the box reaches the provider
-  credentials too. No passphrase floor defends that.
+  given up is more than the ledger, though:** while a user is unlocked the DEK sits in process memory, so an
+  attacker on the box reaches the provider credentials too. No passphrase floor defends that; what bounds
+  it is how briefly the vault is open (*An unlock lasts one task*).
 - **The app reads and writes only its own data directory, with one declared exception**: a watched import
   folder (*Reading and deleting outside the data directory*).
 - **The backend is assumed not to be public-internet facing.** If an operator exposes it, the app
@@ -332,6 +332,23 @@ the authority to add a passkey of their own to the owner's slot. With sign-in on
 stolen app password reach the vault while its owner was unlocked elsewhere. The unlock cache and the proof
 stamp are therefore keyed by user *and* sign-in session id.
 
+**An unlock lasts one task, and the server ends it.** The key leaves memory after
+`UNLOCK_TTL_SECONDS` (five minutes) without being used, whether or not anyone asks for it again, so an
+abandoned session does not leave it there until a restart. Closing Vault settings and signing out drop it
+sooner, but those are requests from a browser, which can fail or never be sent, so nothing rests on them.
+Three rules keep the window honest:
+
+- **Only using the key extends it.** Asking whether the vault is open (`is_unlocked`) does not, or a page
+  that shows the state would keep it open.
+- **A running sync holds the unlock until it finishes** (`unlock_held`), through a lock as well as the idle
+  window, since one pull can outlast it between two credentials. A revocation or a rotation still reaches
+  inside.
+- **A gate in front of something that cannot be repeated restarts the window** (`extend_unlock`), so the
+  vault cannot lock between spending a single-use token and storing what it bought.
+
+Because the vault is usually locked, a refused request (423) asks for the unlock and then sends the same
+request again; work the user has already done is never dropped for it.
+
 **A session is a row the server can delete, not only a cookie it can verify.** A signature says only that
 the server once issued the cookie, so without a stored row a copy taken earlier stays good whatever its
 owner does (`services/sign_in_sessions.py`). **The row holds a SHA-256 of the id, never the id**: unless
@@ -523,8 +540,8 @@ into **durable, independent** access that survives lock and the owner's own atte
   a passphrase below the floor starts no proof window.
 - **Removals need the same gate as additions.** Stripping every passkey and the recovery code grants
   nothing, but it leaves the owner one forgotten passphrase from rebuilding every connection.
-- **Proof has a life** (`PROOF_TTL_SECONDS`, minutes rather than the unlock's working day), because a secret demanded at every boundary
-  gets answered by choosing a shorter one.
+- **Proof has a life** (`PROOF_TTL_SECONDS`), because a secret demanded at every boundary gets answered by
+  choosing a shorter one.
 - **The stamp belongs to the session that presented the secret**, exactly like the unlock.
 - **The stamp is absolute, not sliding.** The unlock cache's TTL slides on every read, so a proof riding
   on it would be renewed by ordinary decryption and never expire.

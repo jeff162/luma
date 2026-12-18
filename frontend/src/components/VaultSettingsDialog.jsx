@@ -3,14 +3,13 @@
 
 // Managing the credential vault itself, as opposed to opening it.
 //
-// The Connections strip keeps only what someone reaches for constantly — unlock, lock — because those
-// are the whole interaction on a single-user install. Everything here is occasional and consequential:
-// adding an unlock method, letting another household member in, replacing the workspace key. Putting
-// them on the strip would have made a row of five buttons where four are almost never the one wanted.
+// Everything here is occasional and consequential: adding an unlock method, letting another household
+// member in, replacing the workspace key.
 //
-// Opens only while the vault is unlocked, and that is not a styling decision: approving someone and
-// rotating the key both need the key in hand, and removing an unlock method should not be possible from
-// a session that could not prove it holds one.
+// Its host unlocks the vault to open it and locks the vault when it closes, because approving someone and
+// rotating the key both need the key in hand. The vault can still lock underneath it, on the server's idle
+// timeout, so every action that is refused for that asks for the unlock and then finishes: what was typed or
+// chosen is never lost to it.
 
 import { useCallback, useEffect, useState } from 'react'
 import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, Input, SectionEyebrow, Spinner } from './ui.jsx'
@@ -179,6 +178,22 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
     }
   }
 
+  // For an action that needs the vault open but no recent proof. `done` takes its confirmation down, which
+  // stays up under the unlock prompt so that backing out of the prompt returns to the decision.
+  async function runUnlocked(key, action, done) {
+    let locked = false
+    await run(key, async () => {
+      try {
+        await action()
+      } catch (e) {
+        if (e?.status !== 423) throw e
+        locked = true
+      }
+    })
+    if (locked) setProofPending({ action: () => runUnlocked(key, action, done), mode: 'unlock' })
+    else done()
+  }
+
   const availability = passkeyAvailability(passkeyParams)
 
   // The tail of a successful proof, shared by both ways of giving one. The session is refreshed first so
@@ -228,11 +243,13 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
   // and run it once the secret is given, so the click the user already made is honoured instead of
   // becoming an error string whose remedy they have to work out and repeat by hand.
   async function runWithProof(key, action, successMessage) {
-    const attempt = () => run(key, action, successMessage, { rethrow: true })
+    // The held run reports its own failure: the prompt that started it is gone by then, so a throw would
+    // reach nobody.
+    const attempt = () => run(key, action, successMessage)
     const needed = neededSecret()
     if (needed) { setProofPending({ action: attempt, mode: needed }); return }
     try {
-      await attempt()
+      await run(key, action, successMessage, { rethrow: true })
     } catch (e) {
       if (e?.detail?.code === 'proof_required') { setProofPending({ action: attempt, mode: 'confirm' }); return }
       if (e?.status === 423) { setProofPending({ action: attempt, mode: 'unlock' }); return }
@@ -270,11 +287,26 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
         })
         return
       }
+      await savePasskey(result)
+    } catch (e) {
+      setFailure({ title: 'Passkey not added', description: e?.message || 'That authenticator could not be registered.' })
+    } finally {
+      setBusy('')
+    }
+  }
+
+  // Apart from the ceremony so that a refusal for a missing secret sends the same passkey again. Repeating
+  // the ceremony would leave the first one on the device, saved nowhere.
+  async function savePasskey(result) {
+    setBusy('add-passkey')
+    try {
       try {
         await api.registerVaultPasskey(result)
       } catch (e) {
-        if (e?.detail?.code === 'proof_required') { setProofPending({ action: addPasskeyProved, mode: 'confirm' }); return }
-        throw e
+        const mode = e?.detail?.code === 'proof_required' ? 'confirm' : e?.status === 423 ? 'unlock' : null
+        if (!mode) throw e
+        setProofPending({ action: () => savePasskey(result), mode })
+        return
       }
       // Cleared only here, on the far side of the save: the label is the user's typing, and wiping it on
       // a failed attempt would take their input away along with the thing it was for.
@@ -590,8 +622,8 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
           confirmDisabled={busy === 'reissue'}
           cancelDisabled={busy === 'reissue'}
           onConfirm={async () => {
-            await run('reissue', async () => setReissueResult(await api.reissueVaultCredentials()))
-            setConfirmingReissue(false)
+            await runUnlocked('reissue', async () => setReissueResult(await api.reissueVaultCredentials()),
+              () => setConfirmingReissue(false))
           }}
           onCancel={() => setConfirmingReissue(false)}
         />
@@ -627,11 +659,8 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
           confirmDisabled={busy === 'rotate' || !rotateReason}
           cancelDisabled={busy === 'rotate'}
           onConfirm={async () => {
-            let result = null
-            await run('rotate', async () => { result = await api.rotateVault(rotateReason) })
-            setConfirmingRotate(false)
-            setRotateReason(null)
-            if (result) setRotateResult(result)
+            await runUnlocked('rotate', async () => setRotateResult(await api.rotateVault(rotateReason)),
+              () => { setConfirmingRotate(false); setRotateReason(null) })
           }}
           onCancel={() => { setConfirmingRotate(false); setRotateReason(null) }}
         >

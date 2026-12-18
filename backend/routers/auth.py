@@ -763,12 +763,8 @@ def change_own_password(body: OwnPasswordChangeRequest, request: Request):
 def logout(request: Request):
     session = request.scope.get("session")
     if session is not None:
-        # Drop any unlocked vault DEK for this identity so logging out re-locks the vault.
-        user_id = session.get("user_id")
-        if user_id:
-            crypto_service.lock(user_id)
         # Ends the session on the server as well as in this browser, so a copy of the cookie taken
-        # earlier stops working too.
+        # earlier stops working too, and locks the vault it had open.
         sign_in_sessions.end(session)
     return {"ok": True}
 

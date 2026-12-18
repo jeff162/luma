@@ -20,7 +20,8 @@ every copy of the cookie at once. Rows are deleted:
 - by `create_sign_in_session`, for any left idle past the cookie's own lifetime.
 
 The id is also what the vault's unlock cache is keyed by (`crypto_service` → the unlock cache), so an
-unlock belongs to one browser session and ends with it.
+unlock belongs to one browser session and ends with it. `end` drops the key at once; a row deleted another
+way leaves one nothing can reach, which goes when its idle window closes.
 
 **One place starts a session**, `start`, which every sign-in path calls. A session without an id is
 treated as signed out: a cookie carrying a user but no registered id cannot be told apart from a forged
@@ -31,6 +32,7 @@ import hashlib
 import secrets
 
 from backend.db import control_database
+from backend.services import crypto_service
 
 # The session cookie's lifetime, and the idle time after which a row stops being honoured. Starlette
 # re-signs the cookie on every response, so both are measured from last use rather than from sign-in.
@@ -68,9 +70,11 @@ def start(session: dict, user_id: str, *, pwless: bool = False) -> None:
 
 
 def end(session: dict) -> None:
-    """Sign this browser out: delete its row, so every copy of the cookie stops working, and clear it."""
+    """Sign this browser out: delete its row, so every copy of the cookie stops working, drop what it had
+    unlocked, and clear it."""
     session_id = session.get(SESSION_ID_KEY)
     if session_id:
+        crypto_service.lock_session(session_id)
         control_database.delete_sign_in_session(_digest(session_id))
     session.clear()
 

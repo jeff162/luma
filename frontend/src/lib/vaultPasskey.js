@@ -24,6 +24,7 @@
 // creation costs nothing where it is unsupported (the field is ignored, and the fallback still runs), and
 // removes a prompt where it is not.
 
+import { localStore } from './browserStorage.js'
 import { api } from './api.js'
 import { decodeBase64, encodeBase64, encodeBase64Url } from './base64url.js'
 import { passkeyAnswersHere } from './passkeyHost.js'
@@ -241,6 +242,18 @@ export const __testing = { b64 }
 // the ceremony the user asked for is already on screen, and nothing has gone wrong for them to read.
 let unlockInFlight = false
 
+// Which secret last opened the vault in this browser. A prompt goes straight to the passkey only where one
+// worked last time: the account's passkeys are known to the server, but not whether this device holds one.
+const OPENED_WITH_KEY = 'vault.openedWith'
+
+export function noteVaultOpenedWith(method) {
+  localStore.set(OPENED_WITH_KEY, method)
+}
+
+export function passkeyOpenedVaultLast() {
+  return localStore.get(OPENED_WITH_KEY) === 'passkey'
+}
+
 export async function runVaultPasskeyUnlock() {
   if (unlockInFlight) return { ok: false, reason: 'in_progress', message: '' }
   unlockInFlight = true
@@ -257,6 +270,7 @@ export async function runVaultPasskeyUnlock() {
       }
     }
     const resp = await api.unlockVaultWithPasskey(result.credentialId, result.prfOutput)
+    noteVaultOpenedWith('passkey')
     return { ok: true, user: resp?.user || null }
   } catch (e) {
     return { ok: false, reason: 'failed', message: e?.message || 'The vault stayed locked.' }

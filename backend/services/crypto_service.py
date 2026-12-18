@@ -55,6 +55,7 @@ import os
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable
@@ -86,14 +87,16 @@ ARGON2_MEMORY_KIB = 64 * 1024
 
 DEK_BYTES = 32  # AES-256
 
-# Idle auto-lock: an unlocked DEK is dropped from the cache after this long without use. Sized to a
-# working day so "first sync of the day" costs one unlock and later syncs reuse it; a backend restart
-# also drops it (re-unlock required). Sliding — each use pushes the deadline out.
-UNLOCK_TTL_SECONDS = 8 * 60 * 60
+# Idle auto-lock: an unlocked DEK is dropped from memory after this long without use. Long enough for one
+# sitting (a sync's repeated requests, a bank's sign-in, a few changes in Vault settings) and no longer,
+# because the vault is opened for a task rather than for the day. Sliding: each use of the key pushes the
+# deadline out, and asking whether the vault is open does not. An operation that can outlast it holds the
+# unlock (`unlock_held`).
+UNLOCK_TTL_SECONDS = 5 * 60
 
 # How long a freshly presented unlock secret keeps authorizing *changes to the unlock methods
-# themselves* — adding a passkey, minting a recovery code, writing a passphrase slot. Deliberately far
-# shorter than the unlock above, and deliberately NOT sliding: see `_stamp_proof`.
+# themselves* — adding a passkey, minting a recovery code, writing a passphrase slot. Deliberately NOT
+# sliding, unlike the unlock above, which a long sync can keep open: see `_stamp_proof`.
 #
 # Five minutes covers a run of related actions in one sitting (unlock, open Vault settings, add a
 # passkey) without ever asking twice, while leaving an unattended session closed. The alternative
@@ -284,6 +287,9 @@ def _sealed_dek_aad(user_id: str, slot_id: str) -> bytes:
 # outgoing key must stay readable until the last ciphertext has been rewritten — see `rotate_dek`.
 # Encryption always uses the first; decryption tries them in order.
 
+# An entry leaves memory when it expires rather than when it is next read, because a session that has ended
+# never reads it again: `_sweep` runs on a timer set for the earliest deadline.
+
 _vault_scope: ContextVar[str | None] = ContextVar("luma_vault_scope", default=None)
 
 
@@ -302,24 +308,66 @@ def _cache_key(user_id: str) -> tuple[str, str | None]:
 
 _unlock_lock = threading.Lock()
 _unlocked: dict[tuple[str, str | None], dict] = {}
+# How many running operations hold each entry, and, inside one, which entries it holds (`unlock_held`).
+_holds: dict[tuple[str, str | None], int] = {}
+_holding: ContextVar[frozenset] = ContextVar("vault_unlocks_held", default=frozenset())
+_sweep_timer: threading.Timer | None = None
+
+
+def _schedule_sweep() -> None:
+    """Arrange for the next expiry to be acted on. Called with `_unlock_lock` held.
+
+    One timer at a time: a deadline pushed out after it was set costs a sweep that finds nothing and sets
+    the next one."""
+    global _sweep_timer
+    deadlines = [entry["expires_at"] for key, entry in _unlocked.items() if not _holds.get(key)]
+    if _sweep_timer is not None or not deadlines:
+        return
+    _sweep_timer = threading.Timer(max(0.0, min(deadlines) - time.monotonic()) + 0.1, _sweep)
+    _sweep_timer.daemon = True
+    _sweep_timer.start()
+
+
+def _sweep() -> None:
+    """Drop every expired unlock nothing is using."""
+    global _sweep_timer
+    with _unlock_lock:
+        _sweep_timer = None
+        now = time.monotonic()
+        for key in [k for k, entry in _unlocked.items() if not _holds.get(k) and entry["expires_at"] < now]:
+            del _unlocked[key]
+        _schedule_sweep()
+
+
+def _live_entry(key: tuple[str, str | None]) -> dict | None:
+    """The entry if it is usable from here. Called with `_unlock_lock` held.
+
+    A held entry has not been idle, so it does not expire; one that was locked while held is usable only by
+    the operation holding it."""
+    entry = _unlocked.get(key)
+    if entry is None or key in _holding.get():
+        return entry
+    if entry["locked"] or (not _holds.get(key) and entry["expires_at"] < time.monotonic()):
+        return None
+    return entry
 
 
 def _cache_put(user_id: str, deks: bytes | list[bytes]) -> None:
     keys = [deks] if isinstance(deks, bytes) else [d for d in deks if d]
     with _unlock_lock:
-        _unlocked[_cache_key(user_id)] = {"deks": keys, "expires_at": time.monotonic() + UNLOCK_TTL_SECONDS}
+        _unlocked[_cache_key(user_id)] = {
+            "deks": keys, "expires_at": time.monotonic() + UNLOCK_TTL_SECONDS, "locked": False,
+        }
+        _schedule_sweep()
 
 
 def _cache_get_all(user_id: str) -> list[bytes] | None:
-    key = _cache_key(user_id)
+    """The keys, for use: reading them restarts the idle window."""
     with _unlock_lock:
-        entry = _unlocked.get(key)
-        if not entry:
+        entry = _live_entry(_cache_key(user_id))
+        if entry is None:
             return None
-        if entry["expires_at"] < time.monotonic():
-            _unlocked.pop(key, None)
-            return None
-        entry["expires_at"] = time.monotonic() + UNLOCK_TTL_SECONDS  # sliding idle window
+        entry["expires_at"] = time.monotonic() + UNLOCK_TTL_SECONDS
         return list(entry["deks"])
 
 
@@ -328,12 +376,60 @@ def _cache_get(user_id: str) -> bytes | None:
     return keys[0] if keys else None
 
 
-def lock(user_id: str) -> None:
-    """Drop this session's unlocked DEK and proof for the user (sign-out, an explicit lock)."""
+@contextmanager
+def unlock_held(user_id: str):
+    """Keep this session's unlock usable until the block ends, however long that takes.
+
+    For an operation that reads the key again and again with slow provider calls between (a sync). Inside the
+    block neither the idle window nor `lock` takes the key away, so closing Vault settings or signing out
+    does not fail the connections a sync has yet to reach; everything else in the session sees the lock at
+    once, and the key is dropped when the block ends. A change to someone's access still reaches inside
+    (`lock_everywhere`, a rotation). A locked vault is not opened: the block runs and meets `VaultLocked`."""
     key = _cache_key(user_id)
     with _unlock_lock:
+        held = _live_entry(key) is not None
+        if held:
+            _holds[key] = _holds.get(key, 0) + 1
+    if not held:
+        yield
+        return
+    token = _holding.set(_holding.get() | {key})
+    try:
+        yield
+    finally:
+        _holding.reset(token)
+        with _unlock_lock:
+            _holds[key] -= 1
+            if not _holds[key]:
+                del _holds[key]
+                entry = _unlocked.get(key)
+                if entry and entry["locked"]:
+                    del _unlocked[key]
+                elif entry:
+                    entry["expires_at"] = time.monotonic() + UNLOCK_TTL_SECONDS
+                _schedule_sweep()
+
+
+def _lock_key(key: tuple[str, str | None]) -> None:
+    """Called with `_unlock_lock` held."""
+    _proved_at.pop(key, None)
+    if key in _unlocked and _holds.get(key):
+        _unlocked[key]["locked"] = True
+    else:
         _unlocked.pop(key, None)
-        _proved_at.pop(key, None)
+
+
+def lock(user_id: str) -> None:
+    """Drop this session's unlocked DEK and proof for the user."""
+    with _unlock_lock:
+        _lock_key(_cache_key(user_id))
+
+
+def lock_session(scope: str | None) -> None:
+    """Drop whatever a browser session had unlocked, for when the session itself ends."""
+    with _unlock_lock:
+        for key in {k for k in (*_unlocked, *_proved_at) if k[1] == scope}:
+            _lock_key(key)
 
 
 def lock_everywhere(user_id: str) -> None:
@@ -548,7 +644,18 @@ def user_passkey_slots(user_id: str) -> list[dict]:
 
 
 def is_unlocked(user_id: str) -> bool:
-    return _cache_get(user_id) is not None
+    """Whether the vault is open here. Reporting only: it does not restart the idle window, so a page that
+    shows the vault's state cannot keep it open. A gate in front of work uses `extend_unlock`."""
+    with _unlock_lock:
+        return _live_entry(_cache_key(user_id)) is not None
+
+
+def extend_unlock(user_id: str) -> bool:
+    """Whether the vault is open here, restarting the idle window if it is.
+
+    For the check in front of an operation that reaches the key only at its end, after something that cannot
+    be repeated (a single-use token spent at a provider), so the vault cannot lock in between."""
+    return _cache_get_all(user_id) is not None
 
 
 def ready_for_production() -> bool:

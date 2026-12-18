@@ -16,9 +16,10 @@
 // **The flags are derived, not fetched.** `currentUser` already carries the whole vault state
 // (`vault_configured`, `vault_unlocked`, and the rest), and the session owns it, so a second copy polled
 // here could only disagree with it. Staleness is expected rather than polled against: the server drops
-// the key on restart and on its idle timeout, so "unlocked" is always a cached answer — which is what the
-// gate's `force` option and every call site's 423 retry are for. `adoptVaultState` is the one concession,
-// and it adds no fetch of its own: a page that read auth status for its own reasons can hand the answer
+// the key on restart and after a few idle minutes, so a cached "unlocked" is usually wrong by the next
+// action. `ensureVault` therefore asks the server before believing it, and the gate's `force` option and
+// every call site's 423 retry cover a key dropped between that answer and the work. `adoptVaultState` adds
+// no fetch of its own: a page that read auth status for its own reasons can hand the answer
 // over, so a surface that *displays* the vault state self-corrects without a timer.
 //
 // The change-passphrase dialog lives here too, though it is not a gate — nothing awaits it, and it rewraps
@@ -26,8 +27,7 @@
 // Vault settings on the Connections tab, and the Backup section, whose credentials wait on a passphrase
 // that fails the strength rule.
 //
-// What deliberately stays with the Connections tab: the vault *strip* (a configuration surface) and the
-// strip's own passkey button, whose refusal is reported as a page notice rather than inline in a dialog.
+// What deliberately stays with the Connections tab is the vault *strip*, a configuration surface.
 
 import { createContext, useCallback, useContext, useMemo, useState } from 'react'
 import { api } from '../lib/api.js'
@@ -75,7 +75,7 @@ export const UNPROTECTED_VAULT_NOTICE = {
 export function VaultGateProvider({ children }) {
   const { currentUser, setCurrentUser, linkProtected = true } = useAppSession()
   const vault = useMemo(() => vaultFlags(currentUser), [currentUser])
-  const { mode, offerPasskey, closeVault, openVault: promptVault, ensureVault: promptIfLocked } = useVaultGate(vault)
+  const { mode, closeVault, openVault: promptVault, ensureVault: promptIfLocked } = useVaultGate(vault)
   const [notice, setNotice] = useState(null)
 
   // Every way of asking for a vault secret passes through these two, so an unprotected link is turned
@@ -85,11 +85,6 @@ export function VaultGateProvider({ children }) {
     setNotice(UNPROTECTED_VAULT_NOTICE)
     return Promise.resolve(false)
   }, [promptVault, linkProtected])
-  const ensureVault = useCallback((options) => {
-    if (linkProtected) return promptIfLocked(options)
-    setNotice(UNPROTECTED_VAULT_NOTICE)
-    return Promise.resolve(false)
-  }, [promptIfLocked, linkProtected])
   // Held apart from the gate's own mode on purpose: the gate exists to make a blocked action resume once
   // the vault opens, and nothing is waiting on a passphrase change. Sharing its state would give the
   // change dialog a waiter to settle and let a change resolve some unrelated pending action as "unlocked".
@@ -114,14 +109,33 @@ export function VaultGateProvider({ children }) {
     })
   }, [setCurrentUser])
 
-  // Re-read the session's vault state from the server. Used after an operation whose result the response
-  // does not carry (locking), rather than on a schedule: see the note above on why staleness is handled
-  // at the point of failure instead of polled for.
-  const refreshVault = useCallback(async () => {
-    const status = await api.getAuthStatus().catch(() => null)
-    if (status?.user) setCurrentUser?.(status.user)
-    return status
-  }, [setCurrentUser])
+  const ensureVault = useCallback(async ({ force = false } = {}) => {
+    if (!linkProtected) {
+      setNotice(UNPROTECTED_VAULT_NOTICE)
+      return false
+    }
+    let locked = force
+    if (!locked && vault.unlocked) {
+      const status = await api.getAuthStatus().catch(() => null)
+      adoptVaultState(status?.user)
+      locked = !!status?.user && !status.user.vault_unlocked
+    }
+    return promptIfLocked({ force: locked })
+  }, [adoptVaultState, linkProtected, promptIfLocked, vault.unlocked])
+
+  // Make a request that needs the vault, and if the vault has locked by the time it lands, ask for it to be
+  // opened and make the same request again. For a request carrying something the user would otherwise have to
+  // do over. A declined prompt throws the refusal. `beforePrompt` clears anything covering the prompt.
+  const withVaultOpen = useCallback(async (request, beforePrompt) => {
+    try {
+      return await request()
+    } catch (e) {
+      if (e?.status !== 423) throw e
+      beforePrompt?.()
+      if (!(await ensureVault({ force: true }))) throw e
+      return request()
+    }
+  }, [ensureVault])
 
   // The dialog is dismissed only after the session's user has been replaced, so whatever action was
   // waiting on the gate resumes against the state the unlock actually produced.
@@ -170,21 +184,23 @@ export function VaultGateProvider({ children }) {
     await completePassphraseChange(resp?.user)
   }, [completePassphraseChange])
 
+  // A failure is not reported: the server locks by itself minutes later, which is what the lock rests on,
+  // and nobody can do more about it than that.
   const lockVault = useCallback(async () => {
-    await api.lockVault().catch(() => {})
-    await refreshVault()
-  }, [refreshVault])
+    const resp = await api.lockVault().catch(() => null)
+    adoptVaultState(resp?.user)
+  }, [adoptVaultState])
 
   const value = useMemo(() => ({
-    vault, mode, offerPasskey, ensureVault, openVault, closeVault,
-    submitVault, adoptPasskeyUnlock, adoptVaultState, lockVault, refreshVault,
+    vault, mode, ensureVault, withVaultOpen, openVault, closeVault,
+    submitVault, adoptPasskeyUnlock, adoptVaultState, lockVault,
     changingPassphrase,
     changePassphrase: () => (linkProtected ? setChangingPassphrase(true) : setNotice(UNPROTECTED_VAULT_NOTICE)),
     linkProtected, refuseUnprotected: () => setNotice(UNPROTECTED_VAULT_NOTICE),
     submitPassphraseChange, completePassphraseChange, closePassphraseChange: () => setChangingPassphrase(false),
     notice, dismissNotice: () => setNotice(null),
-  }), [vault, mode, offerPasskey, ensureVault, openVault, closeVault,
-    submitVault, adoptPasskeyUnlock, adoptVaultState, lockVault, refreshVault,
+  }), [vault, mode, ensureVault, withVaultOpen, openVault, closeVault,
+    submitVault, adoptPasskeyUnlock, adoptVaultState, lockVault,
     changingPassphrase, submitPassphraseChange, completePassphraseChange, notice, linkProtected])
 
   return <VaultGateContext.Provider value={value}>{children}</VaultGateContext.Provider>
@@ -196,7 +212,7 @@ export function VaultGateProvider({ children }) {
 // only after the user has committed, and backing out of the prompt returns to that decision).
 export function VaultGateRenderer() {
   const {
-    mode, offerPasskey, submitVault, adoptPasskeyUnlock, closeVault, notice, dismissNotice,
+    mode, submitVault, adoptPasskeyUnlock, closeVault, notice, dismissNotice,
     changingPassphrase, submitPassphraseChange, completePassphraseChange, closePassphraseChange,
   } = useVaultGateContext()
   return (
@@ -212,12 +228,13 @@ export function VaultGateRenderer() {
         <VaultPassphraseDialog
           mode={mode}
           onSubmit={submitVault}
-          onUnlockedByPasskey={offerPasskey ? adoptPasskeyUnlock : undefined}
+          onUnlockedByPasskey={adoptPasskeyUnlock}
           onClose={() => closeVault(false)}
         />
       ) : null}
       {notice ? (
-        <AppNoticeDialog title={notice.title} description={notice.description} onClose={dismissNotice} />
+        // On the passphrase dialog's layer, since it answers one raised over Vault settings.
+        <AppNoticeDialog title={notice.title} description={notice.description} onClose={dismissNotice} zIndex={1400} />
       ) : null}
     </>
   )

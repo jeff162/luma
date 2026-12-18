@@ -340,16 +340,16 @@ export function VaultRecoveryDialog({ onClose, onRecovered, onReset }) {
         <div style={{ display: 'grid', gap: 14 }}>
 
           {/* 0 — free and immediate, and the one a user in this dialog has most likely forgotten: they
-              came here thinking about a passphrase, and a passkey opens the vault from a different
-              button entirely. */}
+              came here thinking about a passphrase. */}
           {passkeys.length > 0 ? (
             <Rung title="You have a passkey for this vault">
               <p style={{ fontSize: 13, margin: 0, lineHeight: 1.5 }}>
                 {passkeys.length === 1 && passkeys[0].label
                   ? `“${passkeys[0].label}” also opens this vault.`
                   : 'A registered passkey also opens this vault.'}{' '}
-                Close this and use <strong>Unlock with a passkey</strong> — the passphrase is only one of
-                your ways in, and nothing here is needed if a passkey still works.
+                Close this, open <strong>Vault settings</strong> and choose <strong>Unlock with a
+                passkey</strong> — the passphrase is only one of your ways in, and nothing here is needed
+                if a passkey still works.
               </p>
             </Rung>
           ) : null}

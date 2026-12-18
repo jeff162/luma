@@ -13,8 +13,10 @@ service-level cases name their sessions directly, since what they pin is which s
 
 from __future__ import annotations
 
+import time
 import unittest
 from contextlib import contextmanager
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
@@ -158,6 +160,73 @@ class SessionReachTests(unittest.TestCase):
         self.assertFalse(self._unlocked_in("bob-phone", self.bob))
         with self._session("bob-phone"):
             self.assertEqual(len(cs.unlock(self.bob, self.BOB)), cs.DEK_BYTES)
+
+    # --- how long an unlock lasts ------------------------------------------------------------------
+
+    @staticmethod
+    def _later(seconds: float):
+        now = time.monotonic()
+        return mock.patch.object(cs.time, "monotonic", lambda: now + seconds)
+
+    def test_asking_whether_the_vault_is_open_does_not_keep_it_open(self):
+        with self._session("alice-laptop"):
+            with self._later(cs.UNLOCK_TTL_SECONDS - 10):
+                self.assertTrue(cs.is_unlocked(self.alice))
+            with self._later(cs.UNLOCK_TTL_SECONDS + 10):
+                self.assertFalse(cs.is_unlocked(self.alice))
+
+    def test_using_the_key_keeps_it_open(self):
+        with self._session("alice-laptop"):
+            with self._later(cs.UNLOCK_TTL_SECONDS - 10):
+                cs.require_dek(self.alice)
+            with self._later(cs.UNLOCK_TTL_SECONDS + 10):
+                self.assertTrue(cs.is_unlocked(self.alice))
+
+    def test_an_expired_key_leaves_memory_though_its_session_never_returns(self):
+        cs.lock_all()
+        with mock.patch.object(cs, "UNLOCK_TTL_SECONDS", 0.05), self._session("alice-laptop"):
+            cs.unlock(self.alice, self.ALICE)
+        deadline = time.monotonic() + 5
+        # A timer set by an earlier unlock here would run only at that one's deadline, so drive the sweep
+        # directly in that case; what is pinned is that it needs no read from the session.
+        if cs._sweep_timer is not None and cs._sweep_timer.interval > 5:
+            time.sleep(0.1)
+            cs._sweep()
+        while cs._unlocked and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(cs._unlocked, {})
+
+    def test_a_held_unlock_outlasts_the_idle_window_and_a_lock(self):
+        with self._session("alice-laptop"):
+            with cs.unlock_held(self.alice):
+                with self._later(cs.UNLOCK_TTL_SECONDS * 3):
+                    cs._sweep()
+                    self.assertEqual(len(cs.require_dek(self.alice)), cs.DEK_BYTES)
+                cs.lock(self.alice)
+                self.assertEqual(len(cs.require_dek(self.alice)), cs.DEK_BYTES)
+            self.assertFalse(cs.is_unlocked(self.alice))
+            self.assertEqual([k for k in cs._unlocked if k[0] == self.alice], [])
+
+    def test_a_lock_during_a_held_operation_closes_the_vault_to_everything_else(self):
+        import contextvars
+
+        with self._session("alice-laptop"):
+            outside = contextvars.copy_context()
+            with cs.unlock_held(self.alice):
+                cs.lock(self.alice)
+                self.assertFalse(outside.run(cs.is_unlocked, self.alice))
+
+    def test_revoking_access_reaches_inside_a_held_operation(self):
+        with self._session("bob-phone"):
+            cs.unlock(self.bob, self.BOB)
+            with cs.unlock_held(self.bob):
+                cs.revoke_access(self.bob)
+                with self.assertRaises(cs.VaultLocked):
+                    cs.require_dek(self.bob)
+
+    def test_ending_a_session_drops_its_key(self):
+        cs.lock_session("alice-laptop")
+        self.assertEqual([k for k in cs._unlocked if k[1] == "alice-laptop"], [])
 
 
 if __name__ == "__main__":

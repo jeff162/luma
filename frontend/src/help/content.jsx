@@ -2537,7 +2537,7 @@ export const HELP_TOPICS = [
           Provider and account connection credentials are encrypted in
           the <HelpLink to="/help/credential-vault">credential vault</HelpLink>. To get started with
           data connections use <strong>Set vault passphrase</strong> on the Connections tab. The vault
-          has to be unlocked to connect or sync.
+          asks for its passphrase or a passkey when connecting or syncing.
         </p>
         <h4>Connecting</h4>
         <p>
@@ -2687,7 +2687,7 @@ export const HELP_TOPICS = [
     section: 'importing',
     title: 'The credential vault',
     surfaces: ['Accounts (Connections, the vault strip)'],
-    summary: 'The vault encrypts the data provider credentials stored on disk. It is opened with a passphrase or a passkey, and has to be open to connect or sync.',
+    summary: 'The vault encrypts the data provider credentials stored on disk. It opens with a passphrase or a passkey to connect or sync, and locks again by itself.',
     body: () => (
       <>
         <p>*needs review*</p>
@@ -2696,12 +2696,17 @@ export const HELP_TOPICS = [
           <HelpLink to="/help/data-providers">data provider</HelpLink> and account connection credentials
           stored on disk.
           Nothing else is encrypted: transactions, accounts, categories and rules are not in the vault
-          and are not affected by anything done to it. The vault has to be open to connect a provider
-          or to sync. Everything else in {APP_NAME} works with it locked.
+          and are not affected by anything done to it. Everything else in {APP_NAME} works without
+          opening it.
         </p>
         <p>
-          The strip at the top of the <strong>Connections</strong> tab shows the state of the vault and
-          what can be done next.
+          Connecting a provider or syncing asks for the passphrase or a passkey. The vault locks again
+          after five minutes without use, when the application restarts, and on signing out. A sync that
+          is still running finishes first. Each browser unlocks separately.
+        </p>
+        <p>
+          The strip at the top of the <strong>Connections</strong> tab is where the vault is set up and
+          managed.
         </p>
         <div className="help-table-scroll">
           <table>
@@ -2729,13 +2734,10 @@ export const HELP_TOPICS = [
                   credentials.</td>
               </tr>
               <tr>
-                <td><strong>Unlock with a passkey</strong></td>
-                <td>Appears once a passkey has been added in Vault settings.</td>
-              </tr>
-              <tr>
-                <td><strong>Lock</strong></td>
-                <td>Closes the vault now. It also locks after eight hours without use, and when the
-                  application restarts. Each browser unlocks separately.</td>
+                <td><strong>Vault settings</strong></td>
+                <td>Passkeys, the passphrase, who can open the vault, and what to do after an exposure.
+                  It asks for the passphrase or a passkey, and closing it locks the vault. See{' '}
+                  <HelpLink to="/help/vault-settings">Vault settings</HelpLink>.</td>
               </tr>
               <tr>
                 <td><strong>Request vault access</strong></td>
@@ -2767,10 +2769,10 @@ export const HELP_TOPICS = [
       <>
         <p>*needs review*</p>
         <p>
-          <strong>Vault settings</strong> opens from the strip at the top of the Connections tab while
-          the <HelpLink to="/help/credential-vault">credential vault</HelpLink> is unlocked. A change
-          to how the vault opens needs the passphrase or a passkey presented within the last five
-          minutes, so some of the controls ask for it again.
+          <strong>Vault settings</strong> opens from the strip at the top of the Connections tab. Opening
+          it unlocks the <HelpLink to="/help/credential-vault">credential vault</HelpLink> and closing it
+          locks the vault, unless a sync is still running. If it has been open for more than five
+          minutes, a change can ask for the passphrase or a passkey again, and then carries on.
         </p>
 
         <HelpHeading anchor="unlock-methods">Unlock methods</HelpHeading>

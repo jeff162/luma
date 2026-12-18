@@ -78,6 +78,7 @@ const withPasskey = (...passkeys) => ({
 
 afterEach(() => {
   cleanup()
+  localStorage.clear()
   vaultCredentialsBackups.mockClear()
   vaultPassphraseStrength.mockClear()
   runVaultPasskeyUnlock.mockClear()
@@ -338,6 +339,18 @@ describe('unlocking with a passkey', () => {
     renderDialog({ mode: 'unlock', onUnlockedByPasskey }, withPasskey({ id: 'pk1' }))
     await userEvent.click(screen.getByText('Unlock with a passkey').closest('button'))
     await waitFor(() => expect(onUnlockedByPasskey).toHaveBeenCalledWith({ id: 'u1' }))
+  })
+
+  it('starts with the passkey only where one opened the vault last time', async () => {
+    // Another device's passkey is listed for this account too, and prompting for it here could only fail.
+    const { noteVaultOpenedWith } = await import('../../lib/vaultPasskey.js')
+    const props = { mode: 'unlock', onUnlockedByPasskey: vi.fn() }
+    renderDialog(props, withPasskey({ id: 'pk1' }))
+    expect(runVaultPasskeyUnlock).not.toHaveBeenCalled()
+    cleanup()
+    noteVaultOpenedWith('passkey')
+    renderDialog(props, withPasskey({ id: 'pk1' }))
+    await waitFor(() => expect(props.onUnlockedByPasskey).toHaveBeenCalledWith({ id: 'u1' }))
   })
 
   it('keeps the passphrase available when the ceremony refuses', async () => {

@@ -103,7 +103,13 @@ export function useConnectionOperations({ onChanged } = {}) {
   // panel rather than started again. The vault is asked for only once a pull is going ahead.
   const runAll = useCallback(async (list) => {
     if (!(await ensureVault())) return
-    const { failures } = await runSyncAll(list, { days: 0 })
+    let { failures } = await runSyncAll(list, { days: 0 })
+    // A vault that locked under the run refuses providers rather than failing them: open it and run those.
+    const refused = failures.filter(f => f.error?.status === 423)
+    if (refused.length && await ensureVault({ force: true })) {
+      const again = await runSyncAll(refused.map(f => f.provider), { days: 0 })
+      failures = [...failures.filter(f => f.error?.status !== 423), ...again.failures]
+    }
     if (failures.length) {
       setNotice({
         title: failures.length === 1 ? 'A data provider could not be synced' : 'Some data providers could not be synced',

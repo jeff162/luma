@@ -7,6 +7,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The vault now opens for the task at hand instead of for the day. A sync or a new connection asks for the
+  passphrase or a passkey, and the vault locks again after five minutes without use. **Vault settings**
+  replaces the separate unlock and lock buttons: opening it unlocks the vault and closing it locks it.
+
+### Fixed
+
+- A vault that locks partway through connecting a bank, adding a passkey, replacing the vault key or
+  replacing connection credentials asks to be unlocked and then finishes, rather than having to start over.
+
 ## [0.3.3] - 2026-12-15
 
 ### Security

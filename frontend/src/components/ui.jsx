@@ -721,6 +721,7 @@ export function AppNoticeDialog({
   onClose,
   width,
   borderColor,
+  zIndex,
 }) {
   return (
     <AppDialog
@@ -729,6 +730,7 @@ export function AppNoticeDialog({
       onClose={onClose}
       width={width}
       borderColor={borderColor}
+      zIndex={zIndex}
       actions={<Button onClick={onClose}>{closeLabel}</Button>}
     >
       {children}

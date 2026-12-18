@@ -3061,7 +3061,7 @@ def restore_credentials(body: CredentialsRestoreRequest, request: Request):
             })
 
     # Re-encrypting restored credentials under the workspace DEK needs the local vault unlocked.
-    if not verbatim and (connections or provider_configs) and not (user and crypto_service.is_unlocked(user["id"])):
+    if not verbatim and (connections or provider_configs) and not (user and crypto_service.extend_unlock(user["id"])):
         raise HTTPException(status_code=423, detail={
             "code": "vault_locked",
             "message": "Unlock the vault to restore credentials.",

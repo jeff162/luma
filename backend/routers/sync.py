@@ -912,8 +912,10 @@ def run_sync(days: int = 0, connection_id: str = None, provider: str = None,
     marked = _connections_in_scope(connection_id, provider)
     set_sync_running(marked, True)
     try:
-        return _run_sync(days=days, connection_id=connection_id, provider=provider,
-                         full_history=full_history, request=request)
+        # Held, because one pull can outlast the vault's idle window between two connections' credentials.
+        with crypto_service.unlock_held(request.state.user["id"]):
+            return _run_sync(days=days, connection_id=connection_id, provider=provider,
+                             full_history=full_history, request=request)
     finally:
         set_sync_running(marked, False)
 

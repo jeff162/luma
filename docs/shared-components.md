@@ -200,7 +200,7 @@ header comment of its own file. Paths are under `frontend/src/`.
 
 | Use | For | Where |
 | --- | --- | --- |
-| `useVaultGate` | Any action that needs the vault unlocked: `await ensureVault()` first, and the action resumes once the vault opens. A page reaches the App-level instance through `useVaultGateContext`, which also opens the change-passphrase dialog (`changePassphrase()`). | `lib/useVaultGate.js`, `contexts/VaultGateContext.jsx` |
+| `useVaultGate` | Any action that needs the vault unlocked: `await ensureVault()` first, and the action resumes once the vault opens. A request carrying something that would otherwise have to be done over (a bank sign-in) goes through `withVaultOpen(request)`, which unlocks and sends it again if the vault locked meanwhile. A page reaches the App-level instance through `useVaultGateContext`, which also opens the change-passphrase dialog (`changePassphrase()`). | `lib/useVaultGate.js`, `contexts/VaultGateContext.jsx` |
 | `VaultPassphraseDialog` | The prompt a host renders for `useVaultGate`. Pass `onUnlockedByPasskey`, or a user with a passkey is offered only the passphrase. Mode `check` never offers one, since a passkey cannot judge a passphrase. | `components/VaultPassphraseDialog.jsx` |
 | `useVaultPasskeyUnlock` | An "Unlock with a passkey" control. | `lib/useVaultPasskeyUnlock.js` |
 | `vaultPasskey.js` | The passkey ceremony (`registerPasskey`, `runVaultPasskeyUnlock`, `hasUsableVaultPasskey`). It answers `{ ok, reason }`, and a caller shows every reason, cancellation included. | `lib/vaultPasskey.js` |

@@ -20,7 +20,7 @@ import { Button, PasswordInput, PasswordManagerUsername, AppDialog, Tooltip } fr
 import { useAppSession } from '../lib/AppSessionContext.jsx'
 import { passphraseLimits, passphraseMeetsFloor, usePassphraseStrength } from '../lib/vaultPassphrase.js'
 import { EXISTING_SECRET_PROPS, NEW_SECRET_PROPS, VAULT_PASSWORD_MANAGER_USERNAME } from '../lib/sensitiveFields.js'
-import { hasUsableVaultPasskey } from '../lib/vaultPasskey.js'
+import { hasUsableVaultPasskey, noteVaultOpenedWith, passkeyOpenedVaultLast } from '../lib/vaultPasskey.js'
 import { useVaultPasskeyUnlock } from '../lib/useVaultPasskeyUnlock.js'
 import { advanceOnEnter, onEnter } from '../lib/formKeys.js'
 import { api } from '../lib/api.js'
@@ -142,12 +142,10 @@ export function VaultPassphraseDialog({ mode, onSubmit, onClose, onUnlockedByPas
   //               their passphrase but held a passkey had no way to set a new one at all.
   //
   // This is the fix for a gap that made the feature nearly unreachable: the ceremony existed and worked,
-  // but was wired only to the vault strip on the Connections tab. Every gated action — disconnect, sync,
-  // a credentials restore, and the 423 re-prompt that fires when the server drops the key on its idle
-  // timeout — raises THIS dialog instead, which offered the passphrase and nothing else. So a user who
-  // had set up a passkey specifically to stop typing their passphrase was asked for it every time, and
-  // the 423 path could not even be pre-empted by clicking the strip first, since it is invisible until
-  // it fires.
+  // but every gated action — disconnect, sync, a credentials restore, and the 423 re-prompt that fires when
+  // the server drops the key on its idle timeout — raises this dialog, which offered the passphrase and
+  // nothing else. So a user who had set up a passkey specifically to stop typing their passphrase was
+  // asked for it every time.
   const canUsePasskey = (mode === 'unlock' || confirming || changing) && !!onUnlockedByPasskey
     && hasUsableVaultPasskey(session?.currentUser)
 
@@ -167,6 +165,16 @@ export function VaultPassphraseDialog({ mode, onSubmit, onClose, onUnlockedByPas
     ...(confirming ? { label: 'Confirm with a passkey' } : {}),
   })
 
+  // Where a passkey opened the vault last time, the prompt starts with it, so an action costs one touch. A
+  // dismissed ceremony leaves the dialog as it would otherwise have opened. Not while the passphrase is
+  // waiting to be judged, which only typing it can do.
+  const startWithPasskey = mode === 'unlock' && canUsePasskey && passkeyOpenedVaultLast()
+    && !session?.currentUser?.vault_passphrase_needs_check
+  const startWithPasskeyRef = useRef(startWithPasskey)
+  useEffect(() => {
+    if (startWithPasskeyRef.current) unlockByPasskey()
+  }, [unlockByPasskey])
+
   function onPasskey() {
     if (changing && passphrase !== confirm) { setError(MISMATCH); return }
     unlockByPasskey()
@@ -180,6 +188,7 @@ export function VaultPassphraseDialog({ mode, onSubmit, onClose, onUnlockedByPas
     setError('')
     try {
       await onSubmit(changing ? { current, next: passphrase } : passphrase)
+      if (mode === 'unlock') noteVaultOpenedWith('passphrase')
     } catch (e) {
       setError(e.message || 'Could not update the vault')
       setBusy(false)
@@ -202,8 +211,8 @@ export function VaultPassphraseDialog({ mode, onSubmit, onClose, onUnlockedByPas
           : requesting
           ? 'This workspace already has a credential vault. Choose the passphrase that will open it for you — it starts working once a member who can already open the vault approves the request.'
           : setting
-            ? 'The vault encrypts your data provider credentials at rest. You will enter this passphrase once per session to connect or sync.'
-            : 'Enter your vault passphrase to connect and sync data providers this session.'}
+            ? 'The vault encrypts your data provider credentials at rest. This passphrase opens it to connect or sync.'
+            : 'The vault locks again after five minutes without use.'}
       onClose={onClose}
       // Above the standard dialog layer: this is the one dialog that opens *on top of* another one —
       // a connect or a disconnect confirmation raises it and waits behind it — and at the shared
@@ -214,10 +223,9 @@ export function VaultPassphraseDialog({ mode, onSubmit, onClose, onUnlockedByPas
       actions={
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          {/* Ordered and toned as the Connections tab's vault strip does it, so the primary way in does
-              not change depending on which surface asked — until the secret the passkey stands in for
-              has been typed. Then the typed path is the one being taken, Enter already submits it, and
-              leaving the passkey highlighted points at the button not about to be pressed. */}
+          {/* The passkey leads until the secret it stands in for has been typed. Then the typed path is
+              the one being taken, Enter already submits it, and leaving the passkey highlighted points at
+              the button not about to be pressed. */}
           {canUsePasskey ? (
             <Tooltip describeTrigger content={passkeyBlocked ? newPassphraseIssue : ''} align="right">
               <Button variant={passkeyLeads ? 'primary' : 'secondary'} onClick={onPasskey}

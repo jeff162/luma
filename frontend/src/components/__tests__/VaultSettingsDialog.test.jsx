@@ -14,6 +14,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, cleanup, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
+const registerVaultPasskey = vi.fn(async () => ({}))
 const vaultAccessRequests = vi.fn(async () => ({ requests: [] }))
 const vaultMembers = vi.fn(async () => ({ members: [] }))
 const vaultPasskeyParams = vi.fn(async () => ({ available: true, reason: null, rp_id: 'luma.example', register_salt: 'AAAA', credentials: [] }))
@@ -46,7 +47,7 @@ vi.mock('../../lib/api.js', () => ({
     rotateVault: (...a) => rotateVault(...a),
     removeVaultPasskey: (...a) => removeVaultPasskey(...a),
     revokeVaultAccess: (...a) => revokeVaultAccess(...a),
-    registerVaultPasskey: vi.fn(async () => ({})),
+    registerVaultPasskey: (...a) => registerVaultPasskey(...a),
     getCurrentUser: (...a) => getCurrentUser(...a),
     issueVaultRecoveryCode: (...a) => issueVaultRecoveryCode(...a),
     unlockVault: (...a) => unlockVault(...a),
@@ -344,6 +345,52 @@ describe('adding a passkey', () => {
     expect(screen.getByText(/closed before it finished, so nothing was added/)).toBeTruthy()
     // And the typing survives, so a retry does not start by re-entering the name.
     expect(label.value).toBe('Laptop')
+  })
+})
+
+describe('a vault that locked while the dialog was open', () => {
+  const locked = () => Object.assign(new Error('Unlock the vault'), { status: 423 })
+  const unlock = async () => userEvent.type(
+    await screen.findByPlaceholderText('Vault passphrase'), 'a-strong-vault-passphrase{Enter}')
+
+  it('replaces the key with the reason already chosen, once unlocked', async () => {
+    rotateVault.mockRejectedValueOnce(locked())
+    renderDialog()
+    await userEvent.click((await screen.findByText('Replace vault key…')).closest('button'))
+    await userEvent.click(screen.getByText('Routine replacement.'))
+    await userEvent.click(screen.getByText('Replace key').closest('button'))
+    await unlock()
+    await waitFor(() => expect(rotateVault.mock.calls).toEqual([['routine'], ['routine']]))
+    expect(await screen.findByText('Vault key replaced')).toBeTruthy()
+    expect(screen.queryByText('Replace the vault key?')).toBeNull()
+  })
+
+  it('keeps the confirmation and its answer when the unlock is declined', async () => {
+    rotateVault.mockRejectedValueOnce(locked())
+    renderDialog()
+    await userEvent.click((await screen.findByText('Replace vault key…')).closest('button'))
+    await userEvent.click(screen.getByText('Routine replacement.'))
+    await userEvent.click(screen.getByText('Replace key').closest('button'))
+    await screen.findByPlaceholderText('Vault passphrase')
+    await userEvent.click(screen.getAllByText('Cancel').at(-1).closest('button'))
+    expect(screen.queryByPlaceholderText('Vault passphrase')).toBeNull()
+    expect(screen.getByRole('radio', { name: /Routine replacement/ }).checked).toBe(true)
+  })
+
+  it('saves the passkey already created instead of asking for another', async () => {
+    withWebAuthn()
+    const create = vi.fn(async () => ({
+      rawId: new Uint8Array([1, 2, 3]).buffer,
+      getClientExtensionResults: () => ({ prf: { enabled: true, results: { first: new Uint8Array(32).buffer } } }),
+    }))
+    navigator.credentials = { create, get: async () => null }
+    registerVaultPasskey.mockRejectedValueOnce(locked())
+    renderDialog()
+    await userEvent.click((await screen.findByText('Add a passkey')).closest('button'))
+    await unlock()
+    await waitFor(() => expect(registerVaultPasskey).toHaveBeenCalledTimes(2))
+    expect(registerVaultPasskey.mock.calls[1]).toEqual(registerVaultPasskey.mock.calls[0])
+    expect(create).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -368,7 +368,8 @@ is plaintext.
 
 - **Every encrypted column is registered** in `crypto_service.ENCRYPTED_COLUMNS`, which rotation and
   reset walk, and a test fails if an encrypted column is added without being listed.
-- **An unlock belongs to the browser session that made it**, held on the server and never in the cookie.
+- **An unlock belongs to the browser session that made it**, held on the server and never in the cookie,
+  and ends after a few minutes without use (`security-model.md` → *An unlock lasts one task*).
 - **Connect, sync and a credentials restore that has to re-key need an open vault**; the credentials
   export copies ciphertext and needs none. A credential that cannot be decrypted during a sync is
   `reauth_required`, because retrying cannot fix it.

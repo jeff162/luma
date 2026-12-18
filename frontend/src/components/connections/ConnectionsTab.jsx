@@ -17,7 +17,6 @@ import { EXISTING_SECRET_PROPS, NO_AUTOFILL_PROPS } from '../../lib/sensitiveFie
 import { VaultSettingsDialog } from '../VaultSettingsDialog.jsx'
 import { VaultRecoveryDialog } from '../VaultRecoveryDialog.jsx'
 import FeatureExplainer from '../../help/FeatureExplainer.jsx'
-import { useVaultPasskeyUnlock, VAULT_PASSKEY_LABEL } from '../../lib/useVaultPasskeyUnlock.js'
 import {
   connectionAccountsLabel, connectionProviderLabel as providerLabel, lastSyncReportCards,
   providerAccountChip, providerConnectionStates,
@@ -335,10 +334,8 @@ function TokenConnectDialog({ provider, spec, historyDays, onConnect, onClose,
 }
 
 
-// One line naming who is waiting to be let into the vault, for the strip that cannot offer an approve
-// control. It sits on the **locked** strip, where the button beside it — Unlock — is exactly the next
-// step: approving shares the key, so the key has to be in hand first. Named rather than counted, for the
-// reason the recovery dialog names members: "somebody is waiting" is not actionable, "Robin is" is.
+// One line naming who is waiting to be let into the vault. Named rather than counted, for the reason the
+// recovery dialog names members: "somebody is waiting" is not actionable, "Robin is" is.
 export function WaitingForAccess({ waiting }) {
   if (!waiting.length) return null
   // A missing name becomes a placeholder rather than being filtered out: dropping the entry would make
@@ -351,13 +348,14 @@ export function WaitingForAccess({ waiting }) {
       : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
   return (
     <span style={{ flexBasis: '100%', color: 'var(--accent2)' }}>
-      {who} {waiting.length === 1 ? 'is' : 'are'} waiting for vault access. Unlock to approve.
+      {who} {waiting.length === 1 ? 'is' : 'are'} waiting for vault access. Approve in Vault settings.
     </span>
   )
 }
 
-function VaultStrip({ vault, waiting = [], onSet, onRequest, onUnlock, onUnlockPasskey,
-  passkeyBusy = false, passkeyLabel = VAULT_PASSKEY_LABEL, onLock, onSettings, onRecover, onCheck }) {
+// Says nothing about whether the vault is open, and offers no unlock or lock: the vault opens for the action
+// that needs it and locks itself soon after, so either would describe something nobody has to manage.
+function VaultStrip({ vault, waiting = [], onSet, onRequest, onSettings, onRecover, onCheck }) {
   const box = (bg, border) => ({
     display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
     background: bg, border: `1px solid ${border}`, borderRadius: 8, padding: '10px 14px', marginBottom: 12,
@@ -398,95 +396,44 @@ function VaultStrip({ vault, waiting = [], onSet, onRequest, onUnlock, onUnlockP
       </div>
     )
   }
-  if (!vault.unlocked) {
-    return (
-      <div style={box('rgba(234, 179, 8, 0.12)', 'rgba(234, 179, 8, 0.4)')}>
-        {help}
-        <span>The vault is locked. Unlock it to connect or sync.</span>
-        {/* Offered first where it exists, because it is the day-to-day unlock the passkey slot was added
-            for: a touch or a glance against retyping a 20-character passphrase. */}
-        {/* Disabled for the duration of the ceremony, and saying so. A WebAuthn prompt is a separate
-            window the browser owns, so the strip underneath still looks idle and pressable — which is
-            how a second press happened, and the browser answers that with an error dialog stacked on
-            top of the prompt. Busy state and wording both come from `useVaultPasskeyUnlock`, shared
-            with the passphrase dialog's identical button rather than kept in step by hand. */}
-        {vault.hasPasskey ? (
-          <Button onClick={onUnlockPasskey} disabled={passkeyBusy} style={{ marginLeft: 'auto' }}>
-            {passkeyLabel}
-          </Button>
-        ) : null}
-        {/* Also disabled: the passphrase dialog opens *over* the passkey prompt, and dismissing one of
-            two stacked asks for the same thing is the confusion this whole change is about. */}
-        <Button variant={vault.hasPasskey ? 'secondary' : 'primary'} onClick={onUnlock}
-          disabled={passkeyBusy}
-          style={vault.hasPasskey ? undefined : { marginLeft: 'auto' }}>
-          Unlock with a passphrase
-        </Button>
-        {/* Offered on the *locked* strip and nowhere else, because this is exactly where someone stands
-            when they cannot get in. Not on the unlocked strip: a user who can open the vault is looking
-            for Change passphrase, which already lives in Vault settings. Deliberately quiet — most of
-            what it opens is free, but the bottom of it is irreversible, and a prominent button beside
-            Unlock would be pressed by people who simply mistyped. */}
-        <Button variant="secondary" onClick={onRecover} disabled={passkeyBusy}>
-          Can’t open it?
-        </Button>
-        {/* Only a typed passphrase can be checked against a strength rule that changed since it was last
-            typed, and the passkey button above is the one a passkey user reaches for — so this says
-            which to use, here where the choice is made. */}
-        {vault.passphraseNeedsCheck ? (
-          <div style={{ flexBasis: '100%', fontSize: 12 }}>
-            The vault needs to be unlocked with your passphrase, not a passkey, so it can be validated
-            against the current strength rule.
-          </div>
-        ) : null}
-        {/* Below the buttons on its own row, not competing with them: the request is somebody else's
-            business to raise and this user's to get to, where the unlock above is what they came for. */}
-        <WaitingForAccess waiting={waiting} />
-      </div>
-    )
-  }
-  // Still unlocked, because a passphrase that fails a tightened rule keeps opening the vault — but it
-  // blocks connecting a data source and taking a backup that carries the credentials, and only its owner
-  // can change it.
-  // Said here because this is where both of those are attempted; Change passphrase is in Vault settings.
-  if (vault.passphraseNeedsChange) {
-    return (
-      <div style={box('rgba(234, 179, 8, 0.12)', 'rgba(234, 179, 8, 0.4)')}>
-        {help}
+  // A passphrase that fails a tightened rule keeps opening the vault, but blocks connecting a data source and
+  // taking a backup that carries the credentials, and only its owner can change it. Said here because this is
+  // where both of those are attempted.
+  const tone = vault.passphraseNeedsChange
+    ? box('rgba(234, 179, 8, 0.12)', 'rgba(234, 179, 8, 0.4)')
+    : box('var(--surface2)', 'var(--border)')
+  return (
+    <div style={tone}>
+      {help}
+      {vault.passphraseNeedsChange ? (
         <span>
           Your vault passphrase is considered too easy to guess. Change it to connect data providers or
           include the credentials in a backup.
         </span>
-        <Button onClick={onSettings} style={{ marginLeft: 'auto' }}>
+      ) : (
+        <span style={{ color: 'var(--muted)' }}>
+          Use your {vault.hasPasskey ? 'passkey or passphrase' : 'passphrase'} to access the vault settings
+        </span>
+      )}
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginLeft: 'auto' }}>
+        {/* A typed unlock, which is the only thing that can judge a passphrase. */}
+        {vault.passphraseNeedsCheck ? <Button onClick={onCheck}>Validate passphrase</Button> : null}
+        {/* The count rides the button because this strip is the only place on the page a pending request
+            would otherwise be visible. */}
+        <Button variant="secondary" onClick={onSettings}>
           {waiting.length ? `Vault settings (${waiting.length} waiting)` : 'Vault settings'}
         </Button>
-        <Button variant="secondary" onClick={onLock}>Lock</Button>
+        {/* Deliberately quiet: most of what it opens is free, but the bottom of it is irreversible, and a
+            prominent button would be pressed by people who simply mistyped. */}
+        <Button variant="secondary" onClick={onRecover}>Can’t open it?</Button>
       </div>
-    )
-  }
-  return (
-    <div style={box('var(--surface2)', 'var(--border)')}>
-      {help}
-      <span style={{ color: 'var(--muted)' }}>Vault unlocked for this session.</span>
-      {/* Opened with a passkey while the passphrase is still unjudged, which is the one way to reach this
-          state: the check is a typed unlock, and without this the only route to it was locking first. */}
-      {vault.passphraseNeedsCheck ? (
-        <Button onClick={onCheck} style={{ marginLeft: 'auto' }}>Validate passphrase</Button>
-      ) : null}
-      {/* Reachable only while unlocked, and that is the gate rather than the styling: approving someone
-          and replacing the key both need the key in hand. The waiting count rides the button because
-          this strip is the only place on the page a pending request would otherwise be visible. */}
-      <Button variant="secondary" onClick={onSettings}
-        style={vault.passphraseNeedsCheck ? undefined : { marginLeft: 'auto' }}>
-        {waiting.length ? `Vault settings (${waiting.length} waiting)` : 'Vault settings'}
-      </Button>
-      <Button variant="secondary" onClick={onLock}>Lock</Button>
       {vault.passphraseNeedsCheck ? (
         <div style={{ flexBasis: '100%', fontSize: 12 }}>
           Your passphrase needs to be validated against the current strength rule. Until then backups will
           not contain the data provider credentials.
         </div>
       ) : null}
+      <WaitingForAccess waiting={waiting} />
     </div>
   )
 }
@@ -548,7 +495,7 @@ export default function ConnectionsTab({ onShowHistory }) {
   // mounted under this route could not suspend an action taken anywhere else. This page keeps only the
   // *strip* — a configuration surface — and reads the same flags the gate does.
   const {
-    vault, ensureVault, openVault, adoptPasskeyUnlock, adoptVaultState, lockVault, changePassphrase,
+    vault, ensureVault, withVaultOpen, openVault, adoptVaultState, lockVault, changePassphrase,
     linkProtected, refuseUnprotected,
   } = useVaultGateContext()
   const [vaultSettingsOpen, setVaultSettingsOpen] = useState(false)
@@ -763,15 +710,6 @@ export default function ConnectionsTab({ onShowHistory }) {
     setConfigTarget(null)
   }
 
-  // The strip's button, on the same hook the unlock dialog uses. A refused or dismissed ceremony leaves
-  // the strip as it was rather than opening anything, because the passphrase is still one click away on
-  // the button beside it — so a refusal here is a notice, where in the dialog it is an inline error.
-  const { busy: passkeyBusy, unlock: unlockWithPasskey, label: passkeyLabel } = useVaultPasskeyUnlock({
-    onUnlocked: adoptPasskeyUnlock,
-    onRefused: message => setNotice({ title: 'Could not use a passkey', description: message }),
-  })
-
-
   // The connect affordance comes from the provider's own `connect_spec`, not from its name: a Link-style
   // provider opens its widget, a token-style one collects a pasted value. The vault and HTTPS gates are
   // shared, since they are about the credential this produces rather than how it was obtained. HTTPS is
@@ -801,17 +739,11 @@ export default function ConnectionsTab({ onShowHistory }) {
   // Finish a token-style connect: the same tail Link takes after its callback — refresh, then either the
   // mapping step (which owns the backfill from there) or a straight historical pull.
   async function connectWithToken(provider, token, days, adoptConnectionId = null) {
-    let result
-    try {
-      result = await api.connectProvider(provider, { setup_token: token }, adoptConnectionId)
-    } catch (e) {
-      // The vault can be dropped between opening this dialog and submitting it, so prompt and send the
-      // same token again — a 423 never reached the provider, so a single-use setup token is still good.
-      // Anything else (including a declined prompt) goes back to the dialog, which keeps the token on
-      // screen and reports the reason.
-      if (e.status !== 423 || !(await ensureVault({ force: true }))) throw e
-      result = await api.connectProvider(provider, { setup_token: token }, adoptConnectionId)
-    }
+    // Safe to send twice: a 423 never reached the provider, so a single-use setup token is still good. Any
+    // other failure (a declined prompt included) goes back to the dialog, which keeps the token on screen
+    // and reports the reason.
+    const result = await withVaultOpen(
+      () => api.connectProvider(provider, { setup_token: token }, adoptConnectionId))
     // A replacement the server could not honour still connected — the authorization is spent either way —
     // but it landed as a *second* connection rather than re-pointing the first, which is a different thing
     // to be looking at. Said plainly rather than left to be discovered as an unexpected extra card.
@@ -867,9 +799,12 @@ export default function ConnectionsTab({ onShowHistory }) {
           // second concurrent call racing into /exchange (the backend is idempotent too, belt-and-braces).
           if (exchangingRef.current) return
           exchangingRef.current = true
+          // The bank's sign-in can outlast the vault's idle window, and its result is good for one exchange
+          // that a 423 does not spend. The scrim goes first, since it would cover the prompt.
+          const liftScrim = () => setLinkInProgress(false)
           try {
             if (repairConnection) {
-              const repaired = await api.repairPlaidConnection(repairConnection.id)
+              const repaired = await withVaultOpen(() => api.repairPlaidConnection(repairConnection.id), liftScrim)
               setLinkInProgress(false)
               plaidHandlerRef.current = null
               await refresh()
@@ -880,7 +815,8 @@ export default function ConnectionsTab({ onShowHistory }) {
               await refresh()
               return
             }
-            const result = await api.exchangeToken(public_token, metadata.institution?.name)
+            const result = await withVaultOpen(
+              () => api.exchangeToken(public_token, metadata.institution?.name), liftScrim)
             // Link + OAuth are done and the token is now a durable connection — lift the modal block here,
             // BEFORE the (possibly minutes-long) historical backfill, so the app isn't frozen while history
             // streams in. The sync has its own progress UI and resumes from the cursor if interrupted.
@@ -938,7 +874,7 @@ export default function ConnectionsTab({ onShowHistory }) {
     } catch (e) {
       setLinkInProgress(false)
       plaidHandlerRef.current = null
-      if (await retriedAfterUnlock(e, startPlaidLink)) return
+      if (await retriedAfterUnlock(e, () => startPlaidLink(repairConnection))) return
       setNotice({ title: 'Could not start the connection', description: e.message })
     }
   }
@@ -1174,6 +1110,17 @@ export default function ConnectionsTab({ onShowHistory }) {
     || watching
     || connected.some(p => p.connections.some(c => c.syncing))
 
+  async function openVaultSettings() {
+    if (await ensureVault()) setVaultSettingsOpen(true)
+  }
+
+  // A run goes on needing the key between its requests, so closing the dialog during one leaves the vault to
+  // lock by itself afterwards.
+  function closeVaultSettings() {
+    setVaultSettingsOpen(false)
+    if (!syncingAny) lockVault()
+  }
+
   // Everything the collapsed header has to be able to say, so that collapsing a card never hides
   // something that is asking to be acted on. A card is only worth collapsing if what it conceals is
   // routine detail; a failing connection or an unmapped account is neither.
@@ -1212,14 +1159,9 @@ export default function ConnectionsTab({ onShowHistory }) {
           waiting={waitingRequests}
           onSet={() => openVault('set')}
           onRequest={() => openVault('request')}
-          onUnlock={() => openVault('unlock', { offerPasskey: false })}
-          onUnlockPasskey={unlockWithPasskey}
-          passkeyBusy={passkeyBusy}
-          passkeyLabel={passkeyLabel}
-          onSettings={() => setVaultSettingsOpen(true)}
+          onSettings={openVaultSettings}
           onRecover={() => (linkProtected ? setVaultRecoveryOpen(true) : refuseUnprotected())}
           onCheck={() => openVault('check')}
-          onLock={lockVault}
         />
 
         {connected.length ? (
@@ -1735,9 +1677,9 @@ export default function ConnectionsTab({ onShowHistory }) {
           <VaultSettingsDialog
             currentUserId={currentUser?.id}
             isAdmin={showsAdminFeatures}
-            onChangePassphrase={() => { setVaultSettingsOpen(false); changePassphrase() }}
+            onChangePassphrase={changePassphrase}
             onChanged={refresh}
-            onClose={() => setVaultSettingsOpen(false)}
+            onClose={closeVaultSettings}
           />
         ) : null}
 

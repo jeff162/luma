@@ -145,7 +145,7 @@ def establish_connection(request: Request, provider: str, payload: dict,
             "code": "vault_not_configured",
             "message": "Set a vault passphrase before connecting a data provider.",
         })
-    if not crypto_service.is_unlocked(user["id"]):
+    if not crypto_service.extend_unlock(user["id"]):
         raise HTTPException(status_code=423, detail={
             "code": "vault_locked",
             "message": "Unlock the vault to connect a data provider.",
@@ -445,7 +445,7 @@ def remove_config(provider: str, request: Request, revoke: bool = True):
             "message": "This data provider has no app-level credentials to remove.",
         })
     user = request.state.user
-    if not crypto_service.is_unlocked(user["id"]):
+    if not crypto_service.extend_unlock(user["id"]):
         raise HTTPException(status_code=423, detail={
             "code": "vault_locked",
             "message": "Unlock the vault to remove this data provider.",

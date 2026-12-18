@@ -476,7 +476,7 @@ def vault_reissue_credentials(request: Request):
         "code":    "vault_locked",
         "message": "Unlock the vault so each credential can be replaced at its provider.",
     })
-    if not crypto_service.is_unlocked(user["id"]):
+    if not crypto_service.extend_unlock(user["id"]):
         raise locked
     try:
         outcomes = reissue_all_credentials(user)

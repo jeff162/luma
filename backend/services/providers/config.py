@@ -423,7 +423,7 @@ def set_provider_config(user: dict, provider: str, *, client_id=None, secret=Non
     Every save needs the vault unlocked (raises VaultLocked), not only one carrying a secret. The three
     values work only as a set, so a client_id or env changed without the matching secret can only break
     syncing, and clearing the secret is a change to a vaulted value."""
-    if not crypto_service.is_unlocked(user["id"]):
+    if not crypto_service.extend_unlock(user["id"]):
         raise crypto_service.VaultLocked()
     normalized_env = None
     if env is not None:
