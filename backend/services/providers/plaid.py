@@ -73,6 +73,7 @@ class PlaidAdapter(ProviderAdapter):
     connect_noun = "Institution"
     max_history_days = 730
     has_cursor = True
+    can_refetch = True
     # Kept: a charge can settle as a `modified` revision of the pending row it names, and a revision naming a
     # row never inserted is ignored — so refusing the $0 placeholder could lose the settlement.
     zero_amount_rows = KEEP_ZERO_AMOUNT
@@ -185,6 +186,18 @@ class PlaidAdapter(ProviderAdapter):
         with _reconnect_signal():
             rows = plaid_service.fetch_transactions(app_config, credential, start_date=start_date, end_date=end_date)
         return [self._normalize_txn(t) for t in rows]
+
+    def fetch_records(self, app_config: dict, credential: str, *, external_account_id: str, start: date,
+                      end: date, request_budget: dict, budget_checkpoint) -> dict:
+        # By date range, so it does not touch the sync's cursor. The call pages until it holds the total
+        # Plaid states, so its listing is whole.
+        with _reconnect_signal():
+            records = plaid_service.fetch_transaction_records(
+                app_config, credential, start_date=start, end_date=end, account_id=external_account_id)
+        return {
+            "records": [{"row": self._normalize_txn(normalized), "record": record} for normalized, record in records],
+            "complete": True,
+        }
 
     def fetch_transactions_sync(
         self, app_config: dict, credential: str, cursor: str | None = None, days_requested: int = 730,

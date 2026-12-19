@@ -325,7 +325,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
     <AppDialog
       title="Vault settings"
       help={<FeatureExplainer topic="vault-settings" placement="bottom-left" />}
-      description="How this vault is opened, who else can open it, and the key protecting your data provider credentials."
+      description="How this vault is opened, who can open it, and the key protecting your data provider credentials."
       onClose={onClose}
       width="min(560px, 100%)"
       status={status}
@@ -334,16 +334,15 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
       <div style={{ display: 'grid', gap: 20 }}>
         <Section
           title="Unlock methods"
-          description="Any one of these opens the vault. The last one cannot be removed — if you lose them all, only a recovery code stands between you and rebuilding the vault."
+          description="The last unlock method cannot be removed. If every method is lost, the vault must be reset and rebuilt by adding the connections again."
         >
           {/* Changing a passphrase is ordinary maintenance most of the time, so it lives here rather
             than under a compromise heading. The one thing that is not obvious is what it does *not*
             cover: it re-wraps this slot and leaves the key that decrypts the credentials untouched.
             Somebody acting on an exposure needs both halves, and this is where they will start. */}
           <p style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.5, margin: 0 }}>
-            If an unlock method may have been exposed, changing it here is only half the fix — it retires
-            the passphrase or passkey, not the key your credentials are encrypted with. Follow it with
-            Replace the vault key below.
+            If an unlock method may have been exposed, changing it here is only half the fix. Use
+            Use <strong>Replace the vault key</strong> below to re-encrypt the provider credentials with a new key.
           </p>
           <Row>
             <span>Passphrase</span>
@@ -494,7 +493,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
                 disabled={busy === `approve-${r.slot_id}`}
                 title={r.replaces_access
                   ? `${r.display_name} already had access and could not open it. Approving restores it `
-                    + 'under a passphrase they chose — check with them that they asked.'
+                  + 'under a passphrase they chose — check with them that they asked.'
                   : undefined}
                 onClick={() => runWithProof(`approve-${r.slot_id}`, () => api.approveVaultAccess(r.slot_id),
                   `${r.display_name} can now open the vault.`)}
@@ -551,11 +550,11 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
               ))}
               {reissueResult.has_credentials_backups
                 && reissueResult.outcomes.some(o => o.outcome === 'reissued') ? (
-                  <p style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.5, margin: 0 }}>
-                    Backups made before now carry the replaced credentials, which no longer work. Make a
-                    new backup.
-                  </p>
-                ) : null}
+                <p style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.5, margin: 0 }}>
+                  Backups made before now carry the replaced credentials, which no longer work. Make a
+                  new backup.
+                </p>
+              ) : null}
               <p style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.5, margin: 0 }}>
                 Then change the passphrase and replace the vault key, in that order — they protect what is
                 encrypted from now on, including the credentials just issued.
@@ -716,7 +715,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
           onConfirm={async () => {
             setConfirmingDiscard(false)
             await runWithProof('discard-recovery-code', () => api.discardVaultRecoveryCode(),
-                               'Recovery code removed.')
+              'Recovery code removed.')
           }}
           onCancel={() => setConfirmingDiscard(false)}
         />

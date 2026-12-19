@@ -63,7 +63,7 @@ from backend.db.control_database import (
 )
 from backend import app_log_file, runtime_config, transport
 from backend.services import (
-    closed_accounts, crypto_service, group_primary, proxy_certificate, rule_alerts, rule_conflicts, update_check,
+    closed_accounts, crypto_service, data_problems, group_primary, proxy_certificate, rule_alerts, rule_conflicts, update_check,
     wallet_pairs,
 )
 from backend.services.account_groups import group_owner_sql, joined_group_owner_sql
@@ -735,6 +735,7 @@ def _build_tasks(request: Request | None, *, signals: dict | None = None) -> lis
         tasks.extend(_reimbursement_tasks(conn))
         tasks.extend(_connection_tasks(conn))
         tasks.extend(_balance_reconcile_tasks(conn))
+        tasks.extend(_data_problem_tasks(conn))
 
     return _with_dismiss_keys(tasks)
 
@@ -1199,6 +1200,29 @@ def _balance_reconcile_tasks(conn, lens: list[str] | None = None) -> list[dict]:
             "level":       level,
         })
     return tasks
+
+
+def _data_problem_tasks(conn) -> list[dict]:
+    """Wrong data from a source (`services/data_problems.py`), at the points where the next move is the
+    user's: copies just found, a fix to review and close, and a claimed fix a check contradicted. A problem
+    merely reported raises nothing, since the source has to act."""
+    counts = data_problems.task_counts(conn)
+    return [{
+        "id":          task_id,
+        "title":       title,
+        "description": f"{counts[key]} data problem{'s' if counts[key] != 1 else ''} {text}",
+        "count":       counts[key],
+        "link":        "/import-export?problems=1",
+        "link_label":  "Open Data problems",
+        "severity":    severity,
+    } for key, task_id, title, text, severity in (
+        ("found", "data_problems_found", "Possible problem with the transaction data",
+         "found in the transaction data such as a duplicate or an incorrect amount.", SEVERITY_WARNING),
+        ("fixed", "data_problems_fixed", "Wrong data looks fixed",
+         "now correct at the source. Review and close.", SEVERITY_INFO),
+        ("still_wrong", "data_problems_still_wrong", "Wrong data is not fixed",
+         "said to be fixed, but the source still sends the wrong data.", SEVERITY_WARNING),
+    ) if counts[key]]
 
 
 GROUP_PRIMARY_TASK_PREFIX = "group_primary_"

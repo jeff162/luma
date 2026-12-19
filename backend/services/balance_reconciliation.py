@@ -208,7 +208,7 @@ def _every_discrepancy(conn) -> dict:
 _CACHE_KEY = "balance_reconcile_discrepancies"
 
 
-def _compute(conn) -> dict:
+def _compute(conn, only_roots: Optional[set] = None, without: frozenset = frozenset()) -> dict:
     # The latest recorded figure stands for each date, as it does for `current_balances`' anchor.
     stated = {}
     for row in conn.execute(
@@ -222,21 +222,22 @@ def _compute(conn) -> dict:
         """):
         stated.setdefault(row["root_id"], {})[row["as_of_date"]] = row
     stated = {root_id: [by_date[day] for day in sorted(by_date)]
-              for root_id, by_date in stated.items() if len(by_date) >= 2}
+              for root_id, by_date in stated.items() if len(by_date) >= 2 and (only_roots is None or root_id in only_roots)}
     if not stated:
         return {}
     rows = {}
     members = group_account_ids(conn, stated)
     for row in conn.execute(
         f"""
-        SELECT COALESCE(a.parent_account_id, a.id) AS root_id, {BALANCE_DAY_SQL["posted"]} AS day, t.date,
+        SELECT t.id, COALESCE(a.parent_account_id, a.id) AS root_id, {BALANCE_DAY_SQL["posted"]} AS day, t.date,
                t.amount
         FROM txn t
         JOIN account a ON a.id = t.account_id
         WHERE t.account_id IN ({",".join("?" * len(members))})
           AND t.trashed_at IS NULL AND t.is_pending = 0
         """, members):
-        rows.setdefault(row["root_id"], []).append(row)
+        if row["id"] not in without:
+            rows.setdefault(row["root_id"], []).append(row)
     found = {}
     for root_id, snapshots in stated.items():
         group_rows = rows.get(root_id, [])
@@ -246,6 +247,18 @@ def _compute(conn) -> dict:
         if items:
             found[root_id] = items
     return found
+
+
+def reconciles_without(conn, root_ids: set, txn_ids: set) -> dict:
+    """For each group whose stated balances do not reconcile, whether they would without the given rows:
+    `{root_id: "explains" | "reduces"}`, and nothing for a group the rows make no difference to."""
+    every = _every_discrepancy(conn)
+    roots = {root_id for root_id in root_ids if every.get(root_id)}
+    if not roots:
+        return {}
+    left = _compute(conn, roots, frozenset(txn_ids))
+    return {root_id: "explains" if not left.get(root_id) else "reduces"
+            for root_id in roots if len(left.get(root_id, [])) < len(every[root_id])}
 
 
 def shown_discrepancies(conn, root_ids: Optional[list] = None, today: Optional[date] = None) -> dict:

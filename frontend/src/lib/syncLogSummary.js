@@ -203,6 +203,10 @@ const SKIP_BUCKETS = [
     key: 'skipped_zero_amount', label: 'Zero amount', tone: 'muted',
     title: 'Rows the provider reported with no amount, which carry nothing to import.',
   },
+  {
+    key: 'skipped_bad_copy', label: 'Removed copy', tone: 'muted',
+    title: 'Extra copies removed in Data problems, which the provider is still sending.',
+  },
 ]
 
 export function skippedBreakdown(entry) {

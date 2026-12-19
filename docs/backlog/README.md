@@ -52,6 +52,8 @@ one file, not scan a monolith for the paragraph that applies.
 
 - [Importing Quicken files, spreadsheets and bank OFX downloads](import-input-formats.md) — QIF (the way
   out of Quicken, highest value), XLSX (cheapest) and the OFX family.
+- [Data problems: what is left to recognize](provider-data-problems.md) — adding several from a
+  selection, dates out of order, and a transaction that never arrived.
 - [More bank-connection services, mostly outside the US](provider-candidates.md) — research on which
   service to add next. One change to the SimpleFIN connector would open several of them at once.
 - [Connecting straight to the bank](ofx-direct-connect.md) — OFX Direct Connect, with no service in the

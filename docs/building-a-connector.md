@@ -25,7 +25,7 @@ two shapes hit several of them unchanged:
 | Zero-amount rows | ✅ | ✅ | ✅ |
 | Dates a source does not have | ✅ | ✅ | ✅ |
 | Currency | ✅ | ✅ (not the `ledger_currency` argument) | ✅ (not the `ledger_currency` argument) |
-| The published guide is not the contract · Request budgets · Pages and commits | ✅ | — | — |
+| Asking for the same records again · The published guide is not the contract · Request budgets · Pages and commits | ✅ | — | — |
 | Coverage claims | ✅ | ✅ | ✅ (per file card, not per account) |
 | Reporting what was refused | ✅ | ✅ | ✅ |
 
@@ -44,6 +44,7 @@ two shapes hit several of them unchanged:
 - [Pending rows a source stops sending](#pending-rows-a-source-stops-sending)
 - [Currency](#currency)
 - [Balances](#balances)
+- [Asking for the same records again](#asking-for-the-same-records-again)
 - [The published guide is not the contract](#the-published-guide-is-not-the-contract)
 - [Request budgets and pausing](#request-budgets-and-pausing)
 - [Pages, commits, and what a failure may cost](#pages-commits-and-what-a-failure-may-cost)
@@ -85,6 +86,7 @@ otherwise learn by branching on `provider`:
 | `zero_amount_rows` | Whether $0 rows are kept or refused — see below. **No default.** |
 | `currency_scope` | Whether the provider states a currency per `"account"` or per `"transaction"` — see [Currency](#currency). **No default.** |
 | `offers_realtime_balances` | Whether `fetch_balances` can ask for a live balance rather than the provider's cached one. `True` puts a per-connection switch in the connection's settings — see [Balances](#balances). |
+| `can_refetch` | Whether `fetch_records` is implemented, so a data problem from this provider can be checked — see [Asking for the same records again](#asking-for-the-same-records-again). |
 
 Most have a default. `zero_amount_rows` and `currency_scope` deliberately do not, because their answers do
 not generalize between providers and a wrong inherited guess is silent.
@@ -487,6 +489,21 @@ declares `offers_realtime_balances` and leaves the choice to each connection.
   balance reflected them (a bank's "backdated" transfer). A balance and the rows dated through its day
   therefore disagree routinely, which is why stated balances are reconciled allowing for lag
   (`data-model.md` → *Stated balances are reconciled*), not span by span.
+
+## Asking for the same records again
+
+A wrong transaction is followed up by asking for it again (`data-model.md` → *Data problems*).
+`fetch_records` returns one account's transactions for a date range, each as the normalized row beside the
+provider's own record, which is the evidence in a report. An adapter that implements it declares
+`can_refetch`.
+
+- **It is separate from the sync's position.** A cursor provider uses its date-range request, and no cursor or
+  watermark moves.
+- **`complete` is a promise, because an absence is read from it.** It is `True` only when the provider
+  returned everything it holds for that account and range. A request declined for lack of allowance, or an
+  account the provider reported a problem with, answers incomplete.
+- **A metered adapter spends and checkpoints** as it does in a sync, on the account's own allowance where it
+  has one.
 
 ## The published guide is not the contract
 

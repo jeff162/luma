@@ -113,13 +113,15 @@ from backend.db.epochs import RULE_REACH_EPOCH_KEY, bump_epoch
 # the rows whose id a source's duplicate records already hold for a row of another origin. v111 adds
 # `recurring_series.name_source`, whether a series' name follows its charges or is one the user typed. v113
 # replaces `idx_txn_account` with `idx_txn_account_date`, which also finds each account's newest row. v114
-# adds the date to `idx_txn_amount_round`, so a lookup by amount within a few days seeks the window.
+# adds the date to `idx_txn_amount_round`, so a lookup by amount within a few days seeks the window. v115
+# lists the garbled copies already among connections' rows, in the data-problem tables it arrives with.
+# v116 adds `data_problem.ticket`.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 114
+CURRENT_VERSION = 116
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports `db.database`
 # and so this module. It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the
@@ -2975,6 +2977,36 @@ def _add_date_to_txn_amount_index(conn):
     conn.execute("DROP INDEX IF EXISTS idx_txn_amount_round")
 
 
+@migration(115)
+def _list_held_garbled_copies(conn):
+    # The data-problem tables come from the CREATE script; this looks once at the rows connections have
+    # already brought in, which no later sync will check.
+    _list_garbled_copies(conn)
+
+
+def _list_garbled_copies(conn):
+    """List the garbled copies among connections' rows (`services/data_problems.py`). Also a restore step, so
+    a backup older than the feature comes across the same way. Skipped on the partial schemas of the older
+    migration tests."""
+    from backend.services.data_problems import list_garbled
+
+    for table, needed in (("txn", {"posted_date", "external_transaction_id", "import_batch_id", "trashed_at"}),
+                          ("import_batch", {"connection_id", "profile_id"}),
+                          ("account", {"external_account_id"}),
+                          ("connection", {"nickname", "provider"}),
+                          ("data_problem_mark", {"mark_key"})):
+        if not needed <= {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            return
+    list_garbled(conn)
+
+
+@migration(116)
+def _add_data_problem_ticket(conn):
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(data_problem)")}
+    if columns and "ticket" not in columns:
+        conn.execute("ALTER TABLE data_problem ADD COLUMN ticket TEXT")
+
+
 def get_db_version(conn) -> int:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS db_meta (
@@ -3028,6 +3060,7 @@ POST_RESTORE_DATA_INIT = {
     107: _pair_stored_duplicate_reports,
     108: _confirm_copies_by_source_id,
     111: _classify_series_names,
+    115: _list_garbled_copies,
 }
 
 

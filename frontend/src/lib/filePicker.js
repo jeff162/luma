@@ -21,6 +21,7 @@ export const PICKER_IDS = {
   statementImport: 'statement-import',
   amazonImport: 'amazon-import',
   documents: 'documents',
+  statementEvidence: 'statement-evidence',
   importProfileSample: 'import-profile-sample',
 }
 

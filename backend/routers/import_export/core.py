@@ -71,7 +71,7 @@ from backend.services.categorizer import (
     rule_scalar_effects,
     source_match_text_from_json,
 )
-from backend.services import rule_alerts, rule_conflicts
+from backend.services import data_problems, rule_alerts, rule_conflicts
 from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
 from backend.services.txn_trash import restore_txns
 from backend.services.account_groups import group_owner_sql, joined_group_owner_sql, set_account_parent
@@ -3245,6 +3245,9 @@ class _ImportRun:
     batch_terminal_date: str | None = None
     # Id matches that restate a held row, pruned from the report like the ladder's own restatements.
     id_restatement_rows: set[int] = field(default_factory=set)
+    # txn id -> the file's own cells for a row stored, which the data-problem check keeps as evidence for the
+    # few it finds. References to the parsed rows, not copies.
+    source_rows: dict[str, dict] = field(default_factory=dict)
 
     def note_terminal_date(self, date: str) -> None:
         """Count a dated row toward the newest date the file reaches, which bounds its coverage."""
@@ -3817,7 +3820,7 @@ class _RowImporter:
                     self.source_ids.stamp(self.conn, adopted, incoming.source_txn_id)
             self._record_duplicate(incoming, row, payload, reason=verdict.reason, matched=verdict.matched)
             return
-        self._insert(incoming, payload, rule_result, rule_tag_ids)
+        self._insert(incoming, row, payload, rule_result, rule_tag_ids)
 
     def _refuted(self, txn_id, incoming: _IncomingRow) -> bool:
         return self.source_ids is not None and self.source_ids.refutes(txn_id, incoming.source_txn_id)
@@ -4003,12 +4006,13 @@ class _RowImporter:
         })
         self.run.row_results.append({"row": incoming.row_num, "status": "duplicate"})
 
-    def _insert(self, incoming: _IncomingRow, payload: dict, rule_result, rule_tag_ids: list) -> None:
+    def _insert(self, incoming: _IncomingRow, row: dict, payload: dict, rule_result, rule_tag_ids: list) -> None:
         """Store the row as a new transaction."""
         txn_id = _insert_imported_transaction(
             self.conn, self.run.batch_id, payload,
             flag_for_review=incoming.account["owner_id"] not in self.unflagged_owner_ids,
         )
+        self.run.source_rows[txn_id] = row
         sync_rule_tags_for_transaction(self.conn, txn_id, rule_tag_ids)
         self.rules.credit(rule_result, incoming.date)
         if incoming.is_pending:
@@ -4243,9 +4247,9 @@ def _record_arrivals(conn, batch_id: str) -> None:
     rule_alerts.record_arrivals(conn, batch_txn_ids)
 
 
-def _after_import(caller_conn, batch_id: str | None, restored: dict, *, replaced: bool) -> None:
+def _after_import(caller_conn, batch_id: str | None, restored: dict, *, replaced: bool, source_rows: dict) -> None:
     """The passes that run once the import transaction has committed: the cross-account suspect sweep,
-    marketplace linking, refund pairing and wallet pairing, in that order, over this batch's rows and then
+    data-problem check, marketplace linking, refund pairing and wallet pairing, in that order, over this batch's rows and then
     over the rejections that replacing a file restored; and, for a replacement, reclaiming the files of
     documents the replaced rows returned to the stored set that folded into a copy already there."""
     # Cross-account soft-flag sweep — catches matches between this batch's rows and existing rows on
@@ -4260,6 +4264,8 @@ def _after_import(caller_conn, batch_id: str | None, restored: dict, *, replaced
     # a one-shot bulk load, not a path the user runs into repeatedly.
     if batch_id:
         sweep_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db(), batch_id)
+        data_problems.after_ingest(
+            nullcontext(caller_conn) if caller_conn is not None else get_db(), source_rows, file_lines=source_rows)
         marketplaces.link_after_ingest(
             lambda: nullcontext(caller_conn) if caller_conn is not None else get_db(), batch_id=batch_id)
         pair_refunds_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
@@ -4512,7 +4518,8 @@ def run_import_parsed(
         # after this file's rows are in, since those are what a replacement exists to supply.
         restored = rejudge_orphaned_rejections(conn) if config.replace_batch_id else {}
 
-    _after_import(caller_conn, run.batch_id, restored, replaced=bool(config.replace_batch_id))
+    _after_import(caller_conn, run.batch_id, restored, replaced=bool(config.replace_batch_id),
+                  source_rows=run.source_rows)
     return _import_response(
         config, run, footer, accounts=accounts, profile_id=profile_id, rejected=rejected,
         import_summary=import_summary, error_context=error_context,

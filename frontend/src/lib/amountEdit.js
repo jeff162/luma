@@ -31,7 +31,7 @@
 // A row entered by hand belongs to no ingestion event: no import batch, and no provider id. That is how
 // `data-model.md` → *Transactions* already defines one, which is why this reads the absence rather than
 // asking for a column that would have to be backfilled to mean the same thing.
-function isHandEntered(txn) {
+export function isHandEntered(txn) {
   return !txn?.import_batch_id && !txn?.external_transaction_id
 }
 

@@ -64,7 +64,7 @@ from backend.session_signing import ClockSkewTolerantSessionMiddleware, ClockSke
 from backend.services import crypto_service, sign_in_sessions
 from backend.services.preferences import forget_departed_users
 from backend.routers.import_export import watch as import_watch
-from backend.routers import accounts, app_control, connections, auth, categories, currency, diagnostics, documents, import_export, owners, plaid, providers, purchases, recurring, reimbursements, rules, sync, tags, tasks, transaction_summaries, transactions, vault
+from backend.routers import accounts, app_control, connections, auth, categories, currency, data_problems, diagnostics, documents, import_export, owners, plaid, providers, purchases, recurring, reimbursements, rules, sync, tags, tasks, transaction_summaries, transactions, vault
 
 
 # Passed explicitly below so the session's lifetime is stated rather than inherited, and taken from the
@@ -359,6 +359,7 @@ app.include_router(categories.router,   prefix="/api/categories",    tags=["cate
 app.include_router(plaid.router,        prefix="/api/plaid",         tags=["plaid"])
 app.include_router(providers.router,    prefix="/api/providers",     tags=["providers"])
 app.include_router(connections.router,  prefix="/api/connections",   tags=["connections"])
+app.include_router(data_problems.router, prefix="/api/data-problems", tags=["data-problems"])
 app.include_router(sync.router,         prefix="/api/sync",          tags=["sync"])
 app.include_router(rules.router,        prefix="/api/rules",         tags=["rules"])
 app.include_router(owners.router,       prefix="/api/owners",        tags=["owners"])

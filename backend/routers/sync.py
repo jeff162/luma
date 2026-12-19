@@ -42,7 +42,7 @@ from backend.routers.import_export import marketplaces
 from backend.services.demo_gate import require_no_demo_data
 from backend.services.account_groups import group_owner_sql
 from backend.services.restore_state import require_no_pending_restore
-from backend.services import connection_log, crypto_service, rule_alerts, rule_conflicts
+from backend.services import connection_log, crypto_service, data_problems, rule_alerts, rule_conflicts
 from backend.services.connection_names import card_title, connection_display_name, nicknamed_connections
 from backend.services.providers import UnknownProviderError, get_adapter, resolve_app_config
 from backend.services.providers.config import (
@@ -61,6 +61,7 @@ from backend.services.categorizer import (
     recategorize_all,
     rule_scalar_effects,
 )
+from backend.services.connection_checks import record_fetcher, write_request_budget
 from backend.services.connection_dedupe import build_connection_dedupe
 from backend.services.duplicate_report_pairing import pair_report
 from backend.services.held_sync_rows import held_rows_by_provider_id, remove_held_row, update_held_row
@@ -220,16 +221,6 @@ def _utcnow_iso() -> str:
     # Note %S before the fractional %f: Python's %f is *microseconds*, not SQLite's seconds.fraction, so
     # omitting %S yields an unparseable "HH:MM:<micros>Z" string (renders as "Invalid Date" in the viewer).
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def _write_request_budget(conn, connection_id: str, request_budget: dict) -> None:
-    """Store a metered adapter's spend record with the time it was written. The record is opaque to
-    everything but its adapter, so the time beside it is what lets a restore tell which of two copies is
-    current (`provider_request_budget_at`)."""
-    conn.execute(
-        "UPDATE connection SET provider_request_budget = ?, provider_request_budget_at = ? WHERE id = ?",
-        (json.dumps(request_budget) if request_budget else None, _utcnow_iso(), connection_id),
-    )
 
 
 # Nested counters for one sync call: `{subject: Counter(bucket -> n)}`. The subject is the **provider's**
@@ -959,7 +950,7 @@ def _checkpoint_budget(conn, connection_id: str, request_budget: dict) -> None:
     provider cutting the connection off. Recording first can only forfeit an allowance nothing used — and
     this provider's refills, so that heals itself.
     """
-    _write_request_budget(conn, connection_id, request_budget)
+    write_request_budget(conn, connection_id, request_budget)
     conn.commit()
 
 
@@ -1205,6 +1196,7 @@ class _ConnectionPull:
     dedupe: Any = None
     provider_accounts: dict = field(default_factory=dict)
     held_rows: dict = field(default_factory=dict)
+    kept_out: dict = field(default_factory=dict)
 
 
 def _record(conn, run: _SyncRun, pull: _ConnectionPull, *, error=None, became_complete=False,
@@ -1620,6 +1612,11 @@ def _insert_added(conn, run: _SyncRun, rules: _SyncRules, pull: _ConnectionPull,
         return False
     if _advance_pending(conn, run, pull, t) or _settle_already_held(conn, run, pull, t):
         return False
+    if data_problems.is_kept_out(pull.kept_out, t):
+        # A bad copy the user removed, sent again unchanged (`docs/data-model.md` → *Data problems*).
+        run.skipped += 1
+        _bump(pull.account_tally, t["external_account_id"], "skipped_bad_copy")
+        return False
     row = _vet_incoming(pull, t, acc)
     if row.verdict.hard_reject:
         _refuse_duplicate(conn, run, pull, t, acc, row)
@@ -1723,6 +1720,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 # have a destination, reporting needs the ones that do not.
                 pull.provider_accounts = provider_account_index(conn, connection["id"])
                 pull.held_rows = held_rows_by_provider_id(conn, connection["id"])
+                pull.kept_out = data_problems.kept_out_rows(conn)
                 # A provider with no app-level credential resolves to an empty config rather than a missing
                 # one — "unconfigured" is its permanent normal state, not a setup step left undone.
                 app_config = {} if not pull.adapter.requires_app_config else resolve_app_config(
@@ -1971,7 +1969,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 # believing it has spent nothing — and the connection a user retries most is exactly the one
                 # that would overrun. `finally` rather than a line in each handler so a failure mode added
                 # later cannot silently opt out.
-                _write_request_budget(conn, connection["id"], request_budget)
+                write_request_budget(conn, connection["id"], request_budget)
 
             # Flip the connection out of "initial" once its history has actually been fetched to the end —
             # subsequent syncs then accrete onto monthly cards instead of the one backfill card. This reads
@@ -2100,6 +2098,15 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
     for card_id in run.cards_touched:
         sweep_after_ingest(get_db(), card_id, txn_ids=run.card_added_ids.get(card_id, []))
 
+    # New rows are looked over for garbled copies, and then the open problems of each connection this call
+    # could pull are checked against the provider, while the vault the sync opened is still open. Both follow
+    # the sync transaction, so neither holds the write lock across a request.
+    data_problems.after_ingest(get_db(), run.touched_ids)
+    for entry in run.diagnostics:
+        if not entry["error"]:
+            data_problems.check_after_sync(
+                get_db, entry["connection_id"], record_fetcher(request.state.user, entry["connection_id"]))
+
     # Marketplace orders imported before their card charge synced: link the ones the new rows settle
     # (routers/import_export/marketplaces.py). Ahead of PayPal pairing, which would otherwise claim the charge.
     if run.touched_ids:
@@ -2164,7 +2171,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
 # as opposite advice — a `skip` account is working as configured, an unmapped one is waiting on a decision.
 # Folding those two together is what made a correctly-configured connection report a problem forever.
 _SKIP_BUCKETS = ("skipped_by_choice", "skipped_unknown_account", "skipped_already_held",
-                 "skipped_zero_amount")
+                 "skipped_zero_amount", "skipped_bad_copy")
 
 
 def _skipped_breakdown(account_counts: dict | None, row: dict) -> dict | None:

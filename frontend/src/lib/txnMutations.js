@@ -202,6 +202,20 @@ export const txnMutations = {
     notifyTransactionsChanged()
     return result
   },
+
+  // The two data-problem actions that change the ledger: an extra copy to the Trash, and the provider's
+  // corrected values onto a row.
+  async removeDataProblemRow(problemId, entryId) {
+    const result = await api.removeDataProblemRow(problemId, entryId)
+    notifyTransactionsChanged()
+    return result
+  },
+
+  async updateDataProblemRow(problemId, entryId) {
+    const result = await api.updateDataProblemRow(problemId, entryId)
+    notifyTransactionsChanged()
+    return result
+  },
 }
 
 // Build the in-place row patch for an inline single-row category edit, so every categorize surface

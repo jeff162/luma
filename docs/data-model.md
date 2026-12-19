@@ -1896,6 +1896,80 @@ report does not ask it about two accounts already in one group; their flags stay
 Assertions are listed and reversible (`GET` / `POST` / `DELETE /accounts/distinct-pairs`). Forgetting
 one re-enables checking and does not revisit row decisions.
 
+### Data problems
+
+A source sometimes sends wrong data: an extra copy of a deposit with a garbled amount, a charge dated the
+wrong day. A **data problem** tracks such rows until the source is right
+(`services/data_problems.py`). `data_problem` is the problem, `data_problem_txn` its transactions, and
+`data_problem_mark` what outlives it.
+
+- **Flag, never block or correct.** A garbled copy can look like a genuine charge, so the row stays in the
+  ledger and its totals until the user removes it.
+- **The source saying it is fixed is not the fix.** Only a check against its data marks a problem fixed.
+- **Evidence is the source's own record**, the provider's response or the file's line, never Luma's stored
+  row, which could be wrong through a fault of Luma's.
+
+**What is recognized.** A live, posted row is a suspect when another row of the same source, on the same
+account and posting date with the same description, has an amount the suspect's whole-number amount could be
+a garbling of: the same amount without its cents, or one at least `FAR_TOO_LARGE` times smaller.
+Descriptions compare by their words, without month names, numbers and short words, because a copy can carry
+its date in front. The row beside it may be in the trash, since the real copy may have been set aside as a
+duplicate. New rows from every sync and file import are checked. Rows already held when the feature arrived
+are checked once, and only a connection's: a file's look-alikes are nearly all genuine, and years of them at
+once would bury the real ones.
+
+**Wrong dates and amounts** are added by hand, with the right value. An extra copy the check misses is added
+the same way. A connection's rows can also be named by the provider's id, several at once or none, which
+reaches one set aside as a duplicate, in no list to click.
+
+**Status** is `found`, `reported`, `claimed_fixed` (the source says so) or `fixed` (a check says so).
+
+- New suspects join their source's open `found` problem, so several make one report.
+- **A report on some of a problem's suspects splits them off** into a problem of their own, with the statement
+  lines that state their amounts, because each report has its own ticket, answer and fix. The rest keep the
+  original problem. `ticket` is what the source calls the report. `reported_at` is a day alone when the user
+  gave it, for a report sent outside Luma.
+- A check that finds the data still wrong returns `claimed_fixed` to `reported` and sets `still_wrong_at`,
+  which Tasks shows.
+- **Closing deletes the problem, its evidence and the report text.** Nothing closes by itself.
+
+**A mark is all that remains.** `settled` (called fine, or closed while still in the ledger) stops a row from
+being listed again. `keep_out` is set when a suspect is removed: a sync that receives that row again skips it
+(`skipped_bad_copy`) while its amount, posting date and description are unchanged, so emptying the Trash does
+not let it back, and a corrected version does come in. Restoring the row from the Trash clears its mark, and
+the next check asks again.
+
+**Checking a connection** asks the provider for one account's records over the dates involved, including the
+expected ones, through `ProviderAdapter.fetch_records`. It does not depend on the sync's position and changes
+nothing in the ledger. The first check stores the original record. It runs after a sync, while the vault is
+open, at most once per `CHECK_INTERVAL_HOURS` for a problem, and on request.
+
+| The provider's answer | Result |
+| --- | --- |
+| sent, same values | `unchanged` |
+| sent, with the expected value | `fixed` |
+| sent, with other values | `changed` |
+| not sent, but an identical record has an id the ledger does not hold | `unchanged`, under the new id |
+| not sent, though the listing is whole and another row of that day is | an extra copy is `fixed`; another kind is `gone` |
+| anything else | `unknown` |
+
+The other row has to be there for an absence to count, because a provider that stops returning old dates
+would otherwise look like one that fixed them.
+
+**A correction reaches the ledger only when asked.** A sync ignores changes to a posted row of a provider
+with no change feed, so a checked row whose values moved offers *Update the transaction*, which writes the
+provider's values. An amount is refused on a split or reimbursable row, whose parts rest on it.
+
+**A file's problem cannot be checked**, since there is nothing to ask again. It carries the line from the
+file, kept when the import finds the row, and is closed by hand. So is one whose connection was removed.
+
+**The account's own statement is the independent proof.** It comes from whoever holds the account: a bank, a
+card company, or a payment service such as PayPal. Its text is read in memory, the lines that name an amount in
+the problem are offered, and only the lines chosen are kept, never the file.
+
+A problem names transactions by id with no foreign key, because it outlives the row it is about. A `found`
+suspect whose row left the ledger without being removed here (an undone import) is dropped.
+
 ### external_transaction_id
 
 `txn.external_transaction_id` is the provider's id for a synced row; NULL for file and hand-entered
@@ -2027,9 +2101,9 @@ provider's answer, not the app's own pre-flight refusals.
 - The columns `skipped_no_account` / `skipped_already_held` are vestigial; the buckets live in
   `account_counts` and are summed on read (`_skipped_breakdown`).
 
-**`skipped` on a sync is four separate events**, counted per provider account in `account_counts`:
+**`skipped` on a sync is five separate events**, counted per provider account in `account_counts`:
 `skipped_by_choice` (mapped `skip`), `skipped_unknown_account` (no mapping yet), `skipped_already_held`
-(the top-up's overlap) and `skipped_zero_amount`. `attention` is raised only for
+(the top-up's overlap), `skipped_zero_amount` and `skipped_bad_copy` (*Data problems*). `attention` is raised only for
 `skipped_held_by_other_connection`: rows whose card belongs to a different, still-existing connection,
 which is what a transaction-id collision looks like. An unmapped account is already reported by the
 "N to map" badge. The log names the provider accounts behind a no-destination count, by their current

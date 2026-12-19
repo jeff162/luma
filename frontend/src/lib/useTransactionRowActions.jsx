@@ -39,6 +39,7 @@ import { useContextMenu, ContextMenu, NotePopover, getTxnMerchantLabel } from '.
 import TagPickerWithCreate from '../components/TagPickerWithCreate.jsx'
 import RuleActionModal from '../components/RuleActionModal.jsx'
 import SplitEditorDialog from '../components/SplitEditorDialog.jsx'
+import ReportDataProblemDialog from '../components/dataProblems/ReportDataProblemDialog.jsx'
 import { wholeTransactionRow } from './splitRows.js'
 import { UndoToast } from '../components/CategoryTreePrimitives.jsx'
 import { AppConfirmDialog, AppNoticeDialog, FloatingPanel } from '../components/ui.jsx'
@@ -55,6 +56,7 @@ export function useTransactionRowActions({ onOpenDetail, reconcileRow, removeRow
   const [tagTarget, setTagTarget] = useState(null)
   const [sourceDetailTarget, setSourceDetailTarget] = useState(null)
   const [pendingTrash, setPendingTrash] = useState(null)
+  const [problemTarget, setProblemTarget] = useState(null)
   // Shared tag list for the row's Tags modal (loaded once app-wide; see useTags).
   const { tags: tagModalAllTags, loading: tagsLoading, addTag: addTagToCache } = useTags()
   const [contextRuleMatch, setContextRuleMatch] = useState({ txnId: null, loading: false, ruleId: null })
@@ -339,6 +341,8 @@ export function useTransactionRowActions({ onOpenDetail, reconcileRow, removeRow
     setSourceDetailTarget,
     pendingTrash,
     setPendingTrash,
+    problemTarget,
+    setProblemTarget,
     tagModalAllTags,
     tagsLoading,
     addTagToCache,
@@ -406,6 +410,7 @@ export function TransactionRowActionsChrome({ controller }) {
     menu, menuReady, closeMenu, onOpenDetail,
     setNoteTarget, setTagTarget, setPendingTrash,
     noteTarget, tagTarget, pendingTrash,
+    problemTarget, setProblemTarget,
     sourceDetailTarget, setSourceDetailTarget,
     tagModalAllTags, tagsLoading, addTagToCache,
     ruleModalState, setRuleModalState,
@@ -431,6 +436,7 @@ export function TransactionRowActionsChrome({ controller }) {
           onEditNote={txn => { setNoteTarget(txn); closeMenu() }}
           onEditTags={txn => { setTagTarget(txn); closeMenu() }}
           onMarkReviewed={txn => { markReviewed(txn); closeMenu() }}
+          onReportProblem={txn => { setProblemTarget(wholeTransactionRow(txn)); closeMenu() }}
           onTrash={txn => { setPendingTrash(txn); closeMenu() }}
           onOpenRule={openRuleFromMenu}
           onOpenSplit={categories?.length ? txn => { openSplitFromMenu(txn); closeMenu() } : undefined}
@@ -487,6 +493,9 @@ export function TransactionRowActionsChrome({ controller }) {
           onCancel={() => setPendingTrash(null)}
           width="min(520px, 100%)"
         />
+      ) : null}
+      {problemTarget ? (
+        <ReportDataProblemDialog txn={problemTarget} onClose={() => setProblemTarget(null)} />
       ) : null}
       {ruleModalState ? (
         <RuleActionModal

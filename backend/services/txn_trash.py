@@ -54,4 +54,8 @@ def trash_txns(conn: sqlite3.Connection, ids: Iterable[str]) -> list[str]:
 
 def restore_txns(conn: sqlite3.Connection, ids: Iterable[str]) -> list[str]:
     """Restore the trashed rows among `ids`. Returns the ids restored."""
-    return _move(conn, ids, set_sql="trashed_at = NULL", from_state_sql="trashed_at IS NOT NULL")
+    from backend.services.data_problems import release_marks  # lazy: it trashes through this module
+
+    restored = _move(conn, ids, set_sql="trashed_at = NULL", from_state_sql="trashed_at IS NOT NULL")
+    release_marks(conn, restored)
+    return restored

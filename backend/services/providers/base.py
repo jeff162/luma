@@ -190,6 +190,10 @@ class ProviderAdapter(ABC):
     # per-connection switch in the connection's settings; the live request is the provider's to bill.
     offers_realtime_balances: bool = False
 
+    # Whether `fetch_records` is implemented, so a data problem from this provider can be checked
+    # (`services/data_problems.py`).
+    can_refetch: bool = False
+
     # How far back a *routine* (non-backfill) sync reaches on a provider with no cursor that rides the default
     # range pull below. An adapter that keeps its own watermark (SimpleFIN) decides its own reach and ignores
     # it. Deliberately not applied to a cursor provider: for Plaid `days_requested` sets the window the item
@@ -423,6 +427,17 @@ class ProviderAdapter(ABC):
         the user turned it on. The default reports nothing: a provider whose pages carry balances has
         already reported them."""
         return {}
+
+    def fetch_records(self, app_config: dict, credential: str, *, external_account_id: str, start: date,
+                      end: date, request_budget: dict, budget_checkpoint) -> dict:
+        """One account's transactions posted from `start` through `end`, with the provider's own records:
+        `{"records": [{"row": dict, "record": dict}], "complete": bool}`, where `row` is the shape
+        `fetch_transactions` returns and `record` the JSON as received. For evidence and for checking whether
+        a wrong transaction was corrected, so `complete` is True only when the provider returned everything
+        it holds for that account and range: an absence is read from it. A metered adapter spends and
+        checkpoints as in `fetch_transactions_sync`, and answers incomplete where it declines to ask. Only
+        for adapters declaring `can_refetch`."""
+        raise NotImplementedError(f"{self.provider} cannot return its own records")
 
     def capture_fields(self) -> list[dict]:
         """What this provider can capture per transaction, for the connection's field picker:

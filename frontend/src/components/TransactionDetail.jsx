@@ -26,7 +26,9 @@ import FeatureExplainer from '../help/FeatureExplainer.jsx'
 import RuleSuggestionToast from './RuleSuggestionToast.jsx'
 import { useTransientTextEdit } from '../lib/uiInteractions.js'
 import TransactionListTable from './TransactionListTable.jsx'
-import { isSplitPartRow } from '../lib/splitRows.js'
+import { isHandEntered } from '../lib/amountEdit.js'
+import TransactionProblemLine from './dataProblems/TransactionProblemLine.jsx'
+import { isSplitPartRow, wholeTransactionRow } from '../lib/splitRows.js'
 import CopyTransactionsButton from './CopyTransactionsButton.jsx'
 import TransactionListToolbar from './TransactionListToolbar.jsx'
 import { useBulkTransactionEditing, BulkEditChrome } from '../lib/useBulkTransactionEditing.jsx'
@@ -614,6 +616,7 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
                   ? originRows.filter(row => !row.always).map(row => <OriginRow key={row.key} row={row} />)
                   : null}
               </div>
+              {isHandEntered(detailTxn) ? null : <TransactionProblemLine txn={wholeTransactionRow(detailTxn)} />}
             </div>
           </div>
           ) : null}

@@ -158,6 +158,9 @@ TABLE_TO_SECTION = {
     "amazon_funding_map": "amazon_funding_map",
     "txn_split": "txn_splits",
     "document": "documents",
+    "data_problem": "data_problems",
+    "data_problem_txn": "data_problem_txns",
+    "data_problem_mark": "data_problem_marks",
     "backup_history": "backup_history",
 }
 
@@ -280,6 +283,20 @@ class BackupFixtureTestCase(unittest.TestCase):
                 conn.execute("INSERT INTO txn_tag (txn_id, tag_id, rule_present, manual_state) VALUES (?, ?, 0, 1)", (txn, tag))
                 conn.execute("INSERT INTO category_tag (category_id, tag_id) VALUES (?, ?)", (leaf, tag))
                 conn.execute("INSERT INTO account_tag (account_id, tag_id) VALUES (?, ?)", (a2, tag))
+                conn.execute(
+                    "INSERT INTO data_problem (id, kind, status, source_id, connection_id, provider, source_name,"
+                    " reported_at, ticket, claimed_fixed_at, last_checked_at, still_wrong_at, report_text, statement_json)"
+                    " VALUES ('dp1', 'wrong_date', 'reported', 'fixture-conn', 'fixture-conn', 'plaid', 'Fixture Bank',"
+                    " '2026-04-16T08:00:00.000Z', 'TKT-1', '2026-04-17T08:00:00.000Z', '2026-04-18T08:00:00.000Z',"
+                    " '2026-04-18T08:00:00.000Z', 'the report', '{}')")
+                conn.execute(
+                    "INSERT INTO data_problem_txn (id, problem_id, role, suspect_id, txn_id, external_transaction_id,"
+                    " external_account_id, date, posted_date, amount, description, expected_date, expected_amount,"
+                    " record_json, latest_json, result) VALUES ('dpt1', 'dp1', 'suspect', 's', ?, 'plaid:x', 'ext-fixture',"
+                    " '2026-04-15', '2026-04-15', 10.0, 'M', '2026-04-14', 11.0, '{}', '{}', 'unchanged')", (txn,))
+                conn.execute(
+                    "INSERT INTO data_problem_mark (mark_key, mark, txn_id, amount, posted_date, date, description)"
+                    " VALUES ('plaid:y', 'keep_out', 'gone', 5.0, '2026-04-15', '2026-04-15', 'M')")
                 conn.execute(
                     "INSERT INTO account_balance (account_id, as_of_date, source, balance, available, recorded_at) "
                     "VALUES (?, '2026-04-15', 'provider', -412.5, 1587.5, '2026-04-15 08:00:00')", (a1,))

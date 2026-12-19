@@ -669,6 +669,7 @@ class SimpleFinAdapter(ProviderAdapter):
 
     requires_app_config = False
     has_cursor = False
+    can_refetch = True
     revokes_on_disconnect = False     # no revocation call exists; only the user, at the Bridge, can revoke
     # The handle is derived from the credential (see `connect`), so a fresh access URL is a fresh handle:
     # a re-link has to be told which connection it replaces, or it lands as a second one.
@@ -983,6 +984,37 @@ class SimpleFinAdapter(ProviderAdapter):
                 listed.append({"external_account_id": account_external_id,
                                "start": start.isoformat(), "end": end.isoformat()})
         return out, warnings, advisories, dropped
+
+    def fetch_records(self, app_config: dict, credential: str, *, external_account_id: str, start: date,
+                      end: date, request_budget: dict, budget_checkpoint) -> dict:
+        account = _strip_prefix(external_account_id)
+        records, complete, window_start = [], True, start
+        while window_start <= end:
+            window_end = min(window_start + timedelta(days=PENDING_REACH_DAYS), end)
+            # One account per request, charged to that account's own allowance, so a check never spends what
+            # syncing needs.
+            if not _take_request(request_budget, external_account_id, _utcnow_epoch(), budget_checkpoint):
+                return {"records": records, "complete": False}
+            try:
+                payload, _, _ = self._get_accounts(credential, {
+                    "start-date": int(datetime.combine(window_start, datetime.min.time(), tzinfo=timezone.utc).timestamp()),
+                    "end-date":   int(datetime.combine(window_end, datetime.max.time(), tzinfo=timezone.utc).timestamp()),
+                    "version":    2,
+                }, context=f"checking {window_start.isoformat()}..{window_end.isoformat()}",
+                    repeated={"account": [account]})
+            except SimpleFinRateLimited:
+                return {"records": records, "complete": False}
+            impaired = _impaired_by_problems(payload)
+            found = next((a for a in payload.get("accounts") or [] if str(a.get("id")) == account), None)
+            if (found is None or impaired is None or str(found.get("conn_id")) in impaired[0]
+                    or account in impaired[1]):
+                complete = False
+            for t in (found or {}).get("transactions") or []:
+                row = self._normalize_txn(external_account_id, t)
+                if row["date"]:
+                    records.append({"row": row, "record": t})
+            window_start = window_end + timedelta(days=1)
+        return {"records": records, "complete": complete}
 
     def fetch_transactions(
         self, app_config: dict, credential: str, start_date: date | None = None, end_date: date | None = None

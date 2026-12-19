@@ -38,6 +38,8 @@ const txnMutationRestrictions = [
   { object: 'api', property: 'updateAmount', message: 'Use txnMutations.updateAmount so derived views get invalidated.' },
   { object: 'api', property: 'completeReimbursement', message: 'Use txnMutations.completeReimbursement so derived views get invalidated.' },
   { object: 'api', property: 'reopenReimbursement', message: 'Use txnMutations.reopenReimbursement so derived views get invalidated.' },
+  { object: 'api', property: 'removeDataProblemRow', message: 'Use txnMutations.removeDataProblemRow so derived views get invalidated.' },
+  { object: 'api', property: 'updateDataProblemRow', message: 'Use txnMutations.updateDataProblemRow so derived views get invalidated.' },
   { object: 'api', property: 'acceptRuleSuggestions', message: 'Use txnMutations.acceptRuleSuggestions so derived counts get invalidated.' },
   { object: 'api', property: 'setRuleSuggestionStatus', message: 'Use txnMutations.setRuleSuggestionStatus so derived counts get invalidated.' },
   { object: 'api', property: 'resolveRuleSuggestionConflictSet', message: 'Use txnMutations.resolveRuleSuggestionConflictSet so derived counts get invalidated.' },

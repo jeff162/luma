@@ -552,7 +552,7 @@ class SyncDiagnosticsLogTests(unittest.TestCase):
         self.assertEqual(self._log_rows()[0]["skipped"], 2, "the total still counts every skip")
         self.assertEqual(self._breakdown(), {
             "skipped_by_choice": 1, "skipped_unknown_account": 1,
-            "skipped_already_held": 0, "skipped_zero_amount": 0,
+            "skipped_already_held": 0, "skipped_zero_amount": 0, "skipped_bad_copy": 0,
         })
 
     def test_a_re_fetched_row_counts_as_already_held_not_as_lost(self):

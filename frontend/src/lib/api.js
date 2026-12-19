@@ -969,6 +969,25 @@ export const api = {
   createOwner: (data) => request('/owners', { method: 'POST', body: JSON.stringify(data) }),
   updateOwner: (id, data) => request(`/owners/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteOwner: (id) => request(`/owners/${id}`, { method: 'DELETE' }),
+  // Wrong data from a source, followed up until the source is right. Each write answers with the whole list.
+  getDataProblems: () => request('/data-problems'),
+  getDataProblemCount: () => request('/data-problems/count'),
+  getTransactionDataProblem: (txnId) => request(`/data-problems/for-transaction/${txnId}`),
+  reportDataProblem: (body) => request('/data-problems', { method: 'POST', body: JSON.stringify(body) }),
+  reportDataProblemsById: (body) => request('/data-problems/by-id', { method: 'POST', body: JSON.stringify(body) }),
+  checkDataProblem: (id) => request(`/data-problems/${id}/check`, { method: 'POST' }),
+  callDataProblemFine: (id, entryId) => request(`/data-problems/${id}/transactions/${entryId}/fine`, { method: 'POST' }),
+  removeDataProblemRow: (id, entryId) => request(`/data-problems/${id}/transactions/${entryId}/remove`, { method: 'POST' }),
+  updateDataProblemRow: (id, entryId) => request(`/data-problems/${id}/transactions/${entryId}/update`, { method: 'POST' }),
+  // `entryIds` limits the report to some of the problem's transactions.
+  getDataProblemReport: (id, entryIds = []) => request(
+    `/data-problems/${id}/report${entryIds.length ? `?${new URLSearchParams(entryIds.map(entry => ['entry', entry]))}` : ''}`),
+  editDataProblemReport: (id, body) => request(`/data-problems/${id}/report`, { method: 'PUT', body: JSON.stringify(body) }),
+  getDataProblemSummary: (id) => request(`/data-problems/${id}/summary`),
+  setDataProblemStatus: (id, body) => request(`/data-problems/${id}/status`, { method: 'POST', body: JSON.stringify(body) }),
+  readDataProblemStatement: (id, file) => uploadDocument(`/api/data-problems/${id}/statement`, file),
+  keepDataProblemStatement: (id, body) => request(`/data-problems/${id}/statement`, { method: 'PUT', body: JSON.stringify(body) }),
+  closeDataProblem: (id) => request(`/data-problems/${id}`, { method: 'DELETE' }),
   // Attached documents (receipts/invoices), and stored ones waiting for their transaction. The file itself
   // is never carried through JSON — it is uploaded as multipart and fetched back from its own URL, which is
   // what `documentFileUrl` is for. An upload is named by the File it sends: a paste names its file before

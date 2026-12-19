@@ -241,37 +241,44 @@ def fetch_balances(app_config: dict, access_token: str, *, realtime: bool = Fals
     return out
 
 
+def _transactions_in_range(app_config: dict, access_token: str, start_date: date, end_date: date,
+                           **options) -> list[dict]:
+    """Every transaction of a date range as Plaid sent it. Plaid pages its history; callers get the whole
+    slice rather than an offset to manage."""
+    client = _get_client(app_config)
+    out: list[dict] = []
+    while True:
+        request = TransactionsGetRequest(
+            access_token=access_token,
+            start_date=start_date,
+            end_date=end_date,
+            options=TransactionsGetRequestOptions(offset=len(out), count=500, **options),
+        )
+        with _plaid_errors():
+            response = client.transactions_get(request).to_dict()
+        out.extend(response["transactions"])
+        if not response["transactions"] or len(out) >= response["total_transactions"]:
+            return out
+
+
 def fetch_transactions(
     app_config: dict,
     access_token: str,
     start_date: date | None = None,
     end_date:   date | None = None,
 ) -> list[dict]:
-    client = _get_client(app_config)
-    if end_date   is None: end_date   = date.today()
-    if start_date is None: start_date = end_date - timedelta(days=30)
+    end_date = end_date or date.today()
+    start_date = start_date or end_date - timedelta(days=30)
+    return [_normalize_txn(t) for t in _transactions_in_range(app_config, access_token, start_date, end_date)]
 
-    all_txns = []
-    offset   = 0
 
-    while True:
-        # Plaid paginates transaction history; service callers expect a complete logical
-        # slice for the requested window, not a page cursor they have to manage.
-        request = TransactionsGetRequest(
-            access_token=access_token,
-            start_date=start_date,
-            end_date=end_date,
-            options=TransactionsGetRequestOptions(offset=offset, count=500),
-        )
-        with _plaid_errors():
-            response = client.transactions_get(request).to_dict()
-        txns      = response["transactions"]
-        all_txns.extend(txns)
-        if len(all_txns) >= response["total_transactions"]:
-            break
-        offset += len(txns)
-
-    return [_normalize_txn(t) for t in all_txns]
+def fetch_transaction_records(app_config: dict, access_token: str, *, start_date: date, end_date: date,
+                              account_id: str) -> list[tuple[dict, dict]]:
+    """One account's transactions in a date range, each as `(normalized, the record as JSON)`."""
+    return [
+        (_normalize_txn(t), json.loads(json.dumps(t, default=_iso_date)))
+        for t in _transactions_in_range(app_config, access_token, start_date, end_date, account_ids=[account_id])
+    ]
 
 
 def _currency_code(source: dict) -> str | None:

@@ -17,7 +17,8 @@ from pathlib import Path
 from backend.db.database import init_db
 from backend.routers.tasks import _balance_reconcile_tasks
 from backend.services.balance_reconciliation import (
-    RECONCILE_KIND, _Ledger, discrepancies, passes_through, reconcile_key, shown_discrepancies, with_rows_window,
+    RECONCILE_KIND, _Ledger, discrepancies, passes_through, reconcile_key, reconciles_without, shown_discrepancies,
+    with_rows_window,
 )
 from backend.services.signal_dismissals import dismiss
 
@@ -131,6 +132,19 @@ class ShownDiscrepancyTests(unittest.TestCase):
         for account_id, name in (("chk", "Harborline Checking"), ("sav", "Harborline Savings")):
             self.conn.execute("INSERT INTO account (id, name, display_name, type) VALUES (?, ?, ?, 'depository')",
                               (account_id, name, name))
+
+    def test_a_suspect_row_is_weighed_by_whether_the_balances_reconcile_without_it(self):
+        # The balances move only for the real charge.
+        for n in range(20):
+            self.conn.execute(
+                "INSERT INTO account_balance (account_id, as_of_date, source, balance, recorded_at) "
+                "VALUES ('chk', ?, 'provider', ?, '2026-01-01 00:00:00')", (day(n), 1000.0 if n < 8 else 990.0))
+        self.conn.execute("INSERT INTO import_batch (id, filename) VALUES ('b', 'sync')")
+        for txn_id, amount, on in (("bad", 4217.0, 3), ("real", 10.0, 8)):
+            self.conn.execute("INSERT INTO txn (id, account_id, import_batch_id, date, posted_date, amount) "
+                              "VALUES (?, 'chk', 'b', ?, ?, ?)", (txn_id, day(on), day(on), amount))
+        self.assertEqual(reconciles_without(self.conn, {"chk", "sav"}, {"bad"}), {"chk": "explains"})
+        self.assertEqual(reconciles_without(self.conn, {"chk"}, {"real"}), {})
 
     def _missing_movement(self, account_id: str, began: date, *, before: int = 5, after: int = 15):
         """Balances that drop by 50 on `began` with no row to account for it."""

@@ -717,6 +717,61 @@ def init_db(db_path: str | None = None):
             CREATE INDEX IF NOT EXISTS idx_connection_sync_log_started
                 ON connection_sync_log(started_at);
 
+            -- Wrong data from a source, tracked until the source is right (`docs/data-model.md` → *Data
+            -- problems*). `source_id` is the connection or the file source, `connection_id` the first of
+            -- those; neither is a foreign key, since a problem outlives its connection.
+            CREATE TABLE IF NOT EXISTS data_problem (
+                id               TEXT PRIMARY KEY,
+                kind             TEXT NOT NULL,   -- 'extra' | 'wrong_date' | 'wrong_amount'
+                status           TEXT NOT NULL,   -- 'found' | 'reported' | 'claimed_fixed' | 'fixed'
+                source_id        TEXT,
+                connection_id    TEXT,
+                provider         TEXT,
+                source_name      TEXT,
+                created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                reported_at      TEXT,            -- a timestamp, or the day alone where the user gave it
+                ticket           TEXT,            -- what the source calls the report
+                claimed_fixed_at TEXT,
+                last_checked_at  TEXT,            -- the last attempt, whatever came of it
+                still_wrong_at   TEXT,            -- a check contradicted 'claimed_fixed'
+                report_text      TEXT,
+                statement_json   TEXT             -- {"filename", "lines": [{"page", "text", "amount"}]}
+            );
+            -- A problem's transactions: each suspect, and the real row beside it (`suspect_id` names whose).
+            -- The values are the ledger row's when it was listed, and the JSON is {"row", "record"}: the
+            -- source's record as first received and as last received, with Luma's reading of it.
+            CREATE TABLE IF NOT EXISTS data_problem_txn (
+                id                      TEXT PRIMARY KEY,
+                problem_id              TEXT NOT NULL REFERENCES data_problem(id) ON DELETE CASCADE,
+                role                    TEXT NOT NULL,   -- 'suspect' | 'beside'
+                suspect_id              TEXT,
+                txn_id                  TEXT,
+                external_transaction_id TEXT,
+                external_account_id     TEXT,
+                date                    TEXT,
+                posted_date             TEXT,
+                amount                  REAL NOT NULL,
+                description             TEXT,
+                expected_date           TEXT,
+                expected_amount         REAL,
+                record_json             TEXT,
+                latest_json             TEXT,
+                result                  TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_data_problem_txn_problem ON data_problem_txn(problem_id);
+            -- What outlives a problem: 'settled' rows are not listed again, 'keep_out' rows are not synced
+            -- again while unchanged. Keyed by the provider's id, or 'txn:<id>' for a file's row.
+            CREATE TABLE IF NOT EXISTS data_problem_mark (
+                mark_key    TEXT PRIMARY KEY,
+                mark        TEXT NOT NULL,
+                txn_id      TEXT,
+                amount      REAL,
+                posted_date TEXT,
+                date        TEXT,
+                description TEXT,
+                created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            );
+
             -- App-level provider credentials (one row per provider): the app secret that identifies the
             -- Luma app to the aggregator (Plaid's client_id + secret), moved out of `.env` into the DB.
             -- Only `secret` is sensitive — it is vault-encrypted

@@ -100,6 +100,7 @@ _PATH_VALUES = {
     "batch_id": "SELECT id FROM import_batch WHERE source_kind = 'marketplace:amazon' LIMIT 1",
     "profile_id": "SELECT id FROM csv_import_profile ORDER BY rowid LIMIT 1",
     "connection_id": "SELECT id FROM connection LIMIT 1",
+    "problem_id": "SELECT id FROM data_problem LIMIT 1",
     "file_id": "SELECT id FROM import_watch_file LIMIT 1",
     "provider": "SELECT 'simplefin'",
     "progress_id": "SELECT 'no-such-run'",
@@ -184,6 +185,10 @@ class GetRoutesWriteLockTests(unittest.TestCase):
                              "mapping_mode) VALUES (?, 'ext-1', ?, 'existing')", (connection_id, account_id))
                 conn.execute("INSERT INTO import_watch_file (id, profile_id, filename, size, mtime, state) "
                              "VALUES (?, ?, 'waiting.csv', 10, 1.0, 'parked')", (str(uuid.uuid4()), profile_id))
+                conn.execute("INSERT INTO data_problem (id, kind, status, source_id, connection_id) "
+                             "VALUES ('problem-1', 'extra', 'found', ?, ?)", (connection_id, connection_id))
+                conn.execute("INSERT INTO data_problem_txn (id, problem_id, role, date, amount, record_json) "
+                             "VALUES ('entry-1', 'problem-1', 'suspect', '2026-01-05', 5.0, '{\"record\": {}}')")
                 urls = self._get_urls(conn, app)
             self.assertGreater(len(urls), 100, "the route walk found too few GET routes to mean anything")
 

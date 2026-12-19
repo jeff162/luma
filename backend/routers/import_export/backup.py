@@ -699,6 +699,11 @@ BACKUP_SECTIONS = (
     # The sync log, so a system moved elsewhere keeps what it showed. It describes the connections, so it
     # is restored only when they are replaced, with the credentials (`_restore_sections`).
     ("sync_log", "connection_sync_log", "SELECT * FROM connection_sync_log ORDER BY rowid"),
+    # Wrong data being followed up with a source, its evidence, and what keeps a removed copy from being
+    # synced again.
+    ("data_problems", "data_problem", "SELECT * FROM data_problem ORDER BY rowid"),
+    ("data_problem_txns", "data_problem_txn", "SELECT * FROM data_problem_txn ORDER BY rowid"),
+    ("data_problem_marks", "data_problem_mark", "SELECT * FROM data_problem_mark ORDER BY rowid"),
     # Attached receipts and invoices — the rows only. Each row's *file* rides as its own
     # `documents/<id>` member (see `_write_document_members`), which is the whole reason documents are
     # files rather than blobs: the bytes never enter this JSON.
@@ -716,11 +721,12 @@ BACKUP_SECTION_NAMES = tuple(section for section, _table, _query in BACKUP_SECTI
 # `documents` section plus the `documents/<id>` file members beside it, and 13 the
 # `recurring_signal_dismissals` section, 14 the `rule_overlap_dismissals` section, 15 the
 # `connections` section, 16 the `import_batch_rejected_rows` section, 17 the `backup_history` section, 18
-# the `rule_alert_hits` section, and 19 the `account_balances` section — all purely additive, which is why an older archive still restores through
+# the `rule_alert_hits` section, 19 the `account_balances` section, and 20 the
+# `data_problems`, `data_problem_txns` and `data_problem_marks` sections — all purely additive, which is why an older archive still restores through
 # exactly the same path with the new section simply absent. A section can also be retired: restore reads only the sections listed
 # above, so an older archive's retired section is ignored (`merchant_renames`, whose table was dropped).
-BACKUP_PAYLOAD_VERSION = 19
-RESTORABLE_PAYLOAD_VERSIONS = (7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19)
+BACKUP_PAYLOAD_VERSION = 20
+RESTORABLE_PAYLOAD_VERSIONS = (7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20)
 
 # How old a backup's resume points may be and still be handed back to a provider. Plaid documents a
 # `/transactions/sync` cursor as valid for at least a year after it was issued; past that nothing vouches
@@ -1385,6 +1391,10 @@ def _wipe_user_data_tables(conn):
     # Attached documents go with their transactions by cascade, but a *stored* one has no transaction to
     # take it, so the table is named. Only rows: the files are swept after the caller commits.
     conn.execute("DELETE FROM document")
+    # They name transactions and connections without foreign keys, so nothing cascades them.
+    conn.execute("DELETE FROM data_problem_txn")
+    conn.execute("DELETE FROM data_problem")
+    conn.execute("DELETE FROM data_problem_mark")
     conn.execute("DELETE FROM txn")
     # After txn (which references recurring_series via recurring_series_id), before category/account
     # (which recurring_series references).
@@ -2035,6 +2045,10 @@ def _restore_sections(conn, header: dict, section_rows, backup_version, source: 
             row["connection_id"] = connection_ids[row["connection_id"]]
         return row
 
+    def _local_source(row):
+        row["source_id"] = connection_ids.get(row.get("source_id"), row.get("source_id"))
+        return _local_connection(row)
+
     accounts = [_balance_totals_columns(_local_connection(dict(row))) for row in section_rows("accounts")]
     for row in accounts:
         row["display_name"] = (row.get("display_name") or row.get("name") or "").strip() or (row.get("name") or "")
@@ -2056,6 +2070,7 @@ def _restore_sections(conn, header: dict, section_rows, backup_version, source: 
     transforms = {
         "transactions": _transaction_transform(backup_version),
         "import_batches": _local_connection,
+        "data_problems": _local_source,
         "import_batch_duplicates": _redate_held_duplicate,
     }
     for section, table, _query in BACKUP_SECTIONS:

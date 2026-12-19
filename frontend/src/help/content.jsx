@@ -2371,6 +2371,11 @@ export const HELP_TOPICS = [
                   its own, each with the reason, and <strong>Check now</strong> looks for new files
                   immediately.</td>
               </tr>
+              <tr>
+                <td><strong>Data problems&hellip;</strong></td>
+                <td>Following up <HelpLink to="/help/data-problems">wrong data</HelpLink> a connection or file
+                  sent, with the number still open. At the top of the page, on both tabs.</td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -3922,6 +3927,81 @@ export const HELP_TOPICS = [
           usually less work than picking through a long history by hand. A cleaned file can be imported, checked,
           and then removed if it needs further refinement.
         </p>
+      </>
+    ),
+  },
+  {
+    id: 'data-problems',
+    section: 'importing',
+    title: 'Data problems',
+    surfaces: ['Import (Data problems)', 'Tasks'],
+    summary: 'Wrong data from a connection or file: finding it, reporting it to the source, and checking that it was fixed.',
+    body: () => (
+      <>
+        <p>*needs review*</p>
+        <p>
+          A connection or a file sometimes carries wrong data, such as a second copy of a deposit with a
+          garbled amount, or a charge with the wrong date. <strong>Data problems</strong> on the Import page
+          keeps track of each one until the source is right. Nothing in the ledger changes until{' '}
+          <strong>Remove</strong> or <strong>Update the transaction</strong> is chosen.
+        </p>
+        <h4>How a problem gets listed</h4>
+        <ul>
+          <li>
+            Extra copies are looked for after every sync and file import: two transactions on the same day
+            with the same description, where one amount has lost its cents or is at least a hundred times too
+            large. Some of these are genuine charges, and <strong>It&apos;s fine</strong> takes one off the
+            list for good.
+          </li>
+          <li>
+            <strong>Report a data problem&hellip;</strong> in a transaction&apos;s right-click menu, or under
+            Origin in its details, adds any other, with the right date or amount.
+            Once a transaction is listed, its details show the problem&apos;s status there instead.
+          </li>
+          <li>
+            <strong>Add by id&hellip;</strong> takes the provider&apos;s ids, one a line, each followed by the
+            right date or amount where one is wrong. It adds several at once, and reaches a transaction that was
+            set aside as a duplicate and is not in the ledger.
+          </li>
+        </ul>
+        <h4>Reporting it</h4>
+        <p>
+          <strong>Report&hellip;</strong> writes the text to send, from the data exactly as the source sent it.
+          For a connection that data is fetched by the check that follows a sync, or with <strong>Get the
+          provider&apos;s data</strong>. <strong>Statement&hellip;</strong> reads a statement downloaded
+          from the bank, card company or payment service that holds the account, and offers the lines with the
+          amounts in question, as proof that does not depend on the source. <strong>Mark as reported</strong>{' '}
+          keeps the text as sent.
+        </p>
+        <p>
+          A report can cover some of the transactions in a problem. Those become a problem of their own and the
+          rest stay unreported, so each report is followed separately. <strong>Already reported&hellip;</strong>{' '}
+          records one that was sent some other way, with its ticket number, date and text. <strong>Report
+          details&hellip;</strong> changes these later, such as when the ticket number arrives with the reply.
+        </p>
+        <h4>Checking for a fix</h4>
+        <p>
+          A connection&apos;s problems are checked after a sync, about once a day, and with <strong>Check
+          now</strong>. The provider is asked for the same transactions again, so a problem is only marked fixed
+          when its data is right, whatever the provider has said. <strong>Said to be fixed</strong> records the
+          claim, and Tasks reports it if the next check finds the data still wrong. A file cannot be checked, so
+          its problems are closed by hand.
+        </p>
+        <h4>The ledger</h4>
+        <ul>
+          <li>
+            <strong>Remove</strong> moves an extra copy to the Trash. Later syncs leave it out, even after the
+            Trash is emptied, unless the provider changes it. Restoring it lets it back in.
+          </li>
+          <li>
+            <strong>Update the transaction</strong> appears when the provider sends corrected values, and
+            writes them onto the transaction.
+          </li>
+          <li>
+            <strong>Close&hellip;</strong> deletes the problem and everything kept for it. A summary can be
+            downloaded first.
+          </li>
+        </ul>
       </>
     ),
   },

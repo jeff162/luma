@@ -22,6 +22,7 @@ import TagPickerWithCreate from './TagPickerWithCreate.jsx'
 import { ActionMenu } from './ActionMenu.jsx'
 import { AppNoticeDialog, Tooltip, ROW_HOVER_OPEN_DELAY_MS, getFloatingPanelSurfaceStyle, IconButton, HighlightedText, MatchExcerpt, PencilGlyph } from './ui.jsx'
 import { MerchantOriginHoverCard } from './OriginFields.jsx'
+import { isHandEntered } from '../lib/amountEdit.js'
 import { getTxnSourceType, hasFileOriginDetail } from '../lib/importSourceFields.js'
 import { formatSignedMoneyAmount, getTransactionAmountColor, transactionDirection } from '../lib/moneyDisplay.js'
 import { purchaseMarkerTooltip, purchaseRowSummary } from '../lib/purchaseLinks.js'
@@ -137,7 +138,7 @@ export function useContextMenu() {
   return { menu, onContextMenu, close }
 }
 
-export function ContextMenu({ menu, onClose, onOpenDetail, onShowSourceDetail, onEditNote, onEditTags, onOpenRule, onOpenSplit, onMarkRecurring, onRemoveFromRecurring, onRestoreRecurring, onMarkReviewed, onTrash, ruleActionLabel = 'Rule…' }) {
+export function ContextMenu({ menu, onClose, onOpenDetail, onShowSourceDetail, onEditNote, onEditTags, onOpenRule, onOpenSplit, onMarkRecurring, onRemoveFromRecurring, onRestoreRecurring, onMarkReviewed, onReportProblem, onTrash, ruleActionLabel = 'Rule…' }) {
   const { txn } = menu
   // Recurring: a member edits/views its series; a row the user previously removed offers a targeted
   // restore back into that same series; otherwise "Mark as recurring…" (which starts a new one).
@@ -167,6 +168,7 @@ export function ContextMenu({ menu, onClose, onOpenDetail, onShowSourceDetail, o
     txn.notes ? { label: 'Remove note', onClick: () => onEditNote(txn, true), danger: true } : null,
     onEditTags ? { label: '🏷 Tags…', onClick: () => onEditTags(txn) } : null,
     onMarkReviewed && txn.needs_review ? { label: '✓ Mark reviewed', onClick: () => onMarkReviewed(txn) } : null,
+    onReportProblem && !isHandEntered(txn) ? { label: '⚑ Report a data problem…', onClick: () => onReportProblem(txn) } : null,
     onTrash ? { label: '🗑 Send to trash…', onClick: () => onTrash(txn), danger: true, separatorBefore: true } : null,
   ]
   return (

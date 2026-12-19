@@ -7,6 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Data problems**, on the Import page, follows up wrong data from a connection or file. Extra copies with a
+  garbled amount are found after each sync and import, and any transaction can be reported for a wrong date or
+  amount or as an extra copy. Each problem keeps the source's original data, takes lines from the account's
+  own statement as proof, and writes the report to send or records one already sent, with its ticket number. A
+  sync then checks whether the provider's data was corrected, and Tasks says when it was, or when a claimed fix
+  was not. An extra copy removed here stays out of later syncs.
+
 ### Changed
 
 - The vault now opens for the task at hand instead of for the day. A sync or a new connection asks for the

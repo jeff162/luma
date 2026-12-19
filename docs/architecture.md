@@ -407,6 +407,8 @@ CSV import card (`data-model.md` → *Sync import cards*).
   account differ only in which accounts are asked for.
 - **The ledger's currency is a setting adapters are told** (`services/ledger_currency.py`); the adapter
   drops rows in another currency and reports them.
+- **Data problems are checked after the sync's rows have committed** (`services/connection_checks.py`),
+  because the vault is open then. A check that fails is logged and never fails the sync.
 - **`reauth_required` is separate from "syncing failed" because only it is actionable.** An adapter
   raises `ProviderCredentialRejected` when the provider stops accepting the credential, and the flag
   stays until a pull succeeds.
