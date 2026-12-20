@@ -63,6 +63,10 @@ user runs. `devDependencies` holds the build and test tools (vite, vitest, eslin
 packages in `dependencies` are the ones that reach the user's browser, and an advisory there should be
 resolved.
 
+Before your first commit, create `data/personal-data-terms.txt`, the list of your own details to keep out
+of the repository. It can be empty, but commits and `npm run lint` fail without it
+([The personal-data guard](#the-personal-data-guard)).
+
 You only need a `.env` file to change a default; the defaults suit development. `env_example.txt`
 describes each setting.
 
@@ -385,8 +389,13 @@ The exemption applies to its own line only, and only to `datetime.now()`. Nothin
 
 `scripts/check-personal-data.js` keeps the real account names, institutions and card last-4s of
 whoever runs the repo out of tracked files. Its list of terms lives in `data/personal-data-terms.txt`,
-which is gitignored, since a committed list would itself be the leak. With no list the check passes;
-with an empty list it fails.
+which is gitignored, since a committed list would itself be the leak. Everyone with a clone keeps their
+own list, and the check fails until the file exists. If you don't want a list, create an empty file:
+
+```bash
+mkdir -p data
+touch data/personal-data-terms.txt
+```
 
 Build or refresh the list from a database you name explicitly:
 
@@ -401,7 +410,8 @@ really identify you.
 
 When the guard fires, replace the value with a made-up one. `docs/collaboration-notes.md` lists the
 names to use, and the repo already uses Fablecard, Harborline, Riverstone and Northgate with invented
-masks. `data/personal-data-allow.txt` (also untracked) takes path prefixes for a known leftover.
+masks. `data/personal-data-allow.txt` (optional, also untracked) takes exact phrases a term may appear
+in, such as a copyright line, and `path:` lines (`path:docs/old/`) for files to skip.
 
 ### The ASCII guard
 

@@ -35,7 +35,7 @@ done
 STATUS=0
 
 # Personal data — every staged file, not just source: a real account name or card last-4 leaks the same
-# whether it lands in a fixture, a comment or a doc. No-ops unless a local term list exists (see
+# whether it lands in a fixture, a comment or a doc. Fails without a local term list, which may be empty (see
 # scripts/check-personal-data.js for why that list is not in the repository).
 if [ -n "$FILES" ]; then
   echo "Checking for personal data..."

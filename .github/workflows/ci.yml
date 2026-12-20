@@ -88,6 +88,11 @@ jobs:
         working-directory: frontend
         run: npm test
 
+      # The personal-data check fails without a term list. The real ones are never committed, so CI uses
+      # an empty list, which passes.
+      - name: Create an empty personal-data list
+        run: mkdir -p data && touch data/personal-data-terms.txt
+
       # Covers eslint, the frontend comment check, the backend comment check, ruff, the timestamp check
       # and the personal-data check. The Python-backed ones find their own interpreter, which the step
       # above has already put on PATH.

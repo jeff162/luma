@@ -1,111 +1,119 @@
 #!/usr/bin/env node
-
-// Guard against the repo's own real-data rule (`docs/collaboration-notes.md` → what to keep out of UI
-// copy, comments and fixtures): an account name, card last-4, or institution belonging to the person
-// running this must never reach a tracked file.
+// Copied from dev-notes/tools/check-personal-data.mjs; bring fixes back there.
 //
-// **The term list is deliberately not in the repository.** A committed denylist would *be* the
-// disclosure — one labelled, greppable place naming every bank and last-4 the rule exists to protect.
-// So the list lives in `data/` (gitignored) and this script is the only public half. With no list
-// present the check is a no-op, which is the correct behaviour on any other clone and in CI: it
-// protects the person whose data it is, not the project.
+// Fails when a tracked file contains a term from a private list, such as a
+// real name, email address or account number. With no arguments it checks
+// every file git tracks; a pre-commit hook passes the staged ones.
 //
-// **It never infers the list from ambient configuration.** Deriving terms from whatever database
-// `.env` currently points at fails silently and in the worst direction: with a test database
-// configured it derives fabricated names, matches nothing, and exits 0 looking exactly like a pass.
-// The list is therefore refreshed only when a database is named explicitly —
-// `scripts/refresh-personal-data-terms.py <db>` — and the loaded-term count is printed on every run,
-// so "checked nothing" is a visible line rather than a clean exit.
+// - The lists are not in the repository, because a committed list would
+//   publish what it protects.
+// - Everyone with a clone keeps their own list, so a missing one fails. An
+//   empty one passes: that is how someone chooses not to have a list.
+// - The number of terms is printed on every run, so a check that looked for
+//   nothing is visible.
 
-const fs = require('node:fs')
-const path = require('node:path')
-const { execFileSync } = require('node:child_process')
+const { execFileSync } = require("node:child_process");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
 
-const REPO_ROOT = path.resolve(__dirname, '..')
-const TERMS_FILE = path.join(REPO_ROOT, 'data', 'personal-data-terms.txt')
-const ALLOW_FILE = path.join(REPO_ROOT, 'data', 'personal-data-allow.txt')
+// An ignored folder, from the repository's root. It holds:
+// - personal-data-terms.txt: one term per line.
+// - personal-data-allow.txt (optional): exact phrases a term may appear in,
+//   such as a copyright line, and `path:` lines for files to skip.
+const LISTS_DIR = "data";
+const TERMS_FILE = `${LISTS_DIR}/personal-data-terms.txt`;
+const ALLOW_FILE = `${LISTS_DIR}/personal-data-allow.txt`;
 
+const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 28 });
+const root = git("rev-parse", "--show-toplevel").trim();
+
+/** The list's entries, without blank and `#` lines, or null with no file. */
 function readList(file) {
+  let text;
   try {
-    return fs.readFileSync(file, 'utf8')
-      .split(/\r?\n/)
-      .map((line) => line.replace(/\s+$/, ''))
-      .filter((line) => line && !line.startsWith('#'))
-  } catch {
-    return null
+    text = readFileSync(path.join(root, file), "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
   }
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
 }
 
-// A digits-only term is a card last-4: bounded by non-digits so it cannot match inside a date, an
-// amount or a longer identifier. Anything else is text, matched case-insensitively and bounded only
-// where the term's own edge is a word character — "Blue Cash" must not fire on "Blue Cashew", but a
-// term ending in punctuation has no boundary to assert.
+// - Digits alone are an account number's ending, so they must not match
+//   inside a longer number.
+// - Other terms ignore case, and match whole words only where the term's own
+//   edge is a letter or digit: "Pat" must not match "path", but a term ending
+//   in punctuation has no word edge.
 function toPattern(term) {
-  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  if (/^\d+$/.test(term)) return new RegExp(`(?<!\\d)${escaped}(?!\\d)`)
-  const left = /^\w/.test(term) ? '\\b' : ''
-  const right = /\w$/.test(term) ? '\\b' : ''
-  return new RegExp(`${left}${escaped}${right}`, 'i')
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (/^\d+$/.test(term)) return new RegExp(`(?<!\\d)${escaped}(?!\\d)`);
+  const left = /^[\p{L}\p{N}_]/u.test(term) ? "(?<![\\p{L}\\p{N}_])" : "";
+  const right = /[\p{L}\p{N}_]$/u.test(term) ? "(?![\\p{L}\\p{N}_])" : "";
+  return new RegExp(`${left}${escaped}${right}`, "iu");
 }
 
-const terms = readList(TERMS_FILE)
+const terms = readList(TERMS_FILE);
 if (terms === null) {
-  console.log(`Personal-data check: no term list at ${path.relative(REPO_ROOT, TERMS_FILE)} — skipping.`)
-  console.log('   (Expected on a clone that is not the data owner\'s. To enable it here, run:')
-  console.log('    python3 scripts/refresh-personal-data-terms.py <path-to-your-real.db>)')
-  process.exit(0)
+  console.error(
+    `Personal data check: ${path.join(root, TERMS_FILE)} is missing, so nothing was checked.\n` +
+      "Restore it from your backup, or create it with one term per line: the real names, email\n" +
+      `addresses and account numbers to keep out. If you don't want a list, create an empty file.\n` +
+      `Git must ignore ${LISTS_DIR}/, so the list is never pushed.`,
+  );
+  process.exit(1);
 }
 if (terms.length === 0) {
-  console.error(`❌ Personal-data check: ${path.relative(REPO_ROOT, TERMS_FILE)} is empty — nothing was checked.`)
-  console.error('   An empty list passes everything. Populate it or delete the file to skip deliberately.')
-  process.exit(1)
+  console.log(`Personal data check: ${TERMS_FILE} is empty, so nothing was checked.`);
+  process.exit(0);
 }
 
-// Paths already known to carry a term and not yet cleaned up. Untracked for the same reason the term
-// list is: the pairing of a path with a real name is itself the thing being protected.
-const allowed = readList(ALLOW_FILE) || []
-const patterns = terms.map((term) => ({ term, re: toPattern(term) }))
+const allow = readList(ALLOW_FILE) ?? [];
+const skippedPaths = allow
+  .filter((entry) => entry.startsWith("path:"))
+  .map((entry) => entry.slice("path:".length).trim())
+  .filter(Boolean);
+const phrases = allow.filter((entry) => !entry.startsWith("path:"));
+const patterns = terms.map((term) => ({ term, pattern: toPattern(term) }));
 
-// Only tracked content can leak, so the default sweep is `git ls-files` rather than the filesystem —
-// which also means the gitignored term list can never scan itself.
-const named = process.argv.slice(2)
-const files = named.length
-  ? named
-  : execFileSync('git', ['ls-files'], { cwd: REPO_ROOT, encoding: 'utf8' }).split('\n').filter(Boolean)
+const named = process.argv.slice(2);
+const files = named.length ? named : git("-C", root, "ls-files", "-z").split("\0").filter(Boolean);
+console.log(`Personal data check: ${terms.length} terms, ${files.length} files.`);
 
-console.log(`Personal-data check: ${terms.length} terms, ${files.length} files.`)
-
-let failed = false
+let found = 0;
 for (const file of files) {
-  const rel = path.relative(REPO_ROOT, path.resolve(REPO_ROOT, file))
-  if (allowed.some((prefix) => rel.startsWith(prefix))) continue
-  let bytes
+  const relative = path.relative(root, path.resolve(root, file)).replaceAll(path.sep, "/");
+  if (skippedPaths.some((prefix) => relative.startsWith(prefix))) continue;
+  let bytes;
   try {
-    bytes = fs.readFileSync(path.join(REPO_ROOT, rel))
-  } catch {
-    continue // deleted or unreadable — nothing to scan
+    bytes = readFileSync(path.join(root, relative));
+  } catch (error) {
+    // Deleted but still tracked, or a submodule.
+    if (error.code === "ENOENT" || error.code === "EISDIR") continue;
+    throw error;
   }
-  // Binary is skipped by git's own test, a NUL in the first 8 KB. Decoding it as text would match terms
-  // against compressed bytes, where a short term turns up by chance (it did, inside a screenshot's pixels).
-  if (bytes.subarray(0, 8000).includes(0)) continue
-  const contents = bytes.toString('utf8')
-  contents.split(/\r?\n/).forEach((line, i) => {
-    for (const { term, re } of patterns) {
-      if (!re.test(line)) continue
-      console.error(`${rel}:${i + 1}: real personal data — "${term}"`)
-      console.error(`    ${line.trim().slice(0, 160)}`)
-      failed = true
+  // Git's own test for binary: a short term can turn up by chance in an
+  // image's bytes.
+  if (bytes.subarray(0, 8000).includes(0)) continue;
+  const lines = bytes.toString("utf8").split(/\r?\n/);
+  for (const [index, line] of lines.entries()) {
+    // Replaced rather than removed, so the text on each side can't join up.
+    const checked = phrases.reduce((text, phrase) => text.replaceAll(phrase, "\0"), line);
+    for (const { term, pattern } of patterns) {
+      if (!pattern.test(checked)) continue;
+      console.error(`${relative}:${index + 1}: "${term}"`);
+      console.error(`    ${line.trim().slice(0, 160)}`);
+      found += 1;
     }
-  })
+  }
 }
 
-if (failed) {
-  console.error('\n❌ Personal-data check failed: replace with fabricated values.')
-  console.error('   docs/collaboration-notes.md names the vocabulary to use ("Rewards Card",')
-  console.error('   "Cashback Card", "Legacy Card" for cards) and the repo already')
-  console.error('   uses Fablecard / Harborline / Riverstone / Northgate with invented masks.')
-  console.error('   A path that is a known leftover can be listed in data/personal-data-allow.txt.')
-  process.exit(1)
+if (found > 0) {
+  console.error(
+    `Personal data check: ${found} found. Replace them with made-up values ` +
+      `(docs/collaboration-notes.md lists names to use), or add an allowed phrase or path to ${ALLOW_FILE}.`,
+  );
+  process.exit(1);
 }
-console.log('✅ No personal data in tracked files.')
-process.exit(0)
