@@ -75,7 +75,7 @@ import { PanelStackProvider } from './contexts/PanelStackContext.jsx'
 import { TransactionShareProvider } from './contexts/TransactionShareContext.jsx'
 import { useDismissibleLayer } from './lib/uiInteractions.js'
 import { ActionMenu } from './components/ActionMenu.jsx'
-import { AppConfirmDialog, AppDialog, Button, PillMark, Spinner, Toggle, Tooltip, TOUCH_GRIP_WIDTH, TouchResizeMark } from './components/ui.jsx'
+import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, PillMark, Spinner, Toggle, Tooltip, TOUCH_GRIP_WIDTH, TouchResizeMark } from './components/ui.jsx'
 import { NavPaneHint } from './components/NavPaneHint.jsx'
 import TransientTextInput from './components/TransientTextInput.jsx'
 import {
@@ -534,6 +534,11 @@ function NavPaneToggle({ collapsed, onToggle }) {
   )
 }
 
+// The chooser and nav use `{ id, name }` for the unified user_account rows.
+function localProfilesFrom(identsResp) {
+  return (identsResp?.identities || []).map(i => ({ id: i.id, name: i.display_name }))
+}
+
 function getLocalProfileStorageKey(dbInstanceId) {
   return dbInstanceId ? `${LOCAL_PROFILE_STORAGE_KEY_PREFIX}.${dbInstanceId}` : null
 }
@@ -657,6 +662,8 @@ function LocalPreferenceProfileScreen({
   onCompleteWelcome,
   onRename,
   onDelete,
+  // Renaming and deleting a user need a session, which exists once someone has been picked in this browser.
+  canManage,
   creating,
   error,
   onClearError,
@@ -675,10 +682,25 @@ function LocalPreferenceProfileScreen({
   // The chooser owns its own delete confirmation so the dialog is mounted while the chooser is up
   // (it renders as a full-screen route, so a dialog rendered by the parent app tree would be hidden).
   const [pendingDelete, setPendingDelete] = useState(null)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const deletingSoleVaultMember = useSoleVaultMember(pendingDelete?.id, () => api.getIdentities().then(r => r.identities))
 
   const hasProfiles = profiles.length > 0
   const trimmedName = name.trim()
+
+  async function confirmDelete() {
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      await onDelete(pendingDelete)
+      setPendingDelete(null)
+    } catch (err) {
+      setDeleteError(err?.message || 'Could not delete this user.')
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   // First-run data-entry choices. Each card creates the user and sends them once to that surface; the
   // catch-all completion contract is { name, destination, loadDemo } (see handleCompleteWelcomeSetup).
@@ -819,6 +841,7 @@ function LocalPreferenceProfileScreen({
                       onClick={() => onSelect(profile)}
                       className="ui-pill"
                       onContextMenu={e => {
+                        if (!canManage) return
                         e.preventDefault()
                         setMenu({
                           profile,
@@ -1083,7 +1106,7 @@ function LocalPreferenceProfileScreen({
                 setEditingName(menu.profile.name)
               },
             },
-            { label: 'Delete', danger: true, separatorBefore: true, onClick: () => setPendingDelete(menu.profile) },
+            { label: 'Delete', danger: true, separatorBefore: true, onClick: () => { setDeleteError(''); setPendingDelete(menu.profile) } },
           ]}
         />
       ) : null}
@@ -1091,10 +1114,13 @@ function LocalPreferenceProfileScreen({
         <AppConfirmDialog
           title="Delete user?"
           description={`Delete user "${pendingDelete.name}"? This removes their saved preferences.`}
-          confirmLabel="Delete"
+          confirmLabel={deleting ? 'Deleting…' : 'Delete'}
           confirmVariant="danger"
+          confirmDisabled={deleting}
+          cancelDisabled={deleting}
+          error={deleteError}
           borderColor="color-mix(in srgb, var(--danger) 35%, var(--border))"
-          onConfirm={() => { onDelete(pendingDelete); setPendingDelete(null) }}
+          onConfirm={confirmDelete}
           onCancel={() => setPendingDelete(null)}
           width="min(480px, 100%)"
         >
@@ -1339,6 +1365,7 @@ export default function App() {
   const [navProfileMenu, setNavProfileMenu] = useState(null)
   const [navProfileEditing, setNavProfileEditing] = useState(false)
   const [navProfileDraft, setNavProfileDraft] = useState('')
+  const [navProfileNotice, setNavProfileNotice] = useState(null)   // { title, description } of a rename that failed
   const [startupRouteApplied, setStartupRouteApplied] = useState(false)
   const [bootPreferences, setBootPreferences] = useState(null)
   const [bootPreferenceSubjectId, setBootPreferenceSubjectId] = useState('')
@@ -1463,9 +1490,7 @@ export default function App() {
         if (!status.auth_enabled) {
           const identsResp = await api.getIdentities().catch(() => ({ identities: [] }))
           if (cancelled) return
-          // Present the unified user_account rows as the local chooser; keep the internal `{id, name}`
-          // shape the picker/nav already use by folding display_name -> name.
-          const profiles = (identsResp?.identities || []).map(i => ({ id: i.id, name: i.display_name }))
+          const profiles = localProfilesFrom(identsResp)
           setLocalProfiles(profiles)
           const rememberedId = localStore.get(getLocalProfileStorageKey(status.db_instance_id || ''))
           // An already-established (pwless) session — status.user — means an identity is picked; adopt it
@@ -1790,8 +1815,21 @@ export default function App() {
     }
   }
 
-  async function handleRenameLocalProfile(profileId, name) {
-    const resp = await api.renameIdentity(profileId, name)
+  // After a failed rename or delete: another tab may have removed the user, and a delete can fail after the
+  // user is already gone.
+  function refreshLocalProfiles() {
+    api.getIdentities().then(resp => setLocalProfiles(localProfilesFrom(resp))).catch(() => { })
+  }
+
+  // Throws on failure, because the chooser and the nav report it in different places.
+  async function renameLocalProfile(profileId, name) {
+    let resp
+    try {
+      resp = await api.renameIdentity(profileId, name)
+    } catch (err) {
+      refreshLocalProfiles()
+      throw err
+    }
     const updated = resp?.identity ? { id: resp.identity.id, name: resp.identity.display_name } : null
     if (!updated) return
     setLocalProfiles(prev => prev.map(profile => profile.id === profileId ? updated : profile).sort((a, b) => a.name.localeCompare(b.name)))
@@ -1801,11 +1839,28 @@ export default function App() {
     }
   }
 
-  // The chooser confirms the deletion itself and calls this on confirm, so this performs the delete.
+  async function handleChooserRename(profileId, name) {
+    setLocalProfileError('')
+    try {
+      await renameLocalProfile(profileId, name)
+    } catch (err) {
+      setLocalProfileError(`Could not rename to "${name}": ${err?.message || 'something went wrong.'}`)
+    }
+  }
+
+  // The chooser confirms the deletion itself and calls this on confirm, so this performs the delete. A
+  // failure is thrown for the chooser to show in that confirmation.
   async function handleDeleteLocalProfile(profile) {
     if (!profile) return
-    await api.deleteIdentity(profile.id)
+    try {
+      await api.deleteIdentity(profile.id)
+    } catch (err) {
+      refreshLocalProfiles()
+      throw err
+    }
     setLocalProfiles(prev => prev.filter(item => item.id !== profile.id))
+    // The session belonged to the deleted user, so the server no longer accepts it.
+    if (currentUser?.id === profile.id) setCurrentUser(null)
     const deletedCurrentProfile =
       activeLocalProfile?.id === profile.id || previousLocalProfile?.id === profile.id
     if (deletedCurrentProfile) {
@@ -1881,7 +1936,14 @@ export default function App() {
       setNavProfileDraft(currentName)
       return
     }
-    await handleRenameLocalProfile(activeLocalProfile.id, next)
+    try {
+      await renameLocalProfile(activeLocalProfile.id, next)
+    } catch (err) {
+      setNavProfileNotice({
+        title: `Could not rename "${currentName}" to "${next}"`,
+        description: err?.message || 'Something went wrong.',
+      })
+    }
   }
 
   if (!authChecked) {
@@ -1930,8 +1992,9 @@ export default function App() {
           onSelect={profile => activateLocalProfile(profile, { forceStartupRoute: !localProfilePickerDismissible })}
           onCreate={handleCreateLocalProfile}
           onCompleteWelcome={handleCompleteWelcomeSetup}
-          onRename={handleRenameLocalProfile}
+          onRename={handleChooserRename}
           onDelete={handleDeleteLocalProfile}
+          canManage={!!currentUser}
           showCancel={localProfilePickerDismissible && localProfiles.length > 0}
           onCancel={cancelLocalProfilePicker}
         />
@@ -1993,6 +2056,13 @@ export default function App() {
                               <SyncStatusRenderer />
                               <VaultGateRenderer />
                               <style>{GLOBAL_SCROLLBAR_STYLES}</style>
+                              {navProfileNotice ? (
+                                <AppNoticeDialog
+                                  title={navProfileNotice.title}
+                                  description={navProfileNotice.description}
+                                  onClose={() => setNavProfileNotice(null)}
+                                />
+                              ) : null}
                               {pendingShutdown ? (
                                 <AppConfirmDialog
                                   title="Shut down Luma?"
