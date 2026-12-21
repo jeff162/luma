@@ -432,7 +432,7 @@ function DraftAccountRow({ owners, onCreate, onCancel, creating, gridTemplateCol
   const [name, setName] = useState('')
   const [type, setType] = useState('depository')
   const [ownerId, setOwnerId] = useState('')
-  const [ownerError, setOwnerError] = useState('')
+  const [error, setError] = useState('')
   const nameRef = useRef(null)
   const personalOwners = getPersonalOwners(owners)
   const assignableOwners = getAssignableOwners(owners)
@@ -441,25 +441,24 @@ function DraftAccountRow({ owners, onCreate, onCancel, creating, gridTemplateCol
     nameRef.current?.focus()
   }, [])
 
+  const soleOwnerId = personalOwners.length === 1 ? personalOwners[0].id : ''
   useEffect(() => {
-    if (personalOwners.length === 1) {
-      setOwnerId(personalOwners[0].id)
-      setOwnerError('')
-    }
-  }, [personalOwners])
+    if (soleOwnerId) setOwnerId(soleOwnerId)
+  }, [soleOwnerId])
 
   async function submit() {
     const trimmed = name.trim()
     if (!trimmed || creating) return
     if (personalOwners.length > 1 && !ownerId) {
-      setOwnerError('Select an owner before creating this account.')
+      setError('Select an owner before creating this account.')
       return
     }
-    setOwnerError('')
-    await onCreate({ name: trimmed, type, owner_id: ownerId || null })
-    setName('')
-    setType('depository')
-    setOwnerId(personalOwners.length === 1 ? personalOwners[0]?.id || '' : '')
+    setError('')
+    try {
+      await onCreate({ name: trimmed, type, owner_id: ownerId || null })
+    } catch (err) {
+      setError(err?.message || 'The account could not be created.')
+    }
   }
 
   return (
@@ -483,7 +482,10 @@ function DraftAccountRow({ owners, onCreate, onCancel, creating, gridTemplateCol
             <TransientTextInput
               ref={nameRef}
               value={name}
-              onChange={setName}
+              onChange={value => {
+                setName(value)
+                setError('')
+              }}
               onCommit={submit}
               onCancel={onCancel}
               restoreOnEscape
@@ -502,7 +504,10 @@ function DraftAccountRow({ owners, onCreate, onCancel, creating, gridTemplateCol
           <PillSelect
             value={type}
             options={ACCOUNT_TYPES}
-            onChange={setType}
+            onChange={value => {
+              setType(value)
+              setError('')
+            }}
             minOpenWidth={160}
           />
 
@@ -513,7 +518,7 @@ function DraftAccountRow({ owners, onCreate, onCancel, creating, gridTemplateCol
               options={assignableOwners.map(o => ({ value: o.id, label: o.name }))}
               onChange={value => {
                 setOwnerId(value)
-                setOwnerError('')
+                setError('')
               }}
               minOpenWidth={138}
             />
@@ -534,9 +539,9 @@ function DraftAccountRow({ owners, onCreate, onCancel, creating, gridTemplateCol
             ×
           </IconButton>
         </div>
-        {ownerError && (
-          <div style={{ padding: '0 10px 2px 10px', fontSize: 11, color: 'var(--danger)' }}>
-            {ownerError}
+        {error && (
+          <div role="alert" style={{ padding: '0 10px 2px 10px', fontSize: 11, color: 'var(--danger)' }}>
+            {error}
           </div>
         )}
       </form>
@@ -544,18 +549,28 @@ function DraftAccountRow({ owners, onCreate, onCancel, creating, gridTemplateCol
   )
 }
 
-function OwnerPill({ owner, editing, draft, onDraftChange, onStartEdit, onCommitEdit, onCancelEdit, onContextMenu }) {
+// `renameRequest` counts the owner menu's Rename choices for this owner, as it does for an account row.
+function OwnerPill({ owner, renameRequest, onRename, onStartEdit, onContextMenu }) {
   const shared = isSharedOwner(owner)
-  if (editing) {
+  const name = useTransientTextEdit(owner.name || '', { onCommit: onRename })
+
+  useEffect(() => {
+    if (renameRequest) name.beginEdit()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [renameRequest])
+
+  if (name.editing) {
     return (
       <TransientTextInput
-        value={draft}
-        onChange={onDraftChange}
-        onCommit={onCommitEdit}
-        onCancel={onCancelEdit}
+        value={name.draft}
+        onChange={name.setDraft}
+        onCommit={name.commitEdit}
+        onCancel={name.cancelEdit}
         restoreOnEscape
+        error={name.error}
+        aria-label="Owner name"
         style={controlStyle({
-          width: Math.max(78, draft.length * 8 + 28),
+          width: Math.max(78, name.draft.length * 8 + 28),
           minWidth: 78,
           maxWidth: 180,
           height: ACCOUNT_CONTROL_HEIGHT,
@@ -572,7 +587,10 @@ function OwnerPill({ owner, editing, draft, onDraftChange, onStartEdit, onCommit
     <Tooltip describeTrigger content={shared ? 'Built-in shared owner' : 'Click to rename'}>
       <button
         type="button"
-        onClick={onStartEdit}
+        onClick={() => {
+          onStartEdit()
+          name.beginEdit()
+        }}
         onContextMenu={shared ? (e => e.preventDefault()) : onContextMenu}
         className="ui-pill"
         style={{
@@ -612,8 +630,7 @@ function OwnersPanel({ owners, onCreateOwner, onSaveOwner, onDeleteOwner, onErro
   // other owner's.
   const ownerRows = getAssignableOwners(owners)
   const ownersSummary = formatCountSummary(visibleOwners.length, 'owner')
-  const [editingOwnerId, setEditingOwnerId] = useState(null)
-  const [ownerDraft, setOwnerDraft] = useState('')
+  const [renameRequest, setRenameRequest] = useState(null)
   const [creatingOwner, setCreatingOwner] = useState(false)
   const [newOwnerDraft, setNewOwnerDraft] = useState('')
   const [ownerMenu, setOwnerMenu] = useState(null)
@@ -621,8 +638,6 @@ function OwnersPanel({ owners, onCreateOwner, onSaveOwner, onDeleteOwner, onErro
 
   useEffect(() => {
     if (disabled) {
-      setEditingOwnerId(null)
-      setOwnerDraft('')
       setCreatingOwner(false)
       setNewOwnerDraft('')
       setOwnerMenu(null)
@@ -637,24 +652,6 @@ function OwnersPanel({ owners, onCreateOwner, onSaveOwner, onDeleteOwner, onErro
     })
     return () => cancelAnimationFrame(id)
   }, [creatingOwner])
-
-  async function commitEdit() {
-    const trimmed = ownerDraft.trim()
-    const current = owners.find(o => o.id === editingOwnerId)
-    if (!current) {
-      setEditingOwnerId(null)
-      setOwnerDraft('')
-      return
-    }
-    if (!trimmed || trimmed === current.name) {
-      setEditingOwnerId(null)
-      setOwnerDraft('')
-      return
-    }
-    await onSaveOwner(current.id, { name: trimmed })
-    setEditingOwnerId(null)
-    setOwnerDraft('')
-  }
 
   async function setOwnerSwitch(owner, key, enabled) {
     try {
@@ -701,19 +698,11 @@ function OwnersPanel({ owners, onCreateOwner, onSaveOwner, onDeleteOwner, onErro
                 <Fragment key={owner.id}>
                   <OwnerPill
                     owner={owner}
-                    editing={editingOwnerId === owner.id}
-                    draft={ownerDraft}
-                    onDraftChange={setOwnerDraft}
+                    renameRequest={renameRequest?.ownerId === owner.id ? renameRequest.nonce : 0}
+                    onRename={nextName => onSaveOwner(owner.id, { name: nextName })}
                     onStartEdit={() => {
-                      setEditingOwnerId(owner.id)
-                      setOwnerDraft(owner.name)
                       setCreatingOwner(false)
                       setNewOwnerDraft('')
-                    }}
-                    onCommitEdit={commitEdit}
-                    onCancelEdit={() => {
-                      setEditingOwnerId(null)
-                      setOwnerDraft('')
                     }}
                     onContextMenu={e => {
                       e.preventDefault()
@@ -784,11 +773,7 @@ function OwnersPanel({ owners, onCreateOwner, onSaveOwner, onDeleteOwner, onErro
             ) : (
               <Button
                 variant="secondary"
-                onClick={() => {
-                  setEditingOwnerId(null)
-                  setOwnerDraft('')
-                  setCreatingOwner(true)
-                }}
+                onClick={() => setCreatingOwner(true)}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -870,8 +855,7 @@ function OwnersPanel({ owners, onCreateOwner, onSaveOwner, onDeleteOwner, onErro
                 label: 'Rename',
                 onClick: () => {
                   setCreatingOwner(false)
-                  setEditingOwnerId(ownerMenu.owner.id)
-                  setOwnerDraft(ownerMenu.owner.name)
+                  setRenameRequest(prev => ({ ownerId: ownerMenu.owner.id, nonce: (prev?.nonce || 0) + 1 }))
                 },
               },
               {
@@ -1234,13 +1218,21 @@ function AccountRow({
 
   async function changeType(type) {
     if (type === typeValue) return
-    await savePatch({ type })
+    try {
+      await savePatch({ type })
+    } catch (error) {
+      onError('Could not change the account type', error)
+    }
   }
 
   async function changeOwner(owner_id) {
     const next = owner_id || ''
     if (next === (account.owner_id || '')) return
-    await savePatch({ owner_id: next })
+    try {
+      await savePatch({ owner_id: next })
+    } catch (error) {
+      onError('Could not change the owner', error)
+    }
   }
 
   async function submitCreateOwner() {
@@ -1822,6 +1814,12 @@ export default function Accounts() {
     return rows
   }
 
+  // The write has already been answered by the time this runs, so a reload that fails is not reported as
+  // the write failing.
+  function refreshAfterWrite() {
+    return reloadAccounts().catch(() => { })
+  }
+
   async function handleSetAccountTags(accountId, nextTagIds) {
     setAccounts(prev => prev.map(account => (
       account.id === accountId ? { ...account, tag_ids: nextTagIds } : account
@@ -1984,7 +1982,7 @@ export default function Accounts() {
   async function reopenAccount(account) {
     try {
       await api.updateAccount(account.id, { closed_on: '' })
-      await reloadAccounts()
+      await refreshAfterWrite()
       notifyAccountsChanged()
     } catch (error) {
       showAsyncNotice('Could not reopen the account', error)
@@ -1994,7 +1992,7 @@ export default function Accounts() {
   async function setBalanceReconcile(account, skip) {
     try {
       await api.updateAccount(account.id, { skip_balance_reconcile: skip })
-      await reloadAccounts()
+      await refreshAfterWrite()
     } catch (error) {
       showAsyncNotice('Could not change the balance check', error)
     }
@@ -2003,7 +2001,7 @@ export default function Accounts() {
   // The history flag's remedies open dialogs from links inside the ⚠'s hint, so the dialogs are rendered
   // here, outside the tooltip that closes as the pointer leaves it.
   const { actionsFor: historyFlagRemedies, dialogs: historyFlagDialogs } = useHistoryFlagRemedies(async () => {
-    await reloadAccounts()
+    await refreshAfterWrite()
     notifyAccountsChanged()
   })
   const historyFlagActions = (account, flag) => historyFlagRemedies(
@@ -2012,7 +2010,7 @@ export default function Accounts() {
   async function dismissClosedFlag(account) {
     try {
       await api.dismissClosedBalanceFlag(account.id)
-      await reloadAccounts()
+      await refreshAfterWrite()
     } catch (error) {
       showAsyncNotice('Could not dismiss the warning', error)
     }
@@ -2023,7 +2021,7 @@ export default function Accounts() {
     try {
       await api.createAccount(data)
       setShowCreateAccount(false)
-      await reloadAccounts()
+      await refreshAfterWrite()
     } finally {
       setCreatingAccount(false)
     }
@@ -2048,7 +2046,7 @@ export default function Accounts() {
       setSortIndicatorActive(false)
     }
     // A new type can give the account wallet match text the server chose, which the row does not hold yet.
-    if (patch.type !== undefined) await reloadAccounts()
+    if (patch.type !== undefined) await refreshAfterWrite()
     notifyAccountsChanged()
   }
 
@@ -2075,7 +2073,7 @@ export default function Accounts() {
         await api.deleteAccount(account.id, { transactions: 'delete' })
       }
       setPendingRemoval(null)
-      await reloadAccounts()
+      await refreshAfterWrite()
       notifyAccountsChanged()
     } catch (error) {
       // The dialog stays open on a refusal so the choice that was refused is still on screen.
@@ -2117,7 +2115,12 @@ export default function Accounts() {
   async function createOwnerForAccount(accountId, name) {
     const owner = await createOwner(name)
     if (!owner?.id) throw new Error('Owner response did not include an id.')
-    await api.updateAccount(accountId, { owner_id: owner.id })
+    try {
+      await api.updateAccount(accountId, { owner_id: owner.id })
+    } catch (error) {
+      showAsyncNotice(`“${owner.name}” was added, but not assigned to the account`, error)
+      return
+    }
     setAccounts(prev => prev.map(account => (
       account.id === accountId
         ? { ...account, owner_id: owner.id, owner_name: owner.name }
@@ -2163,7 +2166,7 @@ export default function Accounts() {
     setMovingAccountId(source.id)
     try {
       await api.attachAccount(source.id, target.id)
-      await reloadAccounts()
+      await refreshAfterWrite()
       notifyAccountsChanged()
       // Merging sets the child's own account tags aside — the parent's tags govern its transactions now
       // (see data-model.md). Offer to *promote* only the child's tags the parent lacks, so they keep
@@ -2199,7 +2202,7 @@ export default function Accounts() {
     setMovingAccountId(account.id)
     try {
       await api.detachAccount(account.id)
-      await reloadAccounts()
+      await refreshAfterWrite()
       notifyAccountsChanged()
     } catch (error) {
       setNoticeDialog({
@@ -2218,7 +2221,7 @@ export default function Accounts() {
     setMovingAccountId(account.id)
     try {
       await api.makePrimaryAccount(account.id)
-      await reloadAccounts()
+      await refreshAfterWrite()
       notifyAccountsChanged()
     } catch (error) {
       showAsyncNotice('Could not make the account primary', error)
@@ -2688,7 +2691,7 @@ export default function Accounts() {
           onClose={() => setBalanceDialogAccount(null)}
           onSaved={async () => {
             setSortIndicatorActive(false)
-            await reloadAccounts()
+            await refreshAfterWrite()
             notifyAccountsChanged()
           }}
         />
@@ -2700,7 +2703,7 @@ export default function Accounts() {
           memberCount={closeDialogAccount.parent_account_id ? 0 : accounts.filter(a => a.parent_account_id === closeDialogAccount.id).length}
           onClose={() => setCloseDialogAccount(null)}
           onSaved={async () => {
-            await reloadAccounts()
+            await refreshAfterWrite()
             notifyAccountsChanged()
           }}
         />

@@ -8,8 +8,8 @@ worse, the row keeps showing a change that was never saved. The rule is already 
 (`ui-patterns.md` → *Loading and feedback*, "A result goes where it is guaranteed to be seen"); the code
 does not keep it in the places below.
 
-**Where it stands:** started. The shared controls, the Categories page and the Recurring page are done; the
-other per-page items are left.
+**Where it stands:** started. The shared controls and the Categories, Recurring and Accounts pages are done;
+the other per-page items are left.
 
 **Done when:**
 
@@ -39,11 +39,6 @@ Unless noted, the fix is a page-level `AppNoticeDialog` holding `{ title, descri
 - `AppConfirmDialog` takes an `error`, for a confirm that stays open on failure.
 - Before sending a bulk's requests in parallel, check that the endpoint does not read, change and write back
   shared data; if it does, send them one at a time and still collect every outcome.
-
-**Accounts** (`pages/Accounts.jsx`; `showAsyncNotice` / `onError` already exist):
-
-- New-account row (`DraftAccountRow` → `createAccount`): form stays filled with no reason; beside the row.
-- Type and owner pills (`changeType`, `changeOwner`) and inline owner rename (`OwnersPanel` `commitEdit`).
 
 **Rules** (`pages/Rules.jsx`):
 
