@@ -18,6 +18,7 @@ translation a real one does.
 from __future__ import annotations
 
 import json
+import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -199,6 +200,37 @@ class ConnectionLogTests(unittest.TestCase):
                 r = client.put("/api/sync/diagnostics/retention", json={"days": days})
                 self.assertEqual(r.status_code, 400, days)
             self.assertEqual(self._log(client)["retention_days"], connection_log.DEFAULT_RETENTION_DAYS)
+
+    # A refusal SQLite makes of the log row alone, by a trigger on this connection: `ABORT` undoes the
+    # statement, `ROLLBACK` the whole transaction, as a full disk does.
+    def _refuse_log_rows(self, conn, how):
+        conn.execute(
+            "CREATE TEMP TRIGGER refuse_log BEFORE INSERT ON main.connection_sync_log "
+            f"WHEN NEW.provider = 'refused' BEGIN SELECT RAISE({how}, 'refused'); END"
+        )
+
+    def _log_ids(self):
+        with get_db() as conn:
+            return {r["id"] for r in conn.execute("SELECT id FROM connection_sync_log")}
+
+    def test_a_log_row_that_cannot_be_written_leaves_the_callers_work_to_commit(self):
+        with api_client():
+            with get_db() as conn:
+                conn.execute("INSERT INTO connection_sync_log (id, provider, event) VALUES ('before', 'plaid', 'connect')")
+                self._refuse_log_rows(conn, "ABORT")
+                connection_log.write_event(conn, event=connection_log.CONNECT, provider="refused")
+                conn.execute("INSERT INTO connection_sync_log (id, provider, event) VALUES ('after', 'plaid', 'connect')")
+            self.assertEqual(self._log_ids(), {"before", "after"})
+
+    def test_a_log_row_whose_failure_lost_the_callers_transaction_fails_the_caller(self):
+        # Swallowed, the write after it would commit on its own, without the one before.
+        with api_client():
+            with self.assertRaises(sqlite3.Error), get_db() as conn:
+                conn.execute("INSERT INTO connection_sync_log (id, provider, event) VALUES ('before', 'plaid', 'connect')")
+                self._refuse_log_rows(conn, "ROLLBACK")
+                connection_log.write_event(conn, event=connection_log.CONNECT, provider="refused")
+                conn.execute("INSERT INTO connection_sync_log (id, provider, event) VALUES ('after', 'plaid', 'connect')")
+            self.assertEqual(self._log_ids(), set())
 
 
 if __name__ == "__main__":

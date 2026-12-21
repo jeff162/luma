@@ -590,7 +590,7 @@ BACKUP_SECTIONS = (
     # running in the process that wrote them).
     ("connections", "connection",
      "SELECT id, provider, external_id, institution, nickname, created_at, captured_fields, realtime_balances, "
-     "transactions_cursor, "
+     "transactions_cursor, deferred_removals, paging_start_cursor, "
      "initial_sync_complete, last_synced_at, last_sync_error, last_sync_error_at, consecutive_sync_failures, "
      "last_sync_warnings, reauth_required, last_sync_outcome, last_sync_summary, provider_request_budget, "
      "provider_request_budget_at FROM connection ORDER BY rowid"),
@@ -1402,6 +1402,8 @@ def _wipe_user_data_tables(conn):
     # Owed rescans name payees of the ledger being replaced. Not backed up (derived state), so the
     # restored ledger starts owing nothing; the daily full scan covers a debt the backup was taken with.
     conn.execute("DELETE FROM recurring_rescan_owed")
+    # The same for the checks owed the rows being replaced (`ingest_followups`).
+    conn.execute("DELETE FROM ingest_followup_owed")
     conn.execute("DELETE FROM import_batch_duplicate")
     conn.execute("DELETE FROM import_batch_rejected_row")
     conn.execute("DELETE FROM import_batch_account")
@@ -1486,7 +1488,9 @@ def _restore_connections(conn, rows, header: dict, *, replace: bool = False) -> 
     **The resume point is the backup's own**, which is what makes this a return to the backed-up state
     rather than a fresh start: it was written in the same export as the rows, so it claims exactly the data
     just restored — and a delta sync from it re-delivers everything the provider reported since, including
-    rows added after the backup. Two cases cannot vouch for it and reset instead: a backup older than
+    rows added after the backup. The removals still owed from that point go with it (`deferred_removals`),
+    since the provider will not report them again, and so does where an unfinished run of pages began
+    (`paging_start_cursor`). Two cases cannot vouch for it and reset instead: a backup older than
     `RESTORED_CURSOR_MAX_AGE_DAYS` (or with no date), and a live row whose handle has changed since, which
     names a different feed.
 
@@ -1538,6 +1542,8 @@ def _restore_connections(conn, rows, header: dict, *, replace: bool = False) -> 
             if column in values:
                 values[column] = int(values[column] or 0)
         values["transactions_cursor"] = row.get("transactions_cursor") if keep_cursor else None
+        values["deferred_removals"] = row.get("deferred_removals") if keep_cursor else None
+        values["paging_start_cursor"] = row.get("paging_start_cursor") if keep_cursor else None
         values["initial_sync_complete"] = int(row.get("initial_sync_complete") or 0) if keep_cursor else 0
         values["provider_request_budget"], values["provider_request_budget_at"] = budget, budget_at
         if row.get("institution") is not None:
@@ -2362,7 +2368,8 @@ def restore_from_archive(zf, force: bool = False, artifact_path: Optional[str] =
 
     Everything that can refuse — the digests, the compatibility guard, the restoring administrator's
     password, the retired key and the passkeys left behind — runs before anything is touched.
-    The financial data then commits and the accounts part follows (`accounts_backup.apply`). With both the
+    The financial data then commits and the accounts part follows (`accounts_backup.apply`); if that fails,
+    the refusal (`accounts_not_restored`) says the data went back without it. With both the
     data and the credentials restored, the connections are replaced outright rather than reconciled, and
     `removed_connections` names those this install had and the backup does not.
 
@@ -2449,7 +2456,19 @@ def restore_from_archive(zf, force: bool = False, artifact_path: Optional[str] =
         compact_if_worthwhile(reason="restored a backup")
         refresh_planner_statistics(reason="restored a backup")
     if accounts_part is not None:
-        result["accounts"] = accounts_backup.apply(accounts_part, passkey_hosts)
+        try:
+            result["accounts"] = accounts_backup.apply(accounts_part, passkey_hosts)
+        except Exception as exc:
+            if not restores_data:
+                raise
+            # The ledger has committed and no transaction spans the two databases, so this failure is not
+            # the whole restore's: said as such, a bare error would read as nothing having changed.
+            log_error(f"[backup] restored the data but not the accounts: {exc}", exc_info=exc)
+            raise HTTPException(status_code=500, detail={
+                "code": "accounts_not_restored",
+                "message": "The ledger was restored, but the users and security were not. Restoring users & "
+                           "security from the same file completes it.",
+            }) from exc
         if left_behind:
             result["passkeys_elsewhere"] = left_behind
         if retired_slots is not None:

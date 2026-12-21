@@ -27,6 +27,8 @@ from backend.routers.import_export import core as core_module
 from backend.routers import providers as providers_module
 
 from backend.tests._fake_adapter import DONE as _DONE, FakeCursorAdapter as _FakeAdapter
+from backend.services import duplicate_detection, ingest_followups
+from backend.services.providers.base import ProviderFeedChanged
 from backend.services.source_capabilities import KEEP_ZERO_AMOUNT, REJECT_ZERO_AMOUNT
 
 
@@ -293,6 +295,174 @@ class SyncPeriodCardTests(unittest.TestCase):
                 ).fetchone()
         self.assertIsNone(back["trashed_at"])
         self.assertIsNone(back["rejection_reason"])
+
+    def _held(self, *txn_ids):
+        with self._use_db_path(), get_db() as conn:
+            return {r["external_transaction_id"]: r["trashed_at"] for r in conn.execute(
+                f"SELECT external_transaction_id, trashed_at FROM txn "
+                f"WHERE external_transaction_id IN ({', '.join('?' * len(txn_ids))})", txn_ids)}
+
+    def _deferred_removals(self):
+        with self._use_db_path(), get_db() as conn:
+            return conn.execute("SELECT deferred_removals FROM connection WHERE id = ?",
+                                (self.connection_id,)).fetchone()[0]
+
+    def test_a_removal_survives_a_pull_that_fails_on_a_later_page(self):
+        # The provider reports a removal once. The page carrying it commits the cursor past it, and
+        # removals wait for the last page, so a pull that failed before then used to lose it for good.
+        with self._driven_sync([self._txn("t1", -10.0, "Coffee")]):
+            pass
+        adapter = _FakeAdapter(pages=[{"removed": ["t1"], "has_more": True, "next_cursor": "c1"}])
+        first_page = adapter.fetch_transactions_sync
+
+        def fail_after_first_page(*args, **kwargs):
+            if adapter.calls:
+                raise RuntimeError("provider unavailable")
+            return first_page(*args, **kwargs)
+
+        adapter.fetch_transactions_sync = fail_after_first_page
+        with self._driven_sync(adapter=adapter):
+            pass
+        self.assertEqual(self._connection()["consecutive_sync_failures"], 1)
+        self.assertEqual(self._connection()["transactions_cursor"], "c1", "the first page committed")
+        self.assertIsNone(self._held("t1")["t1"], "not applied before the drain finishes")
+        self.assertEqual(json.loads(self._deferred_removals()), ["t1"])
+
+        retry = _FakeAdapter(pages=[{"next_cursor": "c2"}])
+        with self._driven_sync(adapter=retry) as res:
+            self.assertEqual(res["removed"], 1)
+        self.assertEqual(retry.calls[0]["cursor"], "c1", "the retry starts past the removal")
+        self.assertIsNotNone(self._held("t1")["t1"])
+        self.assertIsNone(self._deferred_removals())
+
+    def _fail_on_insert(self, txn_id):
+        """Make inserting `txn_id` raise, as a failure partway through applying a page would."""
+        insert = sync_module._insert_row
+
+        def failing(conn, run, rules, pull, t, *rest):
+            if t["external_transaction_id"] == txn_id:
+                raise RuntimeError("insert failed")
+            return insert(conn, run, rules, pull, t, *rest)
+        return mock.patch.object(sync_module, "_insert_row", failing)
+
+    def test_a_page_that_fails_partway_is_discarded_whole(self):
+        pages = [
+            {"added": [self._txn("t1", -1.0, "A")], "has_more": True, "next_cursor": "c1",
+             "update_status": "NOT_READY"},
+            {"added": [self._txn("t2", -2.0, "B"), self._txn("t3", -3.0, "C")], "next_cursor": "c2"},
+        ]
+        with self._fail_on_insert("t3"), self._driven_sync(pages=pages):
+            pass
+        self.assertEqual(set(self._held("t1", "t2", "t3")), {"t1"}, "t2 went with its page")
+        self.assertEqual(self._connection()["transactions_cursor"], "c1")
+        self.assertEqual(self._connection()["consecutive_sync_failures"], 1)
+        self.assertEqual([c["row_count"] for c in self._cards()], [1], "the card counts only what it holds")
+
+        with self._driven_sync(pages=[pages[1]]) as res:
+            self.assertEqual(res["added"], 2)
+        self.assertEqual(set(self._held("t1", "t2", "t3")), {"t1", "t2", "t3"})
+
+    def test_a_card_made_by_a_discarded_page_is_not_written_to_afterwards(self):
+        # The card is created with the page's first row and goes with the rollback, so the run must
+        # forget it too: the end of the run writes each card it remembers, and this one no longer exists.
+        pages = [{"added": [self._txn("t1", -1.0, "A"), self._txn("t2", -2.0, "B")]}]
+        with self._fail_on_insert("t2"), self._driven_sync(pages=pages) as res:
+            self.assertEqual(res["added"], 0)
+        self.assertEqual(self._held("t1", "t2"), {})
+        self.assertEqual(self._cards(), [])
+        with self._use_db_path(), get_db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM ingest_followup_owed").fetchone()[0], 0,
+                             "nothing is owed for rows that were discarded")
+        self.assertEqual(self._connection()["consecutive_sync_failures"], 1)
+
+    def _scripted(self, *steps):
+        """A fake whose calls follow `steps` in order: a page dict is served, an exception is raised."""
+        adapter = _FakeAdapter()
+        served = _FakeAdapter(pages=[s for s in steps if isinstance(s, dict)])
+
+        def fetch(*args, **kwargs):
+            step = steps[len(adapter.calls)]
+            adapter.calls.append({"cursor": kwargs.get("cursor")})
+            if isinstance(step, Exception):
+                raise step
+            return served.fetch_transactions_sync(*args, **kwargs)
+
+        adapter.fetch_transactions_sync = fetch
+        return adapter
+
+    def _paging_start(self):
+        with self._use_db_path(), get_db() as conn:
+            return conn.execute("SELECT paging_start_cursor FROM connection WHERE id = ?",
+                                (self.connection_id,)).fetchone()[0]
+
+    def test_a_run_whose_data_changed_is_fetched_again_from_its_start(self):
+        with self._driven_sync([self._txn("t0", -5.0, "Old")]):
+            pass
+        self._complete_initial()
+        first = {"added": [self._txn("t1", -1.0, "A")], "removed": ["t0"], "has_more": True, "next_cursor": "c1"}
+        adapter = self._scripted(first, ProviderFeedChanged("changed"), first,
+                                 {"added": [self._txn("t2", -2.0, "B")], "next_cursor": "c2"})
+        with self._driven_sync(adapter=adapter) as res:
+            self.assertEqual(res["added"], 2)
+            self.assertEqual(res["removed"], 1, "a removal the run reports twice is applied once")
+        self.assertEqual([c["cursor"] for c in adapter.calls], ["c0", "c1", "c0", "c1"])
+        self.assertEqual(set(self._held("t1", "t2")), {"t1", "t2"})
+        self.assertIsNotNone(self._held("t0")["t0"])
+        row = self._connection()
+        self.assertEqual((row["transactions_cursor"], row["consecutive_sync_failures"]), ("c2", 0))
+        self.assertIsNone(self._paging_start(), "the run finished")
+        self.assertIsNone(self._deferred_removals())
+
+    def test_a_pull_that_gives_up_leaves_the_next_sync_asking_from_the_runs_start(self):
+        self._complete_initial()
+        first = {"added": [self._txn("t1", -1.0, "A")], "has_more": True, "next_cursor": "c1"}
+        steps = [first, ProviderFeedChanged("changed")] * (sync_module._MAX_PAGING_RESTARTS + 1)
+        with self._driven_sync(adapter=self._scripted(*steps)):
+            pass
+        row = self._connection()
+        self.assertEqual(row["consecutive_sync_failures"], 1)
+        self.assertEqual(row["transactions_cursor"], "c0", "asked again, the cursor that failed fails again")
+
+        retry = _FakeAdapter(pages=[{"next_cursor": "c9"}])
+        with self._driven_sync(adapter=retry):
+            pass
+        self.assertEqual(retry.calls[0]["cursor"], "c0")
+        self.assertEqual(self._connection()["transactions_cursor"], "c9")
+
+    def test_a_run_left_unfinished_by_an_earlier_sync_restarts_from_where_it_began(self):
+        # An initial pull starts with no cursor, which the stored start has to tell apart from no run at all.
+        first = {"added": [self._txn("t1", -1.0, "A")], "has_more": True, "next_cursor": "c1",
+                 "update_status": "NOT_READY"}
+        with self._driven_sync(adapter=self._scripted(first, RuntimeError("provider unavailable"))):
+            pass
+        self.assertEqual((self._connection()["transactions_cursor"], self._paging_start()), ("c1", ""))
+
+        adapter = self._scripted(ProviderFeedChanged("changed"), first,
+                                 {"added": [self._txn("t2", -2.0, "B")], "next_cursor": "c2"})
+        with self._driven_sync(adapter=adapter) as res:
+            self.assertEqual(res["added"], 1)
+        self.assertEqual([c["cursor"] for c in adapter.calls], ["c1", None, "c1"])
+        self.assertEqual(set(self._held("t1", "t2")), {"t1", "t2"})
+        self.assertIsNone(self._paging_start())
+
+    def test_a_sweep_that_fails_after_a_sync_stays_owed_for_the_rows_the_card_received(self):
+        pages = [
+            {"added": [self._txn("t1", -1.0, "A")], "has_more": True, "next_cursor": "c1",
+             "update_status": "NOT_READY"},
+            {"added": [self._txn("t2", -2.0, "B")], "next_cursor": "c2"},
+        ]
+        with mock.patch.object(duplicate_detection, "sweep_import_suspects", side_effect=RuntimeError("boom")):
+            with self._driven_sync(pages=pages):
+                pass
+        with self._use_db_path(), get_db() as conn:
+            owed = [dict(r) for r in conn.execute("SELECT check_name, batch_id, txn_ids FROM ingest_followup_owed")]
+            held = {r["external_transaction_id"]: r["id"] for r in conn.execute(
+                "SELECT id, external_transaction_id FROM txn")}
+        card = self._cards()[0]["id"]
+        self.assertEqual({o["check_name"] for o in owed}, {ingest_followups.DUPLICATE_SWEEP},
+                         "the garbled-copy check and the marketplace link ran and settled")
+        self.assertEqual({o["batch_id"] for o in owed}, {card})
+        self.assertEqual(sorted(i for o in owed for i in json.loads(o["txn_ids"])), sorted(held.values()))
 
     def test_pending_transaction_posts_in_place_preserving_edits(self):
         # A pending row lands and the user renames it.

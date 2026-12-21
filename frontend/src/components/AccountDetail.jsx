@@ -270,7 +270,9 @@ export default function AccountDetail({ account, categories = [], onClose, onAcc
     reloadBalance()
   }
 
-  const { actionsFor: historyFlagActions, dialogs: historyFlagDialogs } = useHistoryFlagRemedies(reloadBalance)
+  const {
+    actionsFor: historyFlagActions, reportFailure: reportBalanceFailure, dialogs: historyFlagDialogs,
+  } = useHistoryFlagRemedies(reloadBalance)
   const [startDialogOpen, setStartDialogOpen] = useState(false)
   const balanceTotalsAccount = {
     id: balanceInfo?.root_id || account.id, type: balanceInfo?.account_type,
@@ -364,6 +366,7 @@ export default function AccountDetail({ account, categories = [], onClose, onAcc
                 accountId={balanceInfo.root_id || account.id}
                 discrepancies={discrepancies}
                 onChanged={reloadBalance}
+                onError={reportBalanceFailure}
                 onOpen={item => { setRangeMode('month'); setSelectedMonth(item.since.slice(0, 7)); setStretch(item) }}
               />
             </div>

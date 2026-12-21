@@ -43,7 +43,7 @@ import {
   formatSignedAxisTick,
   formatSignedMoneyAmount,
 } from '../lib/moneyDisplay.js'
-import { AppDialog, Button, Card, Input, LoadFailed, PageHeader, Select, SegmentedToggle, RefreshButton, Spinner, StaleWhileRefreshing, EmptyState, FilterConflictNote, CategoryMarker, getFormControlStyle, IconButton, LinkButton, TOUCH_GRIP_WIDTH, TouchResizeMark } from '../components/ui.jsx'
+import { AppDialog, AppNoticeDialog, Button, Card, Input, LoadFailed, PageHeader, Select, SegmentedToggle, RefreshButton, Spinner, StaleWhileRefreshing, EmptyState, FilterConflictNote, CategoryMarker, getFormControlStyle, IconButton, LinkButton, TOUCH_GRIP_WIDTH, TouchResizeMark } from '../components/ui.jsx'
 import { useCoarsePointer } from '../lib/deviceLayout.js'
 import { computeReportSpendingConflicts, describeReportConflicts, resolveConflictSelectionIds } from '../lib/reportFilterConflicts.js'
 import { useDashboardDefaultPeriod, DASHBOARD_DEFAULT_PERIOD_OPTIONS } from '../lib/dashboardDefaultPeriod.js'
@@ -1837,13 +1837,18 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
   const [catRows, setCatRows] = useState([])
   const [topCatRows, setTopCatRows] = useState([])
   const [spendingViewBy, setSpendingViewBy] = useUserPreference(DASHBOARD_SPENDING_VIEW_BY_PREF_KEY, SPENDING_VIEW_BY_GROUP)
-  // `setTagReports` returns the save promise (some callers chain `.then` to set the selection after).
+  // `setTagReports` returns the save promise, which rejects when the save fails. The preference store has
+  // already put the list back by then, so a caller only has to say so (`tagReportFailure`).
   const [storedTagReports, setStoredTagReports] = useUserPreference(DASHBOARD_TAG_REPORTS_PREF_KEY, [])
   const tagReports = Array.isArray(storedTagReports) ? storedTagReports : []
-  const setTagReports = useCallback(nextOrUpdater => setStoredTagReports(previous => {
-    const list = Array.isArray(previous) ? previous : []
-    return (typeof nextOrUpdater === 'function' ? nextOrUpdater(list) : nextOrUpdater) || []
-  }), [setStoredTagReports])
+  const setTagReports = useCallback(async nextOrUpdater => {
+    const saved = await setStoredTagReports(previous => {
+      const list = Array.isArray(previous) ? previous : []
+      return (typeof nextOrUpdater === 'function' ? nextOrUpdater(list) : nextOrUpdater) || []
+    })
+    if (!saved) throw new Error('The tag report could not be saved.')
+  }, [setStoredTagReports])
+  const [tagReportFailure, setTagReportFailure] = useState(null)  // { title, error }
   // Transient (display-without-save) tag report lives only in session state, so it
   // disappears when the user switches to anything else and never persists.
   const [transientTagReport, setTransientTagReport] = useState(null)
@@ -2796,10 +2801,11 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
   function handleSaveTagReport({ name, tagIds }) {
     const id = makeTagReportId()
     const next = [...savedTagReports, { id, name, tagIds }]
-    setTransientTagReport(null)
-    return Promise.resolve(setTagReports(next)).then(() => {
+    // The unsaved report is kept until the save lands, so a failed save does not lose what was built.
+    return setTagReports(next).then(() => {
+      setTransientTagReport(null)
       setSpendingViewBy(`${TAG_REPORT_PREFIX}${id}`)
-    }).catch(() => { })
+    }, error => setTagReportFailure({ title: `Could not save “${name}”`, error }))
   }
 
   function handleDisplayTagReportTransient(tagIds) {
@@ -2812,6 +2818,7 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
     const cleaned = String(newName || '').trim()
     if (!cleaned) return
     setTagReports(savedTagReports.map(r => r.id === id ? { ...r, name: cleaned } : r))
+      .catch(error => setTagReportFailure({ title: 'Could not rename the tag report', error }))
   }
 
   // A deliberate rebuild resets the missing-tags suppression: it dismissed the old tag set's gaps, not
@@ -2821,11 +2828,12 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
       if (r.id !== id) return r
       const { dismissedMissingWarning: _dismissed, ...rest } = r
       return { ...rest, tagIds }
-    }))
+    })).catch(error => setTagReportFailure({ title: 'Could not save the tag report’s tags', error }))
   }
 
   function handleDeleteTagReport(id) {
     setTagReports(savedTagReports.filter(r => r.id !== id))
+      .catch(error => setTagReportFailure({ title: 'Could not delete the tag report', error }))
     if (spendingViewBy === `${TAG_REPORT_PREFIX}${id}`) {
       setSpendingViewBy(SPENDING_VIEW_BY_GROUP)
     }
@@ -2833,6 +2841,7 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
 
   function handleDismissMissingWarning(id) {
     setTagReports(savedTagReports.map(r => r.id === id ? { ...r, dismissedMissingWarning: true } : r))
+      .catch(error => setTagReportFailure({ title: 'Could not dismiss the warning', error }))
   }
 
 
@@ -3717,6 +3726,13 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
           />
         )
       })()}
+      {tagReportFailure && (
+        <AppNoticeDialog
+          title={tagReportFailure.title}
+          description={tagReportFailure.error?.message || 'Something went wrong.'}
+          onClose={() => setTagReportFailure(null)}
+        />
+      )}
       {missingTagsToastReportId && (() => {
         const target = savedTagReports.find(r => r.id === missingTagsToastReportId)
         if (!target) return null

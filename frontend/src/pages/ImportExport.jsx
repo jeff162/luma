@@ -2226,15 +2226,20 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
       // Refresh profiles too, so a data source the import just auto-created (the PayPal source) is known
       // and its header renders immediately instead of only after navigating away and back.
       api.getImportProfiles().then(setProfiles).catch(() => { })
-      if (selectedProfile) {
-        await autoSaveProfile(refreshedAccounts).catch(() => { })
-      }
+      // The import has landed whatever happens here, so a failure is told after it rather than as its own.
+      const profileSaveFailure = selectedProfile
+        ? await autoSaveProfile(refreshedAccounts).then(() => null, error => error)
+        : null
+      const profileSaveLine = profileSaveFailure
+        ? `The data source's mappings were not updated, so the next file from it may ask for them again. ${profileSaveFailure.message || 'The save failed.'}`
+        : null
       if (result.multiFile) {
         // Each file landed as its own card, and the landing marks all of them; the per-file counts
         // are on the cards.
         maybeOpenMoneyMovementReview(result)
         const skipped = result.skipped || []
         const skipLines = skipped.map(formatSkippedImportMessage)
+        if (profileSaveLine) skipLines.push(profileSaveLine)
         if (result.fileCount > 0) {
           landOnImport(result, (result.perFile || []).map(entry => entry?.result?.batch_id).filter(Boolean), skipLines)
         } else {
@@ -2253,8 +2258,11 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
         setStage('review-rows')
         maybeOpenMoneyMovementReview(result)
       } else {
-        landOnImport(result, [result.batch_id])
+        landOnImport(result, [result.batch_id], profileSaveLine ? [profileSaveLine] : [])
         maybeOpenMoneyMovementReview(result)
+      }
+      if (profileSaveLine && !result.multiFile && (result.trailing_non_transaction_suspected || result.invalid_rows_suspected)) {
+        setNoticeDialog({ title: 'Data source not updated', description: profileSaveLine })
       }
     } catch (e) {
       setMultiImportProgress(null)
@@ -2373,7 +2381,11 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
       const currentTemporaryDraftBatch = getTemporaryDraftBatch()
       const batchFingerprint = String(currentTemporaryDraftBatch?.header_fingerprint || '').trim()
       if (newProfileId && currentTemporaryDraftBatch && newProfileFingerprint && batchFingerprint === newProfileFingerprint) {
-        await api.setBatchProfile(currentTemporaryDraftBatch.id, newProfileId).catch(() => { })
+        // The source is saved whether or not the file joins it, so a refusal here is told on its own.
+        await api.setBatchProfile(currentTemporaryDraftBatch.id, newProfileId).catch(error => setNoticeDialog({
+          title: 'The import was not moved into the new data source',
+          description: `It stays under the temporary draft, where it can be assigned to the source. ${error?.message || 'The change could not be saved.'}`,
+        }))
       }
       const updatedProfiles = await api.getImportProfiles()
       setProfiles(updatedProfiles)

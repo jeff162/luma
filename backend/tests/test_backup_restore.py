@@ -97,9 +97,10 @@ EXCLUDED_TABLES |= {"restore_state"}
 # disk loses nothing. The folder settings themselves are columns of `csv_import_profile` and do travel, so
 # a restore can see what the paths were before deciding what they should be here.
 EXCLUDED_TABLES |= {"import_watch_file"}
-# Owed recurring rescans: a note that derived state is behind, not data. A debt the backup was taken with
-# is covered by the daily full scan (`recurring_detection.maybe_auto_scan`).
-EXCLUDED_TABLES |= {"recurring_rescan_owed"}
+# Owed recurring rescans and ingest checks: notes that derived state is behind, not data. A rescan the
+# backup was taken with is covered by the daily full scan (`recurring_detection.maybe_auto_scan`); an
+# ingest check is owed only for the seconds between an ingest's commit and its settle.
+EXCLUDED_TABLES |= {"recurring_rescan_owed", "ingest_followup_owed"}
 # Recorded rule conflicts: a note that a pass met a pair, re-tested on every read. The next pass that
 # meets the pair records it again (`services/rule_conflicts.py`).
 EXCLUDED_TABLES |= {"rule_conflict"}
@@ -241,12 +242,15 @@ class BackupFixtureTestCase(unittest.TestCase):
                     """
                     INSERT INTO connection
                         (id, provider, external_id, credential, credential_enc, institution, captured_fields,
-                         realtime_balances, transactions_cursor, initial_sync_complete, last_synced_at, last_sync_error,
+                         realtime_balances, transactions_cursor, deferred_removals, paging_start_cursor,
+                         initial_sync_complete,
+                         last_synced_at, last_sync_error,
                          last_sync_error_at, consecutive_sync_failures, last_sync_warnings, reauth_required,
                          last_sync_outcome, last_sync_summary, provider_request_budget,
                          provider_request_budget_at)
                     VALUES ('fixture-conn', 'plaid', 'item-fixture', '', 'sealed-token', 'Fixture Bank',
-                            '["counterparty"]', 1, 'cursor-at-backup', 1, '2026-04-15T08:00:00Z', 'timed out',
+                            '["counterparty"]', 1, 'cursor-at-backup', '["removed-at-backup"]', 'run-start', 1,
+                            '2026-04-15T08:00:00Z', 'timed out',
                             '2026-04-14T08:00:00Z', 1, '["one bank needs attention"]', 0, 'ok',
                             '{"added": 2}', '{"spent": 10}', '2026-04-15T08:00:00.000000Z')
                     """
@@ -1120,7 +1124,9 @@ class BackupArchiveTests(BackupFixtureTestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 """UPDATE connection
-                   SET transactions_cursor = 'cursor-after-backup', initial_sync_complete = 0,
+                   SET transactions_cursor = 'cursor-after-backup', deferred_removals = NULL,
+                       paging_start_cursor = NULL,
+                       initial_sync_complete = 0,
                        last_synced_at = '2026-08-20T10:00:00Z', last_sync_outcome = 'failed',
                        sync_progress = '{"pages": 3}'"""
             )
@@ -1129,6 +1135,8 @@ class BackupArchiveTests(BackupFixtureTestCase):
 
         row = self._connection()
         self.assertEqual(row["transactions_cursor"], "cursor-at-backup")
+        self.assertEqual(row["deferred_removals"], '["removed-at-backup"]', "owed from the resume point it returns")
+        self.assertEqual(row["paging_start_cursor"], "run-start")
         self.assertEqual(row["initial_sync_complete"], 1)
         self.assertEqual(row["last_synced_at"], "2026-04-15T08:00:00Z")
         self.assertEqual(row["last_sync_outcome"], "ok")
@@ -1163,15 +1171,17 @@ class BackupArchiveTests(BackupFixtureTestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute(
                 "INSERT INTO connection (id, provider, external_id, credential_enc, transactions_cursor, "
-                "initial_sync_complete, last_synced_at, last_sync_outcome, last_sync_summary, "
-                "provider_request_budget) VALUES ('later-conn', 'plaid', 'item-later', 'later-token', "
-                "'later-cursor', 1, '2026-08-20T10:00:00Z', 'ok', '{\"row_ids\": [\"gone\"]}', '{\"spent\": 3}')"
+                "deferred_removals, paging_start_cursor, initial_sync_complete, last_synced_at, last_sync_outcome, "
+                "last_sync_summary, provider_request_budget) VALUES ('later-conn', 'plaid', 'item-later', "
+                "'later-token', 'later-cursor', '[\"later-removal\"]', 'later-start', 1, '2026-08-20T10:00:00Z', 'ok', '{\"row_ids\": [\"gone\"]}', '{\"spent\": 3}')"
             )
 
         result = self._restore_archive(archive)
 
         row = self._connection("later-conn")
         self.assertIsNone(row["transactions_cursor"])
+        self.assertIsNone(row["deferred_removals"])
+        self.assertIsNone(row["paging_start_cursor"])
         self.assertEqual(row["initial_sync_complete"], 0)
         self.assertIsNone(row["last_sync_outcome"])
         self.assertIsNone(row["last_sync_summary"])
@@ -1203,6 +1213,8 @@ class BackupArchiveTests(BackupFixtureTestCase):
 
         row = self._connection()
         self.assertIsNone(row["transactions_cursor"])
+        self.assertIsNone(row["deferred_removals"], "they belong to the resume point that was not handed back")
+        self.assertIsNone(row["paging_start_cursor"])
         self.assertEqual(row["initial_sync_complete"], 0)
         self.assertEqual(row["last_synced_at"], "2026-04-15T08:00:00Z", "the recorded state still returns")
 

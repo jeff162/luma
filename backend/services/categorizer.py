@@ -763,6 +763,10 @@ class RulePass:
         bump_rule_effect_dates(conn, self._effect_dates)
         self._effect_dates = {}
 
+    def discard_credit(self) -> None:
+        """Forget the credit noted since the last save, for a caller that rolled back the rows it was for."""
+        self._effect_dates = {}
+
 
 def category_lock_for(category_source, category_overridden) -> int:
     """The `category_overridden` value to write when a *stashed* categorization is put back — an Amazon or

@@ -115,13 +115,16 @@ from backend.db.epochs import RULE_REACH_EPOCH_KEY, bump_epoch
 # replaces `idx_txn_account` with `idx_txn_account_date`, which also finds each account's newest row. v114
 # adds the date to `idx_txn_amount_round`, so a lookup by amount within a few days seeks the window. v115
 # lists the garbled copies already among connections' rows, in the data-problem tables it arrives with.
-# v116 adds `data_problem.ticket`.
+# v116 adds `data_problem.ticket`. v117 adds `connection.deferred_removals`, the removals a provider reported
+# that a sync has not yet applied. v118 adds `connection.paging_start_cursor`, where an unfinished run of pages
+# began, which a provider whose data changed mid-run is read again from. v119 adds `ingest_followup_owed`, the
+# checks an ingest owes the rows it brought, so one that fails is run again.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 116
+CURRENT_VERSION = 119
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports `db.database`
 # and so this module. It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the
@@ -3005,6 +3008,35 @@ def _add_data_problem_ticket(conn):
     columns = {r["name"] for r in conn.execute("PRAGMA table_info(data_problem)")}
     if columns and "ticket" not in columns:
         conn.execute("ALTER TABLE data_problem ADD COLUMN ticket TEXT")
+
+
+@migration(117)
+def _add_connection_deferred_removals(conn):
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(connection)")}
+    if columns and "deferred_removals" not in columns:
+        conn.execute("ALTER TABLE connection ADD COLUMN deferred_removals TEXT")
+
+
+@migration(118)
+def _add_connection_paging_start_cursor(conn):
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(connection)")}
+    if columns and "paging_start_cursor" not in columns:
+        conn.execute("ALTER TABLE connection ADD COLUMN paging_start_cursor TEXT")
+
+
+@migration(119)
+def _add_ingest_followup_owed(conn):
+    # Nothing is owed for rows already in the ledger: their checks ran, or failed, when they arrived.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ingest_followup_owed (
+            id         INTEGER PRIMARY KEY,
+            check_name TEXT NOT NULL,
+            batch_id   TEXT REFERENCES import_batch(id) ON DELETE CASCADE,
+            txn_ids    TEXT,
+            options    TEXT,
+            owed_at    TEXT NOT NULL
+        )
+    """)
 
 
 def get_db_version(conn) -> int:

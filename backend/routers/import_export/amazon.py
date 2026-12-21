@@ -42,7 +42,6 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from backend.app_logging import log_error
 from backend.db.database import get_db, get_shared_owner_id, get_tenant_workflow_state, set_tenant_workflow_state
 from backend.json_utils import safe_json_dict
 from backend.services.account_groups import group_owner_sql, joined_group_owner_sql
@@ -576,7 +575,7 @@ def apply_amazon_order(
         transaction's evidence (``enriched``), or report ``already_enriched`` if that order already had item
         detail (a re-imported items file); a bare re-import with no new item detail is ``already_applied``.
         The card charge is matched here at first import; one that arrives later is matched by
-        :func:`match_orders_after_ingest` when a sync or CSV import brings it. A mapping added later is not
+        :func:`link_orders_to_new_charges` when a sync or CSV import brings it. A mapping added later is not
         applied to a charge already matched (like the category setting, it affects future matches only).
       * **Items-only, no existing order** → no order row to attach to, so the items are **parked** by order
         id (``items_discarded``) rather than dropped; importing the matching orders file later auto-attaches
@@ -2327,25 +2326,6 @@ def link_orders_to_new_charges(conn: sqlite3.Connection, txn_ids) -> int:
     return _pair_balanced_orders(conn, _unmatched_orders_for_amounts(conn, amounts), recategorize=True)
 
 
-def match_orders_after_ingest(connection, *, txn_ids=None, batch_id: Optional[str] = None) -> None:
-    """Run :func:`link_orders_to_new_charges` once an import's or a sync's rows are committed, in the
-    connection context manager given, over the rows named — ``txn_ids``, or every row of ``batch_id``. Like
-    the other after-ingest passes it runs after the ingest transaction, never inside it, and a failure is
-    logged rather than allowed to fail what already landed. It runs **before** PayPal pairing, which would
-    otherwise claim a PayPal-looking Amazon charge first — the order the two see the rows in when the Amazon
-    file is the one imported second."""
-    if not txn_ids and not batch_id:
-        return
-    try:
-        with connection as conn:
-            ids = list(txn_ids or [])
-            if batch_id:
-                ids += [r["id"] for r in conn.execute("SELECT id FROM txn WHERE import_batch_id = ?", (batch_id,))]
-            link_orders_to_new_charges(conn, ids)
-    except Exception as e:
-        log_error(f"[amazon] after-ingest order match failed: {e}", exc_info=e)
-
-
 def _order_batch_id(conn: sqlite3.Connection, link_id: str) -> Optional[str]:
     order_ids = txn_links.member_txn_ids(conn, link_id, role="order")
     if not order_ids:
@@ -3423,7 +3403,7 @@ def _annotate_history_card(conn: sqlite3.Connection, card: dict, snapshot: dict)
 
 marketplaces.register(marketplaces.MarketplaceVendor(
     source_kind=BATCH_SOURCE_KIND,
-    link_after_ingest=match_orders_after_ingest,
+    link_new_charges=link_orders_to_new_charges,
     reverse_batch_links=reverse_batch_amazon_links,
     annotate_history_card=_annotate_history_card,
 ))

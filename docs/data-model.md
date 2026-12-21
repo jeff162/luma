@@ -1565,6 +1565,13 @@ membership is the rule's matches, through the same predicate rule apply uses
   what is owed within its scope**, so the next one retries it. A failed settle never fails the write it
   follows. `generation` moves each time a payee is owed again, and a scan deletes only the generation it
   read, so a write that lands during a scan keeps its own debt.
+- **The checks an ingest owes the rows it brought are debts too** (`services/ingest_followups.py`): the
+  duplicate sweep, the garbled-copy check and the marketplace order link each look only at those rows,
+  so no later ingest goes over them again. Each is recorded in `ingest_followup_owed` inside the ingest's
+  transaction and deleted in the transaction of the check that settles it. The ingest settles its own at
+  once; one still owed after `OVERDUE_MINUTES` is retried by the duplicate catch-up at app load. A retried
+  garbled-copy check has no file line to keep as evidence, so it lists the row without one. Refund and
+  wallet pairing go over the whole ledger after every ingest and owe nothing.
 - **An overdue debt** (older than `OWED_RESCAN_OVERDUE_MINUTES`) has lost its settling scan. App load
   settles it, and Tasks reports it, because the series, members and findings read off those payees are
   known to be stale until a scan runs. A younger debt is left to the scan already settling it. The table
@@ -2036,9 +2043,19 @@ source. The mechanism is `services/source_transaction_ids.py`.
   adapter as a mutable record and written back in a `finally`. A "N per day, replenished"
   limit is a refilling bucket, and separate allowances per request shape are metered separately.
 - **Each page is applied and committed before the next is fetched**, so no write transaction is held
-  across a provider call. **Removals accumulate and are applied after the drain**, because a
+  across a provider call. **A pull that fails discards everything since its last commit**, in the
+  database and in the run's tallies, so a page is applied whole or not at all and its cursor is not
+  written. **Removals accumulate and are applied after the drain**, because a
   pending-to-posted pair can straddle a page boundary and every `added` must be applied before any
-  `removed`.
+  `removed`. The provider does not report a removal again once the cursor is past it, so
+  **`deferred_removals`** holds the ones received but not yet applied, written with the cursor on each
+  page and carried into the next pull if this one fails. **`paging_start_cursor`** is where an unfinished
+  run of pages began (`''` for one that began with no cursor), and a run can span syncs. When the
+  provider's data changes mid-run (`ProviderFeedChanged`, Plaid's
+  `TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION`), the run is fetched again from there, up to
+  `_MAX_PAGING_RESTARTS` times, because asking again from the cursor that failed fails again. Pages
+  already applied come back as rows already held. Both columns are kept, reset and backed up with the
+  cursor.
 - **`sync_progress`** is the per-page checkpoint, cleared when the run ends.
 - **A pending row converts in place** when it posts, matched on the provider's
   `pending_transaction_id`, so the user's category, name and tags stay. The CSV path does the same on
@@ -2523,7 +2540,7 @@ the order by an `amazon_order` link, whose `external_ref` is the order id.
 - **Ingestion is keyed on the order id.** A re-imported order that has a link is `already_applied`; an
   items file for an order that already carries item detail is `already_enriched`.
 - **Orders and charges converge in either order.** Every CSV import and sync runs
-  `match_orders_after_ingest` over the rows it brought, pairing every unmatched order that expects one of
+  `link_orders_to_new_charges` over the rows it brought (owed with them, `services/ingest_followups.py`), pairing every unmatched order that expects one of
   their amounts by the balance rule below. It runs before PayPal pairing.
 - **Same-amount orders balanced by as many charges pair up** (`_pair_balanced_orders`: after each import
   and Discard over the batch's orders, after each ingest over the ledger's). They are distinct purchases the matcher could not tell apart, and which charge pairs with which
@@ -2942,7 +2959,7 @@ the signal that documents are becoming the bulk of a backup
 
 The credential (`credential` / `credential_enc`) rides the accounts part. The data part's
 `connections` section carries the rest: that the connection exists, its sync-health fields,
-`transactions_cursor` with `initial_sync_complete`, and the request budget. The resume point belongs with
+`transactions_cursor` with `initial_sync_complete` and `deferred_removals`, and the request budget. The resume point belongs with
 the data because it is a claim about data held, written with the rows it describes.
 
 **A restore of both the data and the credentials replaces the connections** (`_restore_connections`

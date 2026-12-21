@@ -11,10 +11,21 @@ import { Button, IconButton, LinkButton } from '../ui.jsx'
  * line has its own × to dismiss it. Disabling the check applies to the whole account, so it is offered once,
  * below them: it is for a source that sends only some of an account's transactions, so the difference will
  * never close, and the account's ⋯ menu turns it back on. `onChanged` re-reads whatever shows them.
- * `onOpen`, where given, makes each line show the transactions that can explain it.
+ * `onError(title, error)` reports a write that failed: it is raised by the caller, because these lines often
+ * sit in a tooltip that closes as the pointer leaves it. `onOpen`, where given, makes each line show the
+ * transactions that can explain it.
  */
-export default function BalanceDiscrepancies({ accountId, discrepancies, onChanged, onOpen = null }) {
+export default function BalanceDiscrepancies({ accountId, discrepancies, onChanged, onError, onOpen = null }) {
   if (!discrepancies?.length) return null
+  async function act(write, failureTitle) {
+    try {
+      await write()
+    } catch (error) {
+      onError(failureTitle, error)
+      return
+    }
+    onChanged()
+  }
   return (
     <>
       {discrepancies.map(item => (
@@ -29,7 +40,7 @@ export default function BalanceDiscrepancies({ accountId, discrepancies, onChang
           <IconButton
             size="compact"
             aria-label="Dismiss"
-            onClick={() => api.dismissBalanceDiscrepancy(accountId, item.since).then(onChanged).catch(() => { })}
+            onClick={() => act(() => api.dismissBalanceDiscrepancy(accountId, item.since), 'Could not dismiss the difference')}
           >
             ×
           </IconButton>
@@ -39,7 +50,10 @@ export default function BalanceDiscrepancies({ accountId, discrepancies, onChang
         <Button
           variant="secondary"
           size="compact"
-          onClick={() => api.updateAccount(accountId, { skip_balance_reconcile: true }).then(onChanged).catch(() => { })}
+          onClick={() => act(
+            () => api.updateAccount(accountId, { skip_balance_reconcile: true }),
+            'Could not disable the reconciliation check',
+          )}
         >
           Disable reconciliation check for this account
         </Button>

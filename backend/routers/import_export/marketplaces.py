@@ -19,19 +19,18 @@ importer*).
 from __future__ import annotations
 
 import sqlite3
-from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Callable
 
 
 @dataclass(frozen=True)
 class MarketplaceVendor:
     source_kind: str
     """The `import_batch.source_kind` the vendor stamps on its batches (`'marketplace:<vendor>'`)."""
-    link_after_ingest: Callable[..., None]
-    """`(connection, *, txn_ids, batch_id)`: link the vendor's orders to charges among the rows named, in
-    the connection context manager given, after the ingest transaction. Logs a failure rather than raising,
-    since the rows have already landed."""
+    link_new_charges: Callable[[sqlite3.Connection, list[str]], object]
+    """`(conn, txn_ids)`: link the vendor's orders to charges among the rows named, inside the caller's
+    transaction, once the ingest that brought them has committed (`services/ingest_followups.py`). Raises on
+    failure, so the check stays owed."""
     reverse_batch_links: Callable[[sqlite3.Connection, str], object]
     """Undo the links a batch made, inside the caller's transaction and before its rows are deleted."""
     annotate_history_card: Callable[[sqlite3.Connection, dict, dict], None]
@@ -45,15 +44,13 @@ def register(vendor: MarketplaceVendor) -> None:
     _VENDORS[vendor.source_kind] = vendor
 
 
-def link_after_ingest(open_connection: Callable[[], AbstractContextManager], *, txn_ids=None,
-                      batch_id: Optional[str] = None) -> None:
-    """Give each vendor the rows an import, sync or restore just committed. Runs ahead of PayPal and wallet
-    pairing, which would otherwise claim a charge an order should have. Each vendor gets a connection of its
-    own from `open_connection`."""
-    if not txn_ids and not batch_id:
+def link_new_charges(conn: sqlite3.Connection, txn_ids: list[str]) -> None:
+    """Give each vendor the rows an import, sync or restore committed, in one transaction, so one vendor's
+    failure leaves the check owed for all of them."""
+    if not txn_ids:
         return
     for vendor in _VENDORS.values():
-        vendor.link_after_ingest(open_connection(), txn_ids=txn_ids, batch_id=batch_id)
+        vendor.link_new_charges(conn, txn_ids)
 
 
 def reverse_batch_links(conn: sqlite3.Connection, batch_id: str) -> None:

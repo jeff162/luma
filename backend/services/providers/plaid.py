@@ -17,7 +17,7 @@ from datetime import date
 
 from backend.services import plaid_service
 from backend.services.ledger_currency import DEFAULT_LEDGER_CURRENCY, currency_matches
-from backend.services.providers.base import ProviderAdapter, ProviderCredentialRejected
+from backend.services.providers.base import ProviderAdapter, ProviderCredentialRejected, ProviderFeedChanged
 from backend.services.source_capabilities import CURRENCY_PER_TRANSACTION, KEEP_ZERO_AMOUNT
 
 # Plaid's `transactions_update_status` values that mean the historical backfill will not advance further.
@@ -60,6 +60,19 @@ def _reconnect_signal():
     except plaid_service.PlaidError as exc:
         if exc.code == "ITEM_LOGIN_REQUIRED":
             raise ProviderCredentialRejected(str(exc)) from exc
+        raise
+
+
+@contextmanager
+def _paging_restart_signal():
+    """Raise the seam's restart signal for `TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION`, which Plaid answers
+    when the item's transactions change between two pages of one run. Its documented remedy is to fetch the
+    whole run again from the cursor that began it, which only the sync loop knows."""
+    try:
+        yield
+    except plaid_service.PlaidError as exc:
+        if exc.code == "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION":
+            raise ProviderFeedChanged(str(exc)) from exc
         raise
 
 
@@ -215,7 +228,7 @@ class PlaidAdapter(ProviderAdapter):
         # `account_targets` is ignored: a cursor is a checkpoint in a change feed, not a date range, so
         # there is no way to ask this API for one account's history. Plaid reaches it by raising
         # `days_requested`, which backfills every account on the item through the same cursor.
-        with _reconnect_signal():
+        with _reconnect_signal(), _paging_restart_signal():
             result = plaid_service.fetch_transactions_sync(
                 app_config, credential, cursor=cursor, days_requested=days_requested,
             )

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useState } from 'react'
 import { api } from '../../lib/api.js'
 import { useAppSession } from '../../lib/AppSessionContext.jsx'
 import { formatTimestamp } from '../../lib/utils.js'
-import { AppConfirmDialog, AppDialog, Button, Input, Toggle, IconButton } from '../ui.jsx'
+import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, Input, Toggle, IconButton } from '../ui.jsx'
 import { SOURCE_ROW_GRID_COLUMNS, TRUNCATED_CELL_STYLE } from '../../lib/importExport/constants.js'
 import FeatureExplainer from '../../help/FeatureExplainer.jsx'
 import WatchedFolderDialog from './WatchedFolderDialog.jsx'
@@ -114,6 +114,7 @@ export default function AmazonSourcesSection({ batches = [] }) {
   const [editing, setEditing] = useState(null)      // { profile } | { profile: null } for a new one
   const [watchProfile, setWatchProfile] = useState(null)
   const [pendingDelete, setPendingDelete] = useState(null)
+  const [deleteFailure, setDeleteFailure] = useState(null)
   // Naming a server folder needs an admin once sign-in protection is on; assumed allowed until the
   // status says otherwise, as the CSV manager does, so an admin never sees the refusal flash past.
   const { canAdminister: canSetWatchFolder } = useAppSession()
@@ -218,10 +219,22 @@ export default function AmazonSourcesSection({ batches = [] }) {
           confirmVariant="danger"
           onCancel={() => setPendingDelete(null)}
           onConfirm={async () => {
-            await api.deleteAmazonProfile(pendingDelete.id).catch(() => { })
+            const target = pendingDelete
             setPendingDelete(null)
+            try {
+              await api.deleteAmazonProfile(target.id)
+            } catch (error) {
+              setDeleteFailure({ name: target.name, error })
+            }
             await load()
           }}
+        />
+      ) : null}
+      {deleteFailure ? (
+        <AppNoticeDialog
+          title={`Could not delete “${deleteFailure.name}”`}
+          description={deleteFailure.error?.message || 'Something went wrong.'}
+          onClose={() => setDeleteFailure(null)}
         />
       ) : null}
     </>

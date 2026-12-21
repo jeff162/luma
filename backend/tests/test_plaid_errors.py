@@ -17,7 +17,7 @@ import plaid
 import urllib3
 
 from backend.services import plaid_service
-from backend.services.providers.base import ProviderCredentialRejected
+from backend.services.providers.base import ProviderCredentialRejected, ProviderFeedChanged
 from backend.services.providers.plaid import PlaidAdapter
 
 APP_CONFIG = {"client_id": "cid", "secret": "sek", "env": "sandbox"}
@@ -102,6 +102,12 @@ class ReconnectSignalTests(unittest.TestCase):
         with self.assertRaises(plaid_service.PlaidError) as caught:
             self._sync_error("INVALID_ACCESS_TOKEN")
         self.assertNotIsInstance(caught.exception, ProviderCredentialRejected)
+
+    def test_data_changing_during_paging_is_the_restart_signal(self):
+        # Plaid's remedy is to fetch the whole run again from its first cursor, which the sync loop does
+        # on this signal; as an ordinary error the pull failed and the next sync asked from the same cursor.
+        with self.assertRaises(ProviderFeedChanged):
+            self._sync_error("TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION")
 
 
 if __name__ == "__main__":

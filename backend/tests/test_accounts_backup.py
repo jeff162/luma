@@ -23,6 +23,7 @@ import io
 import json
 import unittest
 import zipfile
+from unittest import mock
 
 from backend.db import control_database as cdb
 from backend.db.database import get_db
@@ -418,6 +419,25 @@ class AccountsBackupTests(unittest.TestCase):
                 self.assertTrue(conn.execute("SELECT 1 FROM account WHERE id = 'acct-here'").fetchone())
                 # The connection the file holds credentials for is created, so they have a row to sit on.
                 self.assertTrue(conn.execute("SELECT credential_enc FROM connection WHERE id = 'conn-1'").fetchone()[0])
+
+    def test_accounts_that_fail_after_the_ledger_committed_say_the_ledger_went_back(self):
+        # No transaction spans the two databases, so a bare error here would read as nothing having changed.
+        with api_client(base_url=SITE) as (client, _):
+            self._seed_source(client)
+            with get_db() as conn:
+                conn.execute("INSERT INTO account (id, name, display_name) VALUES ('acct-there', 'There', 'There')")
+            content = self._export(client)
+
+        with api_client(base_url=SITE) as (client, _):
+            identities = cdb.export_identities()
+            with mock.patch.object(accounts_backup, "apply", side_effect=RuntimeError("disk gone")):
+                r = self._restore(client, content, include_accounts=True,
+                                  admin_username="tester", admin_password=ADMIN_PASSWORD)
+            self.assertEqual(r.status_code, 500, r.text)
+            self.assertEqual(r.json()["detail"]["code"], "accounts_not_restored")
+            with get_db() as conn:
+                self.assertTrue(conn.execute("SELECT 1 FROM account WHERE id = 'acct-there'").fetchone())
+            self.assertEqual(cdb.export_identities(), identities)
 
     # ---- passkeys registered under another host name ---------------------
 

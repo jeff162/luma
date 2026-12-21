@@ -25,7 +25,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from datetime import date, timedelta
 
-from backend.app_logging import log_error, log_warning
+from backend.app_logging import log_warning
 from backend.services.recurring_detection import owe_recurring_rescan
 from backend.services.reimbursements import reimbursements_for_txn
 from backend.services.txn_trash import trash_txns
@@ -157,19 +157,6 @@ def list_garbled(conn, txn_ids: Iterable[str] | None = None, *, file_lines: dict
         listed.add(suspect["id"])
         added += 1
     return added
-
-
-def after_ingest(connection, txn_ids: Iterable[str], *, file_lines: dict | None = None) -> None:
-    """Check new rows once they have committed. Logged rather than raised, as the duplicate sweep is: the
-    rows have landed whatever this finds."""
-    txn_ids = list(txn_ids)
-    if not txn_ids:
-        return
-    try:
-        with connection as conn:
-            list_garbled(conn, txn_ids, file_lines=file_lines)
-    except Exception as e:
-        log_error(f"[data problems] check after ingest failed: {e}", exc_info=e)
 
 
 # ---- building a problem ---------------------------------------------------

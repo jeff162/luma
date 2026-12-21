@@ -144,7 +144,8 @@ def forget_synced_state(conn, connection_ids: list[str]) -> None:
     if not connection_ids:
         return
     conn.execute(
-        "UPDATE connection SET transactions_cursor = NULL, initial_sync_complete = 0, "
+        "UPDATE connection SET transactions_cursor = NULL, deferred_removals = NULL, paging_start_cursor = NULL, "
+        "initial_sync_complete = 0, "
         "last_sync_outcome = NULL, last_sync_summary = NULL, last_synced_at = NULL "
         f"WHERE id IN ({', '.join('?' * len(connection_ids))})",
         connection_ids,

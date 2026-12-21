@@ -35,7 +35,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from backend.app_logging import log_warning
-from backend.db.database import get_db
+from backend.db.database import WRITE_TRANSACTION_ISOLATION, get_db
 from backend.services.preferences import get_shared_preference, set_shared_preference
 
 # The `event` column's vocabulary. `sync` is what every row written before the column existed was.
@@ -116,10 +116,18 @@ def write_event(conn: sqlite3.Connection, *, event: str, provider: str, connecti
     the provider said about a failure — see `error_detail`), kept as JSON because each event has different
     ones and none of them is ever queried.
 
-    Never raises. The operation being recorded has already happened at the provider by the time this runs —
-    a revoked token is dead — so a logging failure must not roll back or fail the local half of it.
+    The operation being recorded has already happened at the provider by the time this runs — a revoked
+    token is dead — so a logging failure must not roll back or fail the local half of it. The row and its
+    prune are written under a savepoint, so a failure undoes only them and is logged. The one failure that
+    raises is one that cost the caller its transaction: SQLite rolls the whole of it back on some errors (a
+    full disk, for one), and carrying on would commit the caller's later writes without its earlier ones.
     """
     try:
+        # The transaction Python would have opened for the INSERT. A savepoint opened outside one starts a
+        # transaction of its own, which its release would commit apart from the caller's.
+        if not conn.in_transaction:
+            conn.execute(f"BEGIN {WRITE_TRANSACTION_ISOLATION}")
+        conn.execute("SAVEPOINT connection_log")
         now = timestamp()
         conn.execute(
             """
@@ -132,7 +140,12 @@ def write_event(conn: sqlite3.Connection, *, event: str, provider: str, connecti
              json.dumps(detail) if detail else None),
         )
         prune(conn)
+        conn.execute("RELEASE connection_log")
     except sqlite3.Error as exc:
+        if not conn.in_transaction:
+            raise
+        conn.execute("ROLLBACK TO connection_log")
+        conn.execute("RELEASE connection_log")
         log_warning(f"[connection-log] could not record {event} for {provider}: {exc}")
 
 

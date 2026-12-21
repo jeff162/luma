@@ -449,7 +449,8 @@ wait or fail for its duration. In particular:
   repeats per page.
 - **A write and the analysis after it are separate stages, divided at the commit.** The duplicate
   sweep, the recurring rescan and the wallet pairing each run after the ingest commit, in their own
-  connections, guarded so a failure cannot fail the ingest. Where the analysis is owed, the debt is
+  connections, guarded so a failure cannot fail the ingest. Where the analysis is owed (the recurring
+  rescan, and the checks that look only at the rows an ingest brought), the debt is
   recorded inside the write so a failure does not lose it. A long read inside a write transaction blocks
   writers too, because the lock is held from the first write to the commit.
 - **A read endpoint never holds the write lock past its own write.** SQLite takes the lock for a DELETE

@@ -1003,7 +1003,7 @@ const BALANCE_SOURCE_PHRASES = {
 // transactions do not explain (with the remedies the Dashboard's Balances table offers), or stated balances
 // that stopped reconciling with the transactions (each dismissible). The ⚠ is its own
 // target, apart from the figure that opens the balance editor, so a tap on one never does the other.
-function AccountBalanceCell({ balance, accountType, isChild, rootId, accountLabel, closedFlag, historyFlag, historyFlagActions, discrepancies, onDiscrepancyChanged, onDismissClosedFlag, onEdit, disabled }) {
+function AccountBalanceCell({ balance, accountType, isChild, rootId, accountLabel, closedFlag, historyFlag, historyFlagActions, discrepancies, onDiscrepancyChanged, onDiscrepancyError, onDismissClosedFlag, onEdit, disabled }) {
   if (isChild) return <div />
   const buttonStyle = {
     display: 'block', background: 'none', border: 'none', padding: 0, color: 'var(--text)',
@@ -1050,7 +1050,8 @@ function AccountBalanceCell({ balance, accountType, isChild, rootId, accountLabe
                   <div style={{ marginTop: 2 }}>{historyFlagActions(historyFlag)}</div>
                 </div>
               ) : null}
-              <BalanceDiscrepancies accountId={rootId} discrepancies={discrepancies} onChanged={onDiscrepancyChanged} />
+              <BalanceDiscrepancies accountId={rootId} discrepancies={discrepancies}
+                onChanged={onDiscrepancyChanged} onError={onDiscrepancyError} />
             </div>
           )}
         >
@@ -1104,6 +1105,7 @@ function AccountRow({
   onDismissClosedFlag,
   historyFlagActions,
   onDiscrepancyChanged,
+  onDiscrepancyError,
   parentAccount = null,
   hasChildren = false,
   isLastChild = false,
@@ -1587,6 +1589,7 @@ function AccountRow({
           historyFlagActions={flag => historyFlagActions(account, flag)}
           discrepancies={account.discrepancies}
           onDiscrepancyChanged={onDiscrepancyChanged}
+          onDiscrepancyError={onDiscrepancyError}
           onDismissClosedFlag={() => onDismissClosedFlag?.(account)}
           onEdit={() => onEditBalance?.(account)}
           disabled={interactionDisabled}
@@ -3072,6 +3075,7 @@ export default function Accounts() {
                                     onDismissClosedFlag={dismissClosedFlag}
                                     historyFlagActions={historyFlagActions}
                                     onDiscrepancyChanged={reloadAccounts}
+                                    onDiscrepancyError={showAsyncNotice}
                                     gridTemplateColumns={accountGridTemplate}
                                     hasChildren={children.length}
                                     isCollapsed={isCollapsed}

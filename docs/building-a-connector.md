@@ -720,6 +720,10 @@ a new setup token replaces. Plaid raises it only for `ITEM_LOGIN_REQUIRED`: Link
 working token to start from, so an invalid or removed token would send the user into a reconnect that
 fails, and a rejected *app* secret is not the connection's to fix at all.
 
+**`ProviderFeedChanged` is for a provider whose data changed while the sync was paging through it**, so
+the sync fetches the run of pages again from the cursor its first page was asked for. Plaid raises it for
+`TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION`, whose documented remedy is exactly that.
+
 ## Where requests may go
 
 **An adapter sends requests only to its provider's own servers, named in a fixed list.** Any part of a

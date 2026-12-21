@@ -24,7 +24,8 @@ import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
 import { ownerLensAdmits } from '../lib/ownerLens.js'
 import RuleActionModal from '../components/RuleActionModal.jsx'
 import {
-  PageHeader, Spinner, Button, Select, Input, SearchInput, EmptyState, AppDialog, AppConfirmDialog, SegmentedToggle,
+  PageHeader, Spinner, Button, Select, Input, SearchInput, EmptyState, AppDialog, AppConfirmDialog, AppNoticeDialog,
+  SegmentedToggle,
   RefreshButton, FilterChip, IconButton, LinkButton, PencilGlyph} from '../components/ui.jsx'
 import TransactionListTable from '../components/TransactionListTable.jsx'
 import TransactionDetail from '../components/TransactionDetail.jsx'
@@ -687,6 +688,7 @@ export default function Recurring() {
   const [ruleModal, setRuleModal] = useState(null)  // { mode:'edit', ruleId } for a rule-backed series
   const [amountMatchSeries, setAmountMatchSeries] = useState(null)  // series whose amount matching is being edited
   const [deleteTarget, setDeleteTarget] = useState(null)            // series awaiting delete confirmation
+  const [actionFailure, setActionFailure] = useState(null)          // { title, error } of a write that failed
   const [amountMatchSuggestion, setAmountMatchSuggestion] = useState(null)  // a band proposed by a price-change finding
   const [searchParams, setSearchParams] = useSearchParams()
   // Signals are derived server-side; the page holds only the last fetch and what the user is looking at.
@@ -939,6 +941,7 @@ export default function Recurring() {
   // Undo a removal from inside the drill-down (the durable path for a mistake noticed after the toast is
   // gone): clear the exclude override, then move the row from the removed list back into members in place.
   // A row removed from this same report is still lingering there, so it is patched rather than added twice.
+  // The row is put back as it was if the server refuses.
   const addBackToSeries = useCallback((txn) => {
     const seriesId = openSeries?.id
     const row = {
@@ -948,12 +951,20 @@ export default function Recurring() {
       recurring_excluded_series_id: null,
       recurring_excluded_series_name: null,
     }
+    const lingering = membersPaged.rows.find(t => t.id === txn.id)
     membersPaged.setRows(prev => (prev.some(t => t.id === txn.id)
       ? prev.map(t => (t.id === txn.id ? { ...t, ...row } : t))
       : [row, ...prev]))
     api.setRecurringMembership(seriesId, txn.id, 'clear')
-      .then(series => applyMembershipChange({ txnId: txn.id, row, seriesId, state: 'clear', series }))
-      .catch(() => {})
+      .then(
+        series => applyMembershipChange({ txnId: txn.id, row, seriesId, state: 'clear', series }),
+        error => {
+          membersPaged.setRows(prev => (lingering
+            ? prev.map(t => (t.id === txn.id ? lingering : t))
+            : prev.filter(t => t.id !== txn.id)))
+          setActionFailure({ title: 'Could not add the transaction back to the series', error })
+        },
+      )
   }, [membersPaged, openSeries, applyMembershipChange])
 
   // When the drill-down opens (or switches series) the list area shrinks, which can hide the card that
@@ -1217,6 +1228,13 @@ export default function Recurring() {
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      {actionFailure ? (
+        <AppNoticeDialog
+          title={actionFailure.title}
+          description={actionFailure.error?.message || 'Something went wrong.'}
+          onClose={() => setActionFailure(null)}
+        />
+      ) : null}
       {/* Page padding on the outer element, the content column on an inner one — the same two-step the
           scrolling body and the drill-down use below. Putting `maxWidth` on the *padded* element instead
           measures the column inside the padding, so a centred header sits 32px in from a centred list of

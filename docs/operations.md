@@ -445,7 +445,10 @@ anything is wiped; on the encrypted path the authentication tag is checked befor
 opened, because nothing may act on unverified plaintext.
 
 **The table phase is one transaction**, so a *failed* restore leaves the target completely untouched. A
-half-restored ledger is not a valid state and has no defined recovery.
+half-restored ledger is not a valid state and has no defined recovery. The accounts part is in the other
+database, which no transaction spans: it is applied after the ledger commits, and if it fails the restore
+says the ledger went back without it (`accounts_not_restored`). Restoring the accounts part from the same
+file completes it, since every step is a replacement.
 
 **A restore takes the backup's sync resume point with its rows.** Each connection's cursor was written in
 the same export as the rows it claims, so a delta sync from it re-delivers everything since. A backup

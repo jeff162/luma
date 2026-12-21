@@ -98,6 +98,14 @@ class ProviderCredentialRejected(Exception):
     """
 
 
+class ProviderFeedChanged(Exception):
+    """The provider's data changed while the caller was paging through it, so the pages already fetched no
+    longer chain to the next one. The caller must fetch the run again from the cursor its first page was
+    asked for, the first one that answered `has_more`; asking again from the cursor that failed fails again.
+    Plaid states this as `TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION`.
+    """
+
+
 class ProviderAdapter(ABC):
     """One aggregator, behind the normalized interface. `provider` is the DB discriminator string.
 
@@ -258,7 +266,9 @@ class ProviderAdapter(ABC):
 
         `next_cursor` is an **opaque provider resume token**, not necessarily a cursor: a provider with no
         change feed stores whatever checkpoint its own resume needs (see the SimpleFIN adapter). `cursor=None`
-        starts an initial pull; `days_requested` bounds how far back to fetch.
+        starts an initial pull; `days_requested` bounds how far back to fetch. An adapter whose provider says
+        its data changed while the caller was paging raises `ProviderFeedChanged`, and the caller fetches the
+        run again from its first cursor.
 
         `request_budget` is the other half of that state, kept deliberately apart from it: an **opaque,
         mutable** record of what this connection has already spent against a metered provider's limits, which

@@ -450,37 +450,19 @@ def init_control_db():
             DROP TABLE IF EXISTS local_preference_value;
             """
         )
-        try:
-            conn.execute(
-                "ALTER TABLE user_account ADD COLUMN role TEXT NOT NULL DEFAULT 'member'"
-            )
-        except Exception:
-            pass
-        try:
-            conn.execute(
-                "ALTER TABLE user_account ADD COLUMN totp_secret TEXT"
-            )
-        except Exception:
-            pass
-        try:
-            conn.execute(
-                "ALTER TABLE user_account ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0"
-            )
-        except Exception:
-            pass
-        try:
-            conn.execute(
-                "ALTER TABLE user_account ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0"
-            )
-        except Exception:
-            pass
-        # The time step of the last authenticator code accepted, so the same code cannot be used twice.
-        try:
-            conn.execute(
-                "ALTER TABLE user_account ADD COLUMN totp_last_step INTEGER"
-            )
-        except Exception:
-            pass
+        # Columns added after the table was first made. Checked rather than tried, so a failure other than
+        # "already there" stops the start instead of leaving a column missing.
+        user_columns = {r["name"] for r in conn.execute("PRAGMA table_info(user_account)")}
+        for column, declaration in (
+            ("role", "TEXT NOT NULL DEFAULT 'member'"),
+            ("totp_secret", "TEXT"),
+            ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("must_change_password", "INTEGER NOT NULL DEFAULT 0"),
+            # The time step of the last authenticator code accepted, so the same code cannot be used twice.
+            ("totp_last_step", "INTEGER"),
+        ):
+            if column not in user_columns:
+                conn.execute(f"ALTER TABLE user_account ADD COLUMN {column} {declaration}")
         if "rp_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(app_passkey)")}:
             conn.execute("ALTER TABLE app_passkey ADD COLUMN rp_id TEXT")
         export_columns = {r["name"] for r in conn.execute("PRAGMA table_info(credentials_export)")}

@@ -86,6 +86,7 @@ from backend.services.wallet_accounts import (
     match_text_after_retype,
 )
 from backend.services.recurring_detection import settle_owed_rescans
+from backend.services import ingest_followups
 
 router = APIRouter()
 
@@ -788,14 +789,15 @@ def rescan_duplicates_for_detection_change():
     anything that was.
 
     Held rejections whose reason is gone are judged again first (`rejudge_orphaned_rejections`), so the
-    rows that brings in are part of the ledger the rescan examines."""
+    rows that brings in are part of the ledger the rescan examines. The checks an ingest still owes past
+    `ingest_followups.OVERDUE_MINUTES` lost their settle, and are run here too."""
     # Lazy: core.py pulls in the whole import package, which only a due catch-up needs.
     from backend.routers.import_export.core import finish_restored_rejections, rejudge_orphaned_rejections
 
     # One rescan at a time: two tabs loading together would otherwise both read the old version and both
     # rescan the whole ledger.
     with get_db() as conn:
-        if not detection_rescan_due(conn):
+        if not detection_rescan_due(conn) and not ingest_followups.overdue(conn):
             return {"skipped": True}
     with single_runner("duplicate_rescan") as claimed:
         if not claimed:
@@ -803,6 +805,7 @@ def rescan_duplicates_for_detection_change():
         with get_db() as conn:
             restored = rejudge_orphaned_rejections(conn)
         finish_restored_rejections(restored)
+        ingest_followups.settle()
         settle_owed_rescans()
         with get_db() as conn:
             return maybe_rescan_for_detection_change(conn)

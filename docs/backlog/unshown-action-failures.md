@@ -59,8 +59,6 @@ Unless noted, the fix is a page-level `AppNoticeDialog` holding `{ title, descri
   confirm-undo toast.
 - Transfer pair answers (`answerTransfer`) and Scan (`scan`).
 - Add-series dialog (`create`): use its `error`.
-- Add back to series (`addBackToSeries`): optimistic with `.catch(() => {})`; the row looks restored but
-  is not.
 - Opening a transaction from a transfer row (`openTxnById`): quiet catch on a click.
 
 **Rules** (`pages/Rules.jsx`):
@@ -79,18 +77,13 @@ delete (`handleDeleteLocalProfile`, whose confirm closes first). The chooser has
 - Undo-import dialog (`useBatchUndo.jsx` `confirmUndo`): closes first, the import stays.
 - Import detail storage (`ImportDetailStorageDialog.jsx`): `askToClear` swallows the preview failure;
   `confirmClear` does not catch. Use the dialog's `error`.
-- Watched folders (`WatchedFoldersPanel.jsx`): Import (`openInImportFlow`) unhandled, Dismiss quiet.
-  "Check now" swallows on purpose, but a refused request never reaches the status it relies on.
-- Delete Amazon source (`AmazonSourcesSection.jsx`): quiet; the source stays.
+- Watched folders (`WatchedFoldersPanel.jsx`): Import (`openInImportFlow`) unhandled. "Check now"
+  swallows on purpose, but a refused request never reaches the status it relies on.
 - Imported-category workspace delete (`CategoryImportWorkspace.jsx` `handleDeleteImportedChild`,
   `finishDeleteImportedChild`).
 
 **Elsewhere:**
 
-- Saved filters (`FilterBar.jsx`): applying one can do nothing; "Replace with current" and Delete are
-  quiet, so the list snaps back with no reason.
-- Balance discrepancy dismiss and "Disable reconciliation check" (`BalanceDiscrepancies.jsx`), and
-  history-flag dismiss (`useHistoryFlagRemedies.jsx`): quiet.
 - Link marker on a ledger row (`TransactionRow.jsx` `openLinkedTransaction`): the click does nothing.
 - Dashboard group drill (`Dashboard.jsx` `drillToCategories`, `cmpDrillToCategories`): the click does
   nothing.
@@ -103,8 +96,7 @@ logging, the Plaid error report, locking the vault (the server locks it minutes 
 the backup-history cleanup inside a path that already reports.
 
 Borderline, to decide: the welcome screen's hints and update-check choices (`App.jsx`, saved with
-`.catch(() => {})`), and the profile bookkeeping after an import (`ImportExport.jsx` `autoSaveProfile`,
-`setBatchProfile`).
+`.catch(() => {})`).
 
 ## A guard
 

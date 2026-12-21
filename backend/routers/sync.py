@@ -24,12 +24,13 @@ CSV's are. Each adapter therefore declares
 as a rejected row, never dropped silently.
 """
 
+import copy
 import functools
 import hashlib
 import json
 import uuid
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Any, NamedTuple
 
@@ -38,11 +39,12 @@ from pydantic import BaseModel
 
 from backend.app_logging import log_error, log_warning
 from backend.db.database import get_db, refresh_planner_statistics
-from backend.routers.import_export import marketplaces
 from backend.services.demo_gate import require_no_demo_data
 from backend.services.account_groups import group_owner_sql
 from backend.services.restore_state import require_no_pending_restore
-from backend.services import connection_log, crypto_service, data_problems, rule_alerts, rule_conflicts
+from backend.services import (
+    connection_log, crypto_service, data_problems, ingest_followups, rule_alerts, rule_conflicts,
+)
 from backend.services.connection_names import card_title, connection_display_name, nicknamed_connections
 from backend.services.providers import UnknownProviderError, get_adapter, resolve_app_config
 from backend.services.providers.config import (
@@ -52,7 +54,7 @@ from backend.services.ledger_currency import currency_matches, get_ledger_curren
 from backend.services.wallet_pairs import pair_after_ingest
 from backend.services.pending_supersession import oldest_held_pending_date, settle_vanished_pending
 from backend.services.account_balances import record_provider_balances
-from backend.services.providers.base import ProviderCredentialRejected
+from backend.services.providers.base import ProviderCredentialRejected, ProviderFeedChanged
 from backend.services.categorizer import (
     NOTHING_PROTECTED,
     RulePass,
@@ -76,10 +78,7 @@ from backend.services.connection_mapping import (
     build_sync_evidence, provider_account_index, record_listed_accounts, record_provider_accounts,
     resolve_shared_account_claims,
 )
-from backend.services.duplicate_detection import (
-    evaluate_duplicate,
-    sweep_after_ingest,
-)
+from backend.services.duplicate_detection import evaluate_duplicate
 from backend.services.recurring_detection import owe_full_recurring_scan, owe_recurring_rescan, settle_owed_rescans
 from backend.services.review_flagging import owners_not_flagging
 from backend.services.txn_trash import trash_txns
@@ -203,6 +202,9 @@ def resolve_sync_period_batch(conn, connection, on_date: date) -> str:
 
 
 _MAX_PAGES_PER_CALL = 50  # safety cap (≤ 25k txns/request) so a misbehaving has_more can't loop forever
+# How many times one pull fetches a run of pages again because the provider's data changed during it
+# (`ProviderFeedChanged`). Past it the pull fails, leaving the run to be fetched again by the next sync.
+_MAX_PAGING_RESTARTS = 3
 
 # How many row ids a sync may record on `connection.last_sync_summary` for its "review what just arrived"
 # report. Above this the ids are dropped and the connection card's arrow opens the import card itself
@@ -1021,20 +1023,89 @@ class _SyncRun:
     card_skipped: dict[str, Counter] = field(default_factory=dict)
     # Cards whose duplicate report changed, to be paired again whole.
     reports_changed: set[str] = field(default_factory=set)
+    # The checks owed the rows committed so far (`ingest_followups`), settled once the run is over, and how
+    # much of each card's `card_added_ids` they already cover.
+    followups: list[int] = field(default_factory=list)
+    card_owed_through: dict[str, int] = field(default_factory=dict)
 
 
 def _owe_touched(conn, run: _SyncRun, rules: "_SyncRules") -> None:
     """Record the follow-up owed for the rows touched since the last call: their recurring rescan, rule
-    conflicts, the credit to the rules that categorized them, and, for rows new to the ledger, rule alerts.
-    Called before each commit, so the rows a commit makes durable are owed their rescan in that same
-    commit, and a sync that stops partway still leaves the debt for the rows it kept (see
-    `owe_recurring_rescan`)."""
+    conflicts, the credit to the rules that categorized them, the garbled-copy check and the marketplace
+    link, and, for rows new to the ledger, rule alerts and each card's duplicate sweep. Called before each
+    commit, so the rows a commit makes durable are owed their follow-up in that same commit, and a sync that
+    stops partway still leaves the debt for the rows it kept (see `owe_recurring_rescan` and
+    `ingest_followups`)."""
     rules.rule_pass.save_credit(conn)
     fresh = run.touched_ids[run.owed_through:]
     owe_recurring_rescan(conn, fresh)
     rule_conflicts.record_for_txns(conn, fresh)
     rule_alerts.record_arrivals(conn, [i for i in fresh if i in run.added_ids])
+    for card_id, ids in run.card_added_ids.items():
+        run.followups.append(ingest_followups.owe(
+            conn, ingest_followups.DUPLICATE_SWEEP, batch_id=card_id,
+            txn_ids=ids[run.card_owed_through.get(card_id, 0):]))
+        run.card_owed_through[card_id] = len(ids)
+    for check in (ingest_followups.GARBLED_COPIES, ingest_followups.MARKETPLACE_LINK):
+        run.followups.append(ingest_followups.owe(conn, check, txn_ids=fresh))
     run.owed_through = len(run.touched_ids)
+
+
+class _CommitPoint(NamedTuple):
+    """What a pull had made durable at its last commit, in memory: the run's tallies and the pull's own
+    claims about the ledger. A failure before the next commit returns them to this (`_fail_pull`)."""
+    run: "_SyncRun"
+    cursor: str | None
+    account_tally: dict
+    account_reach: dict
+
+
+def _commit_point(conn, run: "_SyncRun", rules: "_SyncRules", pull: "_ConnectionPull") -> _CommitPoint:
+    """Commit what the pull has applied, with the follow-up it owes, and copy what describes it.
+
+    The copy is what lets a failure discard a part-applied page whole. Rolling the database back alone
+    would leave the run counting rows that no longer exist, and naming a card the rollback deleted, which
+    the end of the run then writes against."""
+    _owe_touched(conn, run, rules)
+    conn.commit()
+    return _CommitPoint(copy.deepcopy(run), pull.cursor, copy.deepcopy(pull.account_tally),
+                        copy.deepcopy(pull.account_reach))
+
+
+def _discard_since(conn, run: "_SyncRun", rules: "_SyncRules", pull: "_ConnectionPull",
+                   committed: _CommitPoint) -> None:
+    """Undo what the pull wrote since `committed`, in the database and in memory.
+
+    A failure partway through a page has applied some of its rows, and a row's own writes can stop
+    between two statements. The page's cursor was not written, so the next pull fetches the page again."""
+    conn.rollback()
+    rules.rule_pass.discard_credit()
+    restored = copy.deepcopy(committed.run)
+    for f in fields(run):
+        setattr(run, f.name, getattr(restored, f.name))
+    pull.cursor = committed.cursor
+    pull.account_tally = copy.deepcopy(committed.account_tally)
+    pull.account_reach = copy.deepcopy(committed.account_reach)
+
+
+def _fail_pull(conn, run: "_SyncRun", rules: "_SyncRules", pull: "_ConnectionPull", committed: _CommitPoint,
+               message: str, *, error: str | None = None, reauth_required: bool = False,
+               detail: dict | None = None) -> None:
+    """End a pull that raised: discard its uncommitted work, then count the failure and describe the pull.
+    `error` is what the run's log says, when it differs from the card's `message`."""
+    _discard_since(conn, run, rules, pull, committed)
+    _record_sync_failure(conn, pull.connection["id"], message, reauth_required=reauth_required)
+    _record(conn, run, pull, error=error or message, detail=detail)
+
+
+def _deferred_removals(connection) -> list[str]:
+    """The removals a failed pull left for this one (`connection.deferred_removals`)."""
+    try:
+        stored = json.loads(connection["deferred_removals"] or "[]")
+    except (TypeError, ValueError):
+        log_warning(f"[sync] connection {connection['id']}: unreadable deferred removals dropped")
+        return []
+    return [i for i in stored if isinstance(i, str)] if isinstance(stored, list) else []
 
 
 def _discover_new_provider_accounts(conn, connection, adapter, app_config, credential, seen_unknown,
@@ -1646,7 +1717,9 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
 
     _SELECT_CONNECTIONS = (
         "SELECT id, provider, external_id, credential, credential_enc, institution, nickname, "
-        "transactions_cursor, initial_sync_complete, provider_request_budget, realtime_balances FROM connection"
+        "transactions_cursor, deferred_removals, paging_start_cursor, initial_sync_complete, "
+        "provider_request_budget, "
+        "realtime_balances FROM connection"
     )
 
     with get_db() as conn:
@@ -1701,6 +1774,9 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             resume_later = False
             account_coverage: dict | None = None
             days_requested = ALL_HISTORY_DAYS
+            # The previous connection's closing writes land here, so a failure in this one cannot take them
+            # with it.
+            committed = _commit_point(conn, run, sync_rules, pull)
             try:
                 pull.adapter = get_adapter(connection["provider"])
                 # Resolved per connection rather than hoisted out of the loop: a sync is a long operation
@@ -1749,14 +1825,24 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 #
                 # It also bounds what a failure can discard. A pull used to roll back entirely, so failing
                 # on the last window of a walk threw away every row before it *and* the metered requests
-                # spent to fetch them; now a failure costs one page.
+                # spent to fetch them; now a failure costs one page, which `_fail_pull` discards whole.
                 #
                 # `removed` is the one thing that cannot be applied per page. Processing every `added`
                 # before any `removed` is what converts a pending→posted pair in place rather than trashing
                 # and re-adding it (see `_insert_added`), and that pair can straddle a page boundary — so
                 # removals accumulate across the drain and are applied once it finishes. They are rare and
-                # tiny next to `added`, so deferring them costs nothing that matters.
-                page_removed: list = []
+                # tiny next to `added`, so deferring them costs nothing that matters. The ones the provider
+                # reported are stored with the cursor (`deferred_removals`), because it will not report them
+                # again: a failure before the drain finishes leaves them for the next pull.
+                reported_removed: list[str] = _deferred_removals(connection)
+                page_removed: list = list(reported_removed)
+                # Where the unfinished run of pages began: the stored start when an earlier sync left one
+                # unfinished, otherwise the cursor this pull starts from. A run whose data changed under it
+                # is fetched again from here (`ProviderFeedChanged`). The removals it already reported are
+                # kept, since one stated is final; the run reports them again, so they are de-duplicated.
+                stored_start = connection["paging_start_cursor"]
+                paging_start = pull.cursor if stored_start is None else (stored_start or None)
+                restarts = 0
                 # Accounts whose rows are being discarded for being in another currency, remembered for the
                 # whole drain. The adapter keeps them out of the coverage *it* reports, but it can only
                 # speak for the page it just fetched — an account whose rows were dropped on page 1 appears
@@ -1766,10 +1852,8 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 pending_since = oldest_held_pending_date(conn, connection["id"])
                 for _ in range(_MAX_PAGES_PER_CALL):
                     # Nothing may be held open across the fetch below. This is the commit the restructure
-                    # exists for; on the first pass it also flushes the in-progress marker so the rest of
-                    # the app can see that a sync is running.
-                    _owe_touched(conn, run, sync_rules)
-                    conn.commit()
+                    # exists for.
+                    committed = _commit_point(conn, run, sync_rules, pull)
                     # Re-derived per page, from coverage this loop just committed, because that is what a
                     # walking adapter resumes from. Built once per connection it would freeze at the depths
                     # held before the first page, and every later page would re-fetch the same window
@@ -1779,17 +1863,34 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                         conn, connection, target_start=date.today() - timedelta(days=days_requested),
                         ledger_currency=ledger_currency,
                     ) if pull.is_range_pull else None
-                    page = pull.adapter.fetch_transactions_sync(
-                        app_config, credential, cursor=pull.cursor, days_requested=days_requested,
-                        account_targets=account_targets, ledger_currency=ledger_currency,
-                        request_budget=request_budget,
-                        # False on the first call, True on every page after it — see the contract. Some
-                        # work belongs to a pull rather than a page and must not repeat per page.
-                        continuing=pull.pages > 0,
-                        budget_checkpoint=functools.partial(
-                            _checkpoint_budget, conn, connection["id"], request_budget),
-                        pending_since=pending_since,
-                    )
+                    try:
+                        page = pull.adapter.fetch_transactions_sync(
+                            app_config, credential, cursor=pull.cursor, days_requested=days_requested,
+                            account_targets=account_targets, ledger_currency=ledger_currency,
+                            request_budget=request_budget,
+                            # False on the first call, True on every page after it — see the contract. Some
+                            # work belongs to a pull rather than a page and must not repeat per page.
+                            continuing=pull.pages > 0,
+                            budget_checkpoint=functools.partial(
+                                _checkpoint_budget, conn, connection["id"], request_budget),
+                            pending_since=pending_since,
+                        )
+                    except ProviderFeedChanged as e:
+                        # Committed at once, so that a pull which then gives up leaves the next sync asking
+                        # from the run's start too: asked again, the cursor that failed fails again.
+                        pull.cursor = paging_start
+                        conn.execute("UPDATE connection SET transactions_cursor = ? WHERE id = ?",
+                                     (paging_start, connection["id"]))
+                        committed = _commit_point(conn, run, sync_rules, pull)
+                        restarts += 1
+                        if restarts > _MAX_PAGING_RESTARTS:
+                            raise
+                        log_warning(f"[sync] connection {connection['id']}: fetching the run of pages again "
+                                    f"from its start: {e}")
+                        _add_advisory(pull.connection_advisories, "The provider's data changed while its "
+                                      "pages were being fetched, so they were fetched again from the start")
+                        continue
+                    reported_removed.extend(page["removed"])
                     page_removed.extend(page["removed"])
                     # A provider that cannot report removals lists what it returned whole instead; a held
                     # pending row missing from such a listing is paired with its replacement here, before
@@ -1854,8 +1955,14 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     # how far the walk has reached, which is both the resume point and the progress a client
                     # reads while the sync is still running.
                     conn.execute(
-                        "UPDATE connection SET transactions_cursor = ?, sync_progress = ? WHERE id = ?",
-                        (pull.cursor, json.dumps({
+                        "UPDATE connection SET transactions_cursor = ?, paging_start_cursor = ?, "
+                        "deferred_removals = ?, sync_progress = ? WHERE id = ?",
+                        (pull.cursor,
+                         # A page answering `has_more` False ends the run; '' records one that began with no
+                         # cursor, which NULL cannot.
+                         ("" if paging_start is None else paging_start) if page["has_more"] else None,
+                         json.dumps(list(dict.fromkeys(reported_removed))) if reported_removed else None,
+                         json.dumps({
                             "started_at": pull.started_at,
                             "added": run.added - pull.added0,
                             "requests": len(pull.requested_windows),
@@ -1877,12 +1984,12 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     if not page["has_more"]:
                         break
 
-                for ext_id in page_removed:
+                for ext_id in dict.fromkeys(page_removed):
                     _apply_removed(conn, run, ext_id)
+                conn.execute("UPDATE connection SET deferred_removals = NULL WHERE id = ?", (connection["id"],))
                 # Account discovery talks to the provider, so the drain's last page has to be committed
                 # before it — same rule as the fetch above.
-                _owe_touched(conn, run, sync_rules)
-                conn.commit()
+                committed = _commit_point(conn, run, sync_rules, pull)
                 run.discovered += _discover_new_provider_accounts(
                     conn, connection, pull.adapter, app_config, credential, pull.seen_unknown, pull.connection_advisories,
                 )
@@ -1890,7 +1997,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 # failure here leaves the pull's rows standing: balances are reported, not lost, so the
                 # problem is a warning on a sync that otherwise succeeded. Committed first, since nothing may
                 # be held open across a provider call.
-                conn.commit()
+                committed = _commit_point(conn, run, sync_rules, pull)
                 try:
                     balances = pull.adapter.fetch_balances(
                         app_config, credential, ledger_currency=ledger_currency,
@@ -1898,6 +2005,8 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     )
                     record_provider_balances(conn, balances, account_for)
                 except Exception as e:
+                    # Some of the balances may have been written before the failure.
+                    _discard_since(conn, run, sync_rules, pull, committed)
                     log_warning(f"[sync] balances not fetched for connection {connection['id']}: {e}")
                     message = f"Balances were not updated: {e}"
                     if message not in pull.connection_warnings:
@@ -1912,8 +2021,8 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 # another "sync failed" — a distinction the generic handler below deliberately does not
                 # draw, because for every *other* cause it would be a distinction without a difference.
                 log_warning(f"[sync] connection {connection['id']} needs reconnecting: {e}")
-                _record_sync_failure(conn, connection["id"], str(e), reauth_required=True)
-                _record(conn, run, pull, error=str(e), detail=connection_log.error_detail(e))
+                _fail_pull(conn, run, sync_rules, pull, committed, str(e), reauth_required=True,
+                           detail=connection_log.error_detail(e))
                 continue
             except crypto_service.MissingCredential:
                 # Nothing is stored to authenticate with — the state a vault reset leaves behind, since it
@@ -1924,8 +2033,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 message = ("This connection has no stored credential. Use + Connect on the provider's "
                            "card to connect it again.")
                 log_warning(f"[sync] connection {connection['id']} has no stored credential")
-                _record_sync_failure(conn, connection["id"], message, reauth_required=True)
-                _record(conn, run, pull, error=message)
+                _fail_pull(conn, run, sync_rules, pull, committed, message, reauth_required=True)
                 continue
             except crypto_service.VaultDecryptError:
                 # The stored credential will not open under the DEK this unlock produces — a rotated or
@@ -1939,26 +2047,23 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 message = ("This connection's stored credential can no longer be read with the current "
                            "vault key. Reconnect to store a fresh credential.")
                 log_warning(f"[sync] connection {connection['id']} credential is unreadable under the current DEK")
-                _record_sync_failure(conn, connection["id"], message, reauth_required=True)
-                _record(conn, run, pull, error=message)
+                _fail_pull(conn, run, sync_rules, pull, committed, message, reauth_required=True)
                 continue
             except UnknownProviderError as e:
                 log_warning(f"[sync] skipping connection {connection['id']}: {e}")
-                _record_sync_failure(conn, connection["id"], f"Unknown data provider: {e}")
-                _record(conn, run, pull, error=f"unknown provider: {e}")
+                _fail_pull(conn, run, sync_rules, pull, committed, f"Unknown data provider: {e}",
+                           error=f"unknown provider: {e}")
                 continue
             except NotImplementedError as e:
                 log_warning(f"[sync] skipping connection {connection['id']}: {e}")
-                _record_sync_failure(conn, connection["id"], str(e))
-                _record(conn, run, pull, error=str(e))
+                _fail_pull(conn, run, sync_rules, pull, committed, str(e))
                 continue
             except Exception as e:
                 # Every failure is counted, whatever its cause: what the card needs to say is "this
                 # connection has stopped working", and a user cannot act on the distinction between a
                 # network blip and a revoked credential — only on how long it has been going on.
                 log_warning(f"[sync] error fetching connection {connection['id']}: {e}")
-                _record_sync_failure(conn, connection["id"], str(e))
-                _record(conn, run, pull, error=str(e), detail=connection_log.error_detail(e))
+                _fail_pull(conn, run, sync_rules, pull, committed, str(e), detail=connection_log.error_detail(e))
                 continue
             finally:
                 # What the pull spent at the provider, recorded whether it succeeded or raised — the one
@@ -2084,33 +2189,27 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             except Exception as e:
                 log_error(f"[sync] could not write sync diagnostics: {e}", exc_info=e)
 
-    # Duplicate detection on the freshly-synced rows, mirroring the import finalize (core.py): a CSV/manual
-    # row re-fetched via a data source is a *cross-account* duplicate (the sync creates a new account
-    # record, distinct from the CSV account until merged), which provider-id idempotence never sees. Only
-    # cards that received rows are swept, and each is told the rows this call gave it.
+    # The checks the committed rows are owed, recorded with them at each commit (`_owe_touched`): the
+    # duplicate sweep of each card over the rows this call gave it, the garbled-copy check, and the
+    # marketplace link, which goes ahead of PayPal and wallet pairing so that neither claims a charge an
+    # order should have. Duplicate detection is needed here because a CSV or manual row fetched again by a
+    # data source is a *cross-account* duplicate (the sync creates a new account record, distinct from the
+    # CSV account until merged), which provider-id idempotence never sees.
     #
-    # **After the sync transaction, in its own connection** — the same rule the recurring rescan below
+    # **After the sync transaction, in their own connections** — the same rule the recurring rescan below
     # follows, and for a stronger reason. This is analysis over the whole ledger, not part of writing the
-    # rows; run inside the ingest transaction it held the write lock for as long as it took to read, which
-    # on one real backfill was 109 seconds — no other writer could proceed, the sync's own request could not
-    # return, and the progress panel sat frozen behind it because the sync marker is only cleared once the
-    # response is on its way.
-    for card_id in run.cards_touched:
-        sweep_after_ingest(get_db(), card_id, txn_ids=run.card_added_ids.get(card_id, []))
+    # rows; run inside the ingest transaction the sweep held the write lock for as long as it took to read,
+    # which on one real backfill was 109 seconds — no other writer could proceed, the sync's own request could
+    # not return, and the progress panel sat frozen behind it because the sync marker is only cleared once
+    # the response is on its way.
+    ingest_followups.settle(run.followups)
 
-    # New rows are looked over for garbled copies, and then the open problems of each connection this call
-    # could pull are checked against the provider, while the vault the sync opened is still open. Both follow
-    # the sync transaction, so neither holds the write lock across a request.
-    data_problems.after_ingest(get_db(), run.touched_ids)
+    # The open problems of each connection this call could pull are checked against the provider, while the
+    # vault the sync opened is still open, after the sync transaction so no write lock is held across a request.
     for entry in run.diagnostics:
         if not entry["error"]:
             data_problems.check_after_sync(
                 get_db, entry["connection_id"], record_fetcher(request.state.user, entry["connection_id"]))
-
-    # Marketplace orders imported before their card charge synced: link the ones the new rows settle
-    # (routers/import_export/marketplaces.py). Ahead of PayPal pairing, which would otherwise claim the charge.
-    if run.touched_ids:
-        marketplaces.link_after_ingest(get_db, txn_ids=run.touched_ids)
 
     # Wallet pairing: either side of a pair can arrive by sync, and a pending row that just posted becomes
     # pairable, so rows advanced count as well as rows added (services/wallet_pairs.py).

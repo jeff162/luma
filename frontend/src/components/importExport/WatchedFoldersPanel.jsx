@@ -4,7 +4,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api.js'
 import { formatTimestamp } from '../../lib/utils.js'
-import { Button, Card } from '../ui.jsx'
+import { AppNoticeDialog, Button, Card } from '../ui.jsx'
 import FeatureExplainer from '../../help/FeatureExplainer.jsx'
 import WatchPausedPill from './WatchPausedPill.jsx'
 import RestoredFolderDecision from './RestoredFolderDecision.jsx'
@@ -60,6 +60,7 @@ export default function WatchedFoldersPanel({ onOpenFile, onImported, onSourcesC
   const [status, setStatus] = useState(null)
   const [scanning, setScanning] = useState(false)
   const [opening, setOpening] = useState('')
+  const [dismissFailure, setDismissFailure] = useState(null)
   // `null` means "follow the count": the card opens itself when something is waiting and stays shut when
   // nothing is, without a first visit having to be told. A click is an answer about this visit and holds
   // against a later refresh that changes the count.
@@ -131,7 +132,11 @@ export default function WatchedFoldersPanel({ onOpenFile, onImported, onSourcesC
   }
 
   async function dismiss(file) {
-    await api.dismissWatchedFile(file.id).catch(() => { })
+    try {
+      await api.dismissWatchedFile(file.id)
+    } catch (error) {
+      setDismissFailure({ filename: file.filename, error })
+    }
     await refresh()
   }
 
@@ -146,6 +151,13 @@ export default function WatchedFoldersPanel({ onOpenFile, onImported, onSourcesC
 
   return (
     <Card style={{ padding: 16, display: 'grid', gap: 10, marginBottom: 20 }}>
+      {dismissFailure ? (
+        <AppNoticeDialog
+          title={`Could not dismiss ${dismissFailure.filename}`}
+          description={dismissFailure.error?.message || 'Something went wrong.'}
+          onClose={() => setDismissFailure(null)}
+        />
+      ) : null}
       {/* The action sits against the title rather than against the card's far edge: pushed right by a
           `space-between`, it read as belonging to the page instead of to this panel. */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>

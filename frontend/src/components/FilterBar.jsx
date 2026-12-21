@@ -17,7 +17,7 @@ import { useCategories } from '../lib/useCategories.js'
 import { useTags } from '../lib/useTags.js'
 import { EMPTY_AMOUNT_FILTER, amountFilterIsActive } from '../lib/filterParams.js'
 import {
-  AppConfirmDialog, AppTextEntryDialog, Button, CategoryMarker, FilterChip as ToggleChip, IconButton, LinkButton,
+  AppConfirmDialog, AppNoticeDialog, AppTextEntryDialog, Button, CategoryMarker, FilterChip as ToggleChip, IconButton, LinkButton,
 } from './ui.jsx'
 import { ActionMenu, ActionMenuButton } from './ActionMenu.jsx'
 import { useUserPreference } from '../lib/UserPreferencesContext.jsx'
@@ -790,6 +790,7 @@ function SavedFilterChips({ savedFilters, updateSavedFilters }) {
   const [menu, setMenu] = useState(null)
   const [renaming, setRenaming] = useState(null)
   const [deleting, setDeleting] = useState(null)
+  const [failure, setFailure] = useState(null)
 
   const content = savedFilterContent(filters)
   const hasFilters = !!(content.date || content.selections.length || content.amount)
@@ -799,8 +800,10 @@ function SavedFilterChips({ savedFilters, updateSavedFilters }) {
     replaceFilters({ date: savedFilterDate(saved.date), selections, amount: saved.amount })
   }
 
+  // The list puts itself back when a write fails, so the notice is what says why it did.
   function replaceWithCurrent(saved) {
-    updateSavedFilters(list => list.map(f => (f.id === saved.id ? { ...f, ...content } : f))).catch(() => { })
+    updateSavedFilters(list => list.map(f => (f.id === saved.id ? { ...f, ...content } : f)))
+      .catch(error => setFailure({ title: `Could not replace “${saved.name}”`, error }))
   }
 
   function menuItems(saved) {
@@ -884,9 +887,19 @@ function SavedFilterChips({ savedFilters, updateSavedFilters }) {
           confirmVariant="danger"
           onCancel={() => setDeleting(null)}
           onConfirm={() => {
-            updateSavedFilters(list => list.filter(f => f.id !== deleting.id)).catch(() => { })
+            const target = deleting
+            updateSavedFilters(list => list.filter(f => f.id !== target.id))
+              .catch(error => setFailure({ title: `Could not delete “${target.name}”`, error }))
             setDeleting(null)
           }}
+        />,
+        document.body,
+      )}
+      {failure && createPortal(
+        <AppNoticeDialog
+          title={failure.title}
+          description={failure.error?.message || 'Something went wrong.'}
+          onClose={() => setFailure(null)}
         />,
         document.body,
       )}

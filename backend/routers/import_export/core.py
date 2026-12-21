@@ -71,7 +71,7 @@ from backend.services.categorizer import (
     rule_scalar_effects,
     source_match_text_from_json,
 )
-from backend.services import data_problems, rule_alerts, rule_conflicts
+from backend.services import ingest_followups, rule_alerts, rule_conflicts
 from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
 from backend.services.txn_trash import restore_txns
 from backend.services.account_groups import group_owner_sql, joined_group_owner_sql, set_account_parent
@@ -97,7 +97,6 @@ from backend.services.duplicate_detection import (
     terminal_window_days_for,
     unresolved_account_pairs,
     MIN_TERMINAL_WINDOW_DAYS,
-    sweep_after_ingest,
     refresh_unexplained_coverage_candidates,
 )
 from backend.text_utils import sanitize_rule_merchant_text
@@ -4235,42 +4234,38 @@ def _write_batch_coverage(conn, run: _ImportRun, *, accounts: _ImportAccounts, p
         """, (run.batch_id, csv_val, mapped_id or None, row_ct))
 
 
-def _record_arrivals(conn, batch_id: str) -> None:
+def _record_arrivals(conn, batch_id: str) -> list[int]:
     """New rows owe their payees a recurring rescan, recorded with the rows themselves; the caller settles
     it once the import has committed (see `owe_recurring_rescan`). Rule conflicts and alerts are
-    recorded for them the same way."""
+    recorded for them the same way, and so are the checks owed the batch (`ingest_followups`), whose debts
+    are returned for the caller to settle."""
     batch_txn_ids = [
         r["id"] for r in conn.execute("SELECT id FROM txn WHERE import_batch_id = ?", (batch_id,)).fetchall()
     ]
     owe_recurring_rescan(conn, batch_txn_ids)
     rule_conflicts.record_for_txns(conn, batch_txn_ids)
     rule_alerts.record_arrivals(conn, batch_txn_ids)
+    return ingest_followups.owe_batch(conn, batch_id)
 
 
-def _after_import(caller_conn, batch_id: str | None, restored: dict, *, replaced: bool, source_rows: dict) -> None:
-    """The passes that run once the import transaction has committed: the cross-account suspect sweep,
-    data-problem check, marketplace linking, refund pairing and wallet pairing, in that order, over this batch's rows and then
-    over the rejections that replacing a file restored; and, for a replacement, reclaiming the files of
-    documents the replaced rows returned to the stored set that folded into a copy already there."""
-    # Cross-account soft-flag sweep — catches matches between this batch's rows and existing rows on
-    # different accounts that the exact-content-hash dedup didn't see, and promotes the ones whose accounts
-    # the user has already merged (so merge-then-import settles identically to import-then-merge).
-    #
-    # **After the import transaction, never inside it**: it is analysis across the whole ledger rather than
-    # part of writing the rows, and reading that much inside the write transaction blocks every other writer
-    # for as long as it takes (see `sweep_import_suspects`). No batch id means nothing was imported and
-    # there is nothing to sweep. A caller that supplied its own connection (the demo loader) is importing
-    # inside a transaction of its own that only it can end, so the sweep necessarily stays within it —
-    # a one-shot bulk load, not a path the user runs into repeatedly.
-    if batch_id:
-        sweep_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db(), batch_id)
-        data_problems.after_ingest(
-            nullcontext(caller_conn) if caller_conn is not None else get_db(), source_rows, file_lines=source_rows)
-        marketplaces.link_after_ingest(
-            lambda: nullcontext(caller_conn) if caller_conn is not None else get_db(), batch_id=batch_id)
-        pair_refunds_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
-        pair_after_ingest(nullcontext(caller_conn) if caller_conn is not None else get_db())
-    finish_restored_rejections(restored)
+def _after_import(caller_conn, owed: list[int], *, replaced: bool, source_rows: dict) -> None:
+    """The passes that run once the import transaction has committed: the checks the batch and the
+    rejections a replacement restored are owed (the cross-account suspect sweep, the garbled-copy check,
+    marketplace linking), then refund and wallet pairing; and, for a replacement, reclaiming the files of
+    documents the replaced rows returned to the stored set that folded into a copy already there.
+
+    **After the import transaction, never inside it**: they read across the whole ledger rather than write
+    the rows, and reading that much inside the write transaction blocks every other writer for as long as it
+    takes (see `sweep_import_suspects`). Nothing owed means nothing was imported. A caller that supplied its
+    own connection (the demo loader) is importing inside a transaction of its own that only it can end, so
+    the passes necessarily stay within it — a one-shot bulk load, not a path the user runs into repeatedly."""
+    def open_connection():
+        return nullcontext(caller_conn) if caller_conn is not None else get_db()
+
+    if owed:
+        ingest_followups.settle(owed, open_connection=open_connection, file_lines=source_rows)
+        pair_refunds_after_ingest(open_connection())
+        pair_after_ingest(open_connection())
     if replaced:
         reclaim_unreferenced_files()
 
@@ -4512,14 +4507,13 @@ def run_import_parsed(
             conn, config, run, accounts=accounts, profile_id=profile_id, config_snapshot=config_snapshot,
             headers=headers, rejected=rejected,
         )
-        if run.batch_id:
-            _record_arrivals(conn, run.batch_id)
+        owed = _record_arrivals(conn, run.batch_id) if run.batch_id else []
         # The replaced file's rows are gone, so rows other files rejected against them are judged again —
         # after this file's rows are in, since those are what a replacement exists to supply.
-        restored = rejudge_orphaned_rejections(conn) if config.replace_batch_id else {}
+        if config.replace_batch_id:
+            owed += rejudge_orphaned_rejections(conn)
 
-    _after_import(caller_conn, run.batch_id, restored, replaced=bool(config.replace_batch_id),
-                  source_rows=run.source_rows)
+    _after_import(caller_conn, owed, replaced=bool(config.replace_batch_id), source_rows=run.source_rows)
     return _import_response(
         config, run, footer, accounts=accounts, profile_id=profile_id, rejected=rejected,
         import_summary=import_summary, error_context=error_context,
@@ -5239,6 +5233,11 @@ def import_batch_duplicates(batch_id: str, body: BatchDuplicateImportRequest):
         imported_ids = result["imported_ids"]
         if not imported_ids:
             raise HTTPException(status_code=400, detail="Selected duplicates cannot be imported from this batch")
+        owed = [
+            ingest_followups.owe(conn, ingest_followups.DUPLICATE_SWEEP, batch_id=batch_id, txn_ids=imported_ids,
+                                 exclude_pairs=result["settled_pairs"], promote=False),
+            ingest_followups.owe(conn, ingest_followups.MARKETPLACE_LINK, batch_id=batch_id, txn_ids=imported_ids),
+        ]
 
     # The same soft-duplicate sweep the main import path runs, so user-driven "force import these
     # duplicates" rows are cross-checked against unrelated accounts too — after the transaction above has
@@ -5259,9 +5258,7 @@ def import_batch_duplicates(batch_id: str, body: BatchDuplicateImportRequest):
     # And `exclude_pairs`, so the sweep does not hand back the very pair "import anyway" answered. The
     # pair, not the row: a forced row is an ordinary transaction that may duplicate something *else*, and
     # this is its only backward look at what already existed.
-    sweep_after_ingest(get_db(), batch_id, txn_ids=imported_ids, exclude_pairs=result["settled_pairs"],
-                       promote=False)
-    marketplaces.link_after_ingest(get_db, txn_ids=imported_ids)
+    ingest_followups.settle(owed)
     pair_refunds_after_ingest(get_db())
     pair_after_ingest(get_db())
     settle_owed_rescans()
@@ -5321,7 +5318,7 @@ def _rejudge_context(conn, batch, entries: list[dict], pending_batch_ids: list[s
     return context, _held_row_label
 
 
-def rejudge_orphaned_rejections(conn) -> dict[str, list[str]]:
+def rejudge_orphaned_rejections(conn) -> list[int]:
     """Judge again every held rejection whose verdict rests on an import that is gone
     (`orphaned_rejections`), as a fresh import of its file would judge it against today's ledger, and act
     on the answer. The user made no decision here, so none is asked for: a rejection is a judgement
@@ -5341,8 +5338,9 @@ def rejudge_orphaned_rejections(conn) -> dict[str, list[str]]:
     An enrichment the row no longer stands behind (it is being
     imported, or now names a different match) is reversed.
 
-    Returns the rows imported, by batch, for `finish_restored_rejections` once the caller has committed."""
-    restored: dict[str, list[str]] = {}
+    The rows it imports are owed the checks a fresh import's are, bar the garbled-copy check
+    (`ingest_followups`). Returns those debts, for `finish_restored_rejections` once the caller has committed."""
+    owed: list[int] = []
     orphaned = orphaned_rejections(conn)
     for position, (batch_id, row_numbers) in enumerate(orphaned):
         batch = conn.execute(
@@ -5428,21 +5426,20 @@ def rejudge_orphaned_rejections(conn) -> dict[str, list[str]]:
                 # since apply to every row already in the ledger, so they apply to these as they arrive.
                 recategorize_all(conn, txn_ids=imported_ids)
                 suppress_batch_funding_legs(conn, batch_id, txn_ids=imported_ids)
-                restored[batch_id] = imported_ids
-    return restored
+                owed += ingest_followups.owe_batch(conn, batch_id, imported_ids, garbled_copies=False)
+    return owed
 
 
-def finish_restored_rejections(restored: dict[str, list[str]]) -> None:
+def finish_restored_rejections(owed: list[int]) -> None:
     """The post-commit passes a fresh import runs over its rows, for the rejections
-    `rejudge_orphaned_rejections` brought in: the full duplicate sweep, promotion included — unlike Import
-    anyway, no one has overruled anything here, so an exact match inside a merged group is confirmed as a
-    fresh import would confirm it — then the marketplace, refund and wallet-funding pairings. Each opens its
-    own connection, after the caller's transaction, for the reason given on `sweep_import_suspects`."""
-    if not restored:
+    `rejudge_orphaned_rejections` brought in: the checks it owed them — the full duplicate sweep, promotion
+    included, since unlike Import anyway no one has overruled anything here, so an exact match inside a
+    merged group is confirmed as a fresh import would confirm it, and the marketplace link — then the refund
+    and wallet-funding pairings. Each opens its own connection, after the caller's transaction, for the
+    reason given on `sweep_import_suspects`."""
+    if not owed:
         return
-    for batch_id, txn_ids in restored.items():
-        sweep_after_ingest(get_db(), batch_id, txn_ids=txn_ids)
-    marketplaces.link_after_ingest(get_db, txn_ids=[txn_id for ids in restored.values() for txn_id in ids])
+    ingest_followups.settle(owed)
     pair_refunds_after_ingest(get_db())
     pair_after_ingest(get_db())
 

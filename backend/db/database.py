@@ -468,6 +468,17 @@ def init_db(db_path: str | None = None):
                 -- Cursor for the provider's incremental transaction API (Plaid /transactions/sync). NULL
                 -- until the first cursor-based sync; advanced each page. Lets routine syncs pull only deltas.
                 transactions_cursor TEXT,
+                -- JSON list of the transaction ids the provider has reported removed and the sync has not
+                -- yet applied, or NULL when there are none. A pull applies removals after its last page
+                -- (`routers/sync.py`), but the cursor commits with each page, and the provider does not send a
+                -- removal again once the cursor is past it. So the list is written with the cursor, carried
+                -- into the next pull if this one fails, and kept or cleared wherever the cursor is.
+                deferred_removals TEXT,
+                -- The cursor the unfinished run of pages began from, while one is unfinished (a page answered
+                -- `has_more`); NULL otherwise, and '' for a run that began with no cursor. A provider whose
+                -- data changes mid-run can only be read again from here (`ProviderFeedChanged`), and a run
+                -- can span syncs. Kept, cleared and backed up with the cursor.
+                paging_start_cursor TEXT,
                 -- 1 once the provider reports the historical backfill is complete (HISTORICAL_UPDATE_COMPLETE).
                 -- Rows synced while 0 land on the connection's single "initial import" card; after 1, on the
                 -- normal monthly period cards. See routers/sync.py.
@@ -1525,6 +1536,18 @@ def init_db(db_path: str | None = None):
             CREATE TABLE IF NOT EXISTS recurring_rescan_owed (
                 payee_key  TEXT PRIMARY KEY,
                 generation INTEGER NOT NULL,
+                owed_at    TEXT NOT NULL
+            );
+            -- The checks an ingest owes the rows it brought (`services/ingest_followups.py`): recorded in the
+            -- ingest's transaction, deleted in the transaction of the check that settles it. `check_name`
+            -- names the check; `txn_ids` is a JSON list, NULL for every row of `batch_id`; `options` is JSON,
+            -- NULL for the check's defaults. Derived state: not backed up, and wiped with the ledger.
+            CREATE TABLE IF NOT EXISTS ingest_followup_owed (
+                id         INTEGER PRIMARY KEY,
+                check_name TEXT NOT NULL,
+                batch_id   TEXT REFERENCES import_batch(id) ON DELETE CASCADE,
+                txn_ids    TEXT,
+                options    TEXT,
                 owed_at    TEXT NOT NULL
             );
             -- What the user answered when the pairing pass could not tell which of two transactions

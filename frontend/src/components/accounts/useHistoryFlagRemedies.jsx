@@ -4,7 +4,7 @@
 import { useState } from 'react'
 import { api } from '../../lib/api.js'
 import { formatDate } from '../../lib/utils.js'
-import { LinkButton } from '../ui.jsx'
+import { AppNoticeDialog, LinkButton } from '../ui.jsx'
 import AccountBalanceDialog from './AccountBalanceDialog.jsx'
 import BalanceTotalsStartDialog from './BalanceTotalsStartDialog.jsx'
 
@@ -23,11 +23,24 @@ import BalanceTotalsStartDialog from './BalanceTotalsStartDialog.jsx'
  * A hook rather than a component because the links often sit in a tooltip, which closes as the pointer
  * leaves it: the dialogs they open are rendered by the caller, outside it. `onChanged` re-reads whatever
  * shows the flag. An account is `{ id, type, balanceTotalsFrom }` for the group's top account.
+ *
+ * A failed write is told in a notice among the `dialogs`, for the same reason. `reportFailure` raises one
+ * for the other actions beside the flag, `BalanceDiscrepancies`' among them.
  */
 export function useHistoryFlagRemedies(onChanged) {
   const [open, setOpen] = useState(null)
+  const [failure, setFailure] = useState(null)
+  const reportFailure = (title, error) => setFailure({ title, error })
   function actionsFor(account, flag) {
-    const dismiss = () => api.dismissHistoryFlag(account.id).then(onChanged).catch(() => { })
+    const dismiss = async () => {
+      try {
+        await api.dismissHistoryFlag(account.id)
+      } catch (error) {
+        reportFailure('Could not dismiss the warning', error)
+        return
+      }
+      onChanged()
+    }
     return (
       <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 12 }}>
         <LinkButton onClick={() => setOpen({ kind: 'balance', account, flag })}>
@@ -56,6 +69,12 @@ export function useHistoryFlagRemedies(onChanged) {
       onClose={close}
       onSaved={onChanged}
     />
+  ) : failure ? (
+    <AppNoticeDialog
+      title={failure.title}
+      description={failure.error?.message || 'Something went wrong.'}
+      onClose={() => setFailure(null)}
+    />
   ) : null
-  return { actionsFor, dialogs }
+  return { actionsFor, reportFailure, dialogs }
 }
