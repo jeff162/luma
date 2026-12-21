@@ -1282,8 +1282,9 @@ nothing written onto the row would get anyone's attention. A charge on a closed 
   a rule that always loses to a more specific one reads as never used.
 - **`deleted_at`**: the rules trash. The categorizer and the matcher-identity checks filter
   `deleted_at IS NULL`, so a trashed rule neither categorizes nor blocks re-creation of its matcher.
-  Restore refuses with a 409 when a live rule now holds the matcher. A rule-backed series is dropped on
-  trash and re-created on restore with its cadence reset to monthly.
+  Restore refuses with a 409 when a live rule now holds the matcher. A recurring
+  rule's series is deleted on trash and kept on the rule in `trashed_series_json`, with the transactions
+  removed from it, and restore brings it back as the same row.
 - **`is_managed`**: 1 for rules the app maintains (the money-movement `Type` rules). Cleanup skips them.
 - **Cleanup** (`POST /rules/cleanup`) trashes the reviewed set of live, unmanaged rules whose
   `last_effect_date` is older than a user-chosen window or NULL. Categorizations are left in place

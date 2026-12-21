@@ -29,8 +29,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A change on the Accounts, Categories, Recurring, Rules or Tasks page that could not be saved now says so and
   gives the reason. Many failed with nothing on screen.
 - Editing a recurring rule so that it merges into another rule no longer loses its recurring series.
-- Undo while reviewing rule suggestions no longer resets a recurring series to monthly or loses its name and
-  the transactions removed from it.
+- Restoring a deleted rule from the trash, or undoing a change while reviewing rule suggestions, no longer
+  resets its recurring series to monthly or loses the series' name and the transactions removed from it.
 
 ## [0.3.3] - 2026-12-15
 

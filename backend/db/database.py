@@ -854,6 +854,10 @@ def init_db(db_path: str | None = None):
                 -- Soft-delete marker for the rules trash: non-NULL = trashed (recoverable). The categorizer
                 -- and matcher-identity ignore trashed rules; the row survives for restore/purge.
                 deleted_at TEXT,
+                -- Set only on a trashed recurring rule: the series it owned and the transactions removed
+                -- from it (JSON, routers/rules.py `_rule_series_snapshot`), so restore brings them back.
+                -- Trashing deletes the series itself, so nothing that reads series sees one without a rule.
+                trashed_series_json TEXT,
                 -- 1 = app-managed rule (auto-created money-movement Type rules); excluded from stale-rule cleanup.
                 is_managed INTEGER NOT NULL DEFAULT 0,
                 -- The user's precedence term, read before every inferred one (higher wins; levels in

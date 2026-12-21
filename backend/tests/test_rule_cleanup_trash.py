@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import uuid
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from backend.db.database import (
@@ -20,7 +20,9 @@ from backend.routers.rules import (
     list_trashed_rules, cleanup_candidates, cleanup_rules, RuleCleanupBody, apply_rule,
 )
 from backend.routers.import_export.core import run_import_core
+from backend.routers.recurring import MembershipOverride, SeriesUpdate, set_membership, update_series
 from backend.services.categorizer import recategorize_all
+from backend.services.recurring_detection import scan_and_store
 
 
 class RuleCleanupTrashTests(unittest.TestCase):
@@ -208,6 +210,66 @@ class RuleCleanupTrashTests(unittest.TestCase):
         self.assertIsNone(self._rule_field(rid, "deleted_at"))
         with self._use_db():
             self.assertEqual(len(list_rules(search=None)), 1)
+
+    def test_restore_brings_back_a_recurring_rules_series(self):
+        """As the user left it: name, cadence, pinned amounts and removed transactions, holding its charges
+        again even when a scan put them in a detected series while the rule was in the trash."""
+        ids = [self._txn("Fixture Gym", str(date.today() - timedelta(days=d))) for d in (95, 65, 35, 5)]
+        rid = self._rule("fixture gym", is_recurring=True, cadence="quarterly")["id"]
+
+        def state():
+            with self._use_db(), get_db() as conn:
+                series = [dict(r) for r in conn.execute(
+                    "SELECT id, display_name, name_source, cadence, period_days, expected_min, expected_max, "
+                    "category_id, status FROM recurring_series WHERE rule_id = ?", (rid,))]
+                members = {r[0]: r[1] for r in conn.execute("SELECT id, recurring_series_id FROM txn")}
+                overrides = [tuple(r) for r in conn.execute("SELECT * FROM recurring_membership_override")]
+                return series, members, overrides
+
+        with self._use_db():
+            series_id = state()[0][0]["id"]
+            update_series(series_id, SeriesUpdate(display_name="My gym", expected_min=4, expected_max=6))
+            set_membership(series_id, MembershipOverride(transaction_id=ids[0], state="excluded"))
+        before = state()
+        self.assertEqual(before[1], {ids[0]: None, **{i: series_id for i in ids[1:]}})
+
+        def trash_by_delete():
+            delete_rule(rid)
+
+        def trash_by_cleanup():
+            cleanup_rules(RuleCleanupBody(rule_ids=[rid]))
+
+        for trash in (trash_by_delete, trash_by_cleanup):
+            with self.subTest(trash=trash.__name__), self._use_db():
+                trash()
+                self.assertEqual(state()[0], [])
+                with get_db() as conn:
+                    scan_and_store(conn)
+                restore_rule(rid)
+                after = state()
+                self.assertEqual(after[0], before[0])
+                self.assertEqual({i: after[1][i] for i in ids[1:]}, {i: series_id for i in ids[1:]})
+                self.assertEqual(after[2], before[2])
+                self.assertIsNone(self._rule_field(rid, "trashed_series_json"))
+
+    def test_restore_survives_the_series_category_and_a_removed_transaction_being_deleted(self):
+        ids = [self._txn("Fixture Gym", str(date.today() - timedelta(days=d))) for d in (35, 5)]
+        rid = self._rule("fixture gym", is_recurring=True, cadence="quarterly")["id"]
+        with self._use_db():
+            with get_db() as conn:
+                series_id = conn.execute("SELECT id FROM recurring_series WHERE rule_id = ?", (rid,)).fetchone()[0]
+                group = conn.execute("SELECT parent_id FROM category WHERE id = ?", (self.cat,)).fetchone()[0]
+                conn.execute("INSERT INTO category (id, parent_id, name, category_type) VALUES ('gone', ?, 'B', 'expense')", (group,))
+            update_series(series_id, SeriesUpdate(category_id="gone"))
+            set_membership(series_id, MembershipOverride(transaction_id=ids[0], state="excluded"))
+            delete_rule(rid)
+            with get_db() as conn:
+                conn.execute("DELETE FROM txn WHERE id = ?", (ids[0],))
+                conn.execute("DELETE FROM category WHERE id = 'gone'")
+            restore_rule(rid)
+            with get_db() as conn:
+                series = conn.execute("SELECT id, category_id, cadence FROM recurring_series").fetchall()
+        self.assertEqual([tuple(s) for s in series], [(series_id, self.cat, "quarterly")])
 
     def test_restore_refused_on_active_matcher_clash(self):
         from fastapi import HTTPException

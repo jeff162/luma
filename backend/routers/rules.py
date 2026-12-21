@@ -7,6 +7,7 @@ Rules are the bridge between merchants (payees) and categories.
 This router also exposes previews and retroactive apply paths, so its matching
 order needs to stay in lockstep with the categorizer used during sync/import.
 """
+import json
 import uuid
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from fastapi import APIRouter, Query, HTTPException
@@ -1426,7 +1427,8 @@ def _write_snapshot_row(conn, table: str, row: dict) -> bool:
 def _restore_rule_series_snapshot(conn, rule_id: str, snapshot: Optional[dict]) -> None:
     """Give a recurring rule back the series `_rule_series_snapshot` found, as the same row. The series may
     by now belong to the rule a merge moved it to, or be gone. Without a snapshot the rule keeps the series
-    it has, or gets a new one."""
+    it has, or gets a new one. A category or account removed since the snapshot gives way to the rule's own,
+    which followed the removal."""
     row = {**((snapshot or {}).get("row") or {}), "rule_id": rule_id}
     if not row.get("id"):
         ensure_rule_series(conn, rule_id, None)
@@ -1434,6 +1436,10 @@ def _restore_rule_series_snapshot(conn, rule_id: str, snapshot: Optional[dict]) 
     current = conn.execute("SELECT id FROM recurring_series WHERE rule_id = ?", (rule_id,)).fetchone()
     if current and current["id"] != row["id"]:
         _drop_recurring_series_for_rule(conn, rule_id)
+    rule = conn.execute("SELECT category_id, account_id FROM category_rule WHERE id = ?", (rule_id,)).fetchone()
+    for column, table in (("category_id", "category"), ("account_id", "account")):
+        if not conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (row.get(column),)).fetchone():
+            row[column] = rule[column]
     _write_snapshot_row(conn, "recurring_series", row)
     conn.execute("DELETE FROM recurring_membership_override WHERE series_id = ?", (row["id"],))
     for override in snapshot.get("overrides") or []:
@@ -1502,7 +1508,7 @@ def _restore_rule_snapshot(conn, snapshot: dict) -> Optional[str]:
 def _trash_rule(conn, rule_id: str, *, reconcile: bool = False) -> tuple[list[str], set]:
     """Soft-delete one rule (shared by the single delete and the bulk cleanup). The row and its rule_tag
     survive for restore; the categorizer/matcher-identity already ignore a `deleted_at` row. A rule-backed
-    recurring series is dropped (it has no matcher without its rule) and re-created on restore.
+    recurring series is dropped, since it has no matcher without its rule, and kept on the rule for restore.
 
     Returns the rows a `reconcile` reverted and the payee keys they carried beforehand, for the recurring
     rescan the caller owes once, however many rules the batch trashed."""
@@ -1517,8 +1523,13 @@ def _trash_rule(conn, rule_id: str, *, reconcile: bool = False) -> tuple[list[st
         ).fetchone()
         if rule:
             affected = _rule_affected_txn_ids(conn, rule)
+    series = _rule_series_snapshot(conn, rule_id)
     _drop_recurring_series_for_rule(conn, rule_id)
-    conn.execute("UPDATE category_rule SET deleted_at = datetime('now') WHERE id = ? AND deleted_at IS NULL", (rule_id,))
+    conn.execute(
+        "UPDATE category_rule SET deleted_at = datetime('now'), trashed_series_json = ? "
+        "WHERE id = ? AND deleted_at IS NULL",
+        (json.dumps(series) if series else None, rule_id),
+    )
     if reconcile and affected:
         # Before the write: reverting a row re-derives its rename as well as its category, so the payee
         # group it sits in now may not be the one it ends up in (see `owe_recurring_rescan`).
@@ -1564,15 +1575,17 @@ def list_trashed_rules():
 def restore_rule(rule_id: str):
     with get_db() as conn:
         _restore_trashed_rule(conn, rule_id)
+    settle_owed_rescans()
     return {"ok": True}
 
 
 def _restore_trashed_rule(conn, rule_id: str) -> None:
     """Restore a trashed rule. Refused if an *active* rule now shares its matcher (restoring would violate
-    one-rule-per-matcher); the user resolves that by editing or purging."""
+    one-rule-per-matcher); the user resolves that by editing or purging. A recurring rule owes a rescan,
+    which the caller settles after commit."""
     rule = conn.execute(
         """SELECT id, keyword, match_expr, owner_id, account_id, account_type, amount_min, amount_max,
-                  debit_credit, match_source_text, is_recurring
+                  debit_credit, match_source_text, is_recurring, trashed_series_json
            FROM category_rule WHERE id = ? AND deleted_at IS NOT NULL""",
         (rule_id,),
     ).fetchone()
@@ -1589,11 +1602,19 @@ def _restore_trashed_rule(conn, rule_id: str) -> None:
     ).fetchone()
     if clash:
         raise HTTPException(status_code=409, detail="An active rule with the same matcher already exists")
-    conn.execute("UPDATE category_rule SET deleted_at = NULL WHERE id = ?", (rule_id,))
+    conn.execute("UPDATE category_rule SET deleted_at = NULL, trashed_series_json = NULL WHERE id = ?", (rule_id,))
     if rule["is_recurring"]:
-        # The rule-backed series was dropped on trash; re-create it. The exact cadence isn't preserved
-        # across a trash/restore (a minor edge) — it resets to monthly and the user can adjust.
-        ensure_rule_series(conn, rule_id, "monthly")
+        # A rule trashed before its series was kept has none stored, and starts a new one.
+        _restore_rule_series_snapshot(conn, rule_id, json.loads(rule["trashed_series_json"] or "null"))
+        # A scan while the rule was in the trash may have put its charges in a detected series, which only
+        # another scan takes them back from.
+        matcher = conn.execute(
+            f"""SELECT id, keyword, match_expr, category_id, amount_min, amount_max, debit_credit, clean_name,
+                      owner_id, {rule_scope_account_sql()}, account_type, match_source_text
+               FROM category_rule WHERE id = ?""",
+            (rule_id,),
+        ).fetchone()
+        owe_recurring_rescan(conn, _rule_affected_txn_ids(conn, matcher))
 
 
 @router.delete("/{rule_id}/purge")

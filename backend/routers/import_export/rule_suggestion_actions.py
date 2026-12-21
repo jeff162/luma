@@ -17,9 +17,9 @@ posts back to `/undo` to reverse rules, rows and review state in one transaction
 rather than replayed: the prior review-state entry and status of every suggestion the action touched —
 including the covered siblings an accept discarded and the remainder partitions it created — the
 first-captured categorization of every row it changed, the rules it created (trashed on undo, never
-deleted, so they stay recoverable), the rules it trashed (restored on undo, with the recurring series
-trashing dropped), and a whole-row snapshot of every *pre-existing* rule it wrote to
-(`rules._rule_snapshot`), including one a collision merge deleted — so an edit to a rule the review does not own is reversed along with everything else. Like
+deleted, so they stay recoverable), the rules it trashed (restored on undo), and a whole-row snapshot of
+every *pre-existing* rule it wrote to (`rules._rule_snapshot`), including one a collision merge deleted —
+so an edit to a rule the review does not own is reversed along with everything else. Like
 `restore_categorization_rows`, undo trusts the payload it is handed.
 
 Every row an action changed is owed a recurring rescan inside the transaction, settled after commit —
@@ -40,10 +40,8 @@ from backend.routers.rules import (
     RuleCreate,
     RuleUpdate,
     _apply_rule_to_existing,
-    _restore_rule_series_snapshot,
     _restore_rule_snapshot,
     _restore_trashed_rule,
-    _rule_series_snapshot,
     _trash_rule,
     create_rule_core,
     update_rule_core,
@@ -143,8 +141,6 @@ class RuleSuggestionUndoRequest(BaseModel):
     rows: list[CategorizationSnapshot] = []
     trash_rule_ids: list[str] = []
     restore_rule_ids: list[str] = []
-    # The recurring series each of those rules owned, by rule id (`rules._rule_series_snapshot`).
-    restore_rule_series: dict[str, dict[str, Any]] = {}
     # Whole-row snapshots of rules the action edited but did not create (`rules._rule_snapshot`), including
     # one it merged away — restored before the created/trashed lists, which own disjoint rules.
     rules: list[dict[str, Any]] = []
@@ -163,7 +159,6 @@ class _ActionEffects:
         self.rows: dict[str, dict] = {}
         self.created_rule_ids: list[str] = []
         self.trashed_rule_ids: list[str] = []
-        self.trashed_rule_series: dict[str, dict] = {}
         # Rules this action edited that it did not create — filled by the rule cores as they write.
         self.rule_snapshots: list[dict] = []
         self.rescan_ids: set[str] = set()
@@ -197,7 +192,6 @@ class _ActionEffects:
             "rows": list(self.rows.values()),
             "trash_rule_ids": list(self.created_rule_ids),
             "restore_rule_ids": list(self.trashed_rule_ids),
-            "restore_rule_series": dict(self.trashed_rule_series),
             "rules": list(self.rule_snapshots),
         }
 
@@ -562,9 +556,6 @@ def _set_rule_suggestion_status(open_scope: _ReviewScopeOpener, body: RuleSugges
                 if created_rule_id and conn.execute(
                     "SELECT 1 FROM category_rule WHERE id = ? AND deleted_at IS NULL", (created_rule_id,),
                 ).fetchone():
-                    series = _rule_series_snapshot(conn, created_rule_id)
-                    if series:
-                        effects.trashed_rule_series[created_rule_id] = series
                     _trash_rule(conn, created_rule_id)
                     effects.trashed_rule_ids.append(created_rule_id)
             if body.clear_categories and item.source_row_ids:
@@ -713,8 +704,6 @@ def _undo_rule_suggestion_action(open_scope: _ReviewScopeOpener, body: RuleSugge
                 "SELECT 1 FROM category_rule WHERE id = ? AND deleted_at IS NOT NULL", (rule_id,),
             ).fetchone():
                 _restore_trashed_rule(conn, rule_id)
-                if rule_id in body.restore_rule_series:
-                    _restore_rule_series_snapshot(conn, rule_id, body.restore_rule_series[rule_id])
         restored_ids = restore_categorization_rows(conn, [row.model_dump() for row in body.rows])
         review_state = scope.review_state
         for suggestion_id, snapshot in body.review.items():
