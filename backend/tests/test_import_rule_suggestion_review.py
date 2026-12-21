@@ -9,7 +9,9 @@ discard broader suggestions they do not actually replace.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sqlite3
 import tempfile
 import unittest
 import uuid
@@ -70,6 +72,7 @@ from backend.routers.import_export.core import (
     _open_system_review_scope,
 )
 from backend.routers.import_export.rule_suggestion_actions import set_system_rule_suggestion_status
+from backend.routers.recurring import MembershipOverride, SeriesUpdate, set_membership, update_series
 from backend.routers.rules import (
     RuleCreate,
     _apply_rule_to_existing,
@@ -2154,6 +2157,74 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
         self.assertIsNone(survivor["category_id"])             # and the fold into the other rule is reversed
         self.assertEqual(survivor["tag_ids"], [])
         self.assertEqual(survivor["clean_name"], "Riverstone")
+
+    def test_undo_gives_a_recurring_rule_back_its_series(self):
+        """The name, cadence and removed transactions are the user's, so undo must bring back the series
+        itself, whether the action moved it to another rule, dropped it, changed it or trashed its rule."""
+        account_id = self._insert_account("Card")
+
+        def user_state(rule_id):
+            with contextlib.closing(sqlite3.connect(self.db_path)) as conn:
+                conn.row_factory = sqlite3.Row
+                series = [dict(r) for r in conn.execute(
+                    "SELECT id, display_name, name_source, cadence, period_days, expected_min, expected_max "
+                    "FROM recurring_series WHERE rule_id = ?", (rule_id,))]
+                return [
+                    (s,
+                     {r[0] for r in conn.execute("SELECT id FROM txn WHERE recurring_series_id = ?", (s["id"],))},
+                     {r[0] for r in conn.execute(
+                         "SELECT txn_id FROM recurring_membership_override WHERE series_id = ?", (s["id"],))})
+                    for s in series
+                ]
+
+        # `other` is the rule the edit collides with: None for an edit that stays put, else its is_recurring.
+        for case, other, action in (
+            ("moved", False, "edit"), ("dropped", True, "edit"), ("cadence", None, "edit"), ("trashed", None, "pending"),
+        ):
+            with self.subTest(case=case):
+                name = f"Fixture{case}"
+                leaf = self._insert_expense_leaf(name)
+                batch_id = self._insert_import_batch()
+                rows = self._import_rows(
+                    batch_id=batch_id, account_id=account_id, category_id=leaf,
+                    merchant_name=f"{name} Dues", amounts=[40, 45],
+                )
+                keyword = f"{name.lower()} dues"
+                with contextlib.closing(sqlite3.connect(self.db_path)) as conn, conn:
+                    conn.execute("UPDATE txn SET date = date('now', '-40 days') WHERE id = ?", (rows[0],))
+                    conn.execute("UPDATE txn SET date = date('now', '-5 days') WHERE id = ?", (rows[1],))
+                with self._use_db_path():
+                    other_id = other is not None and create_rule(RuleCreate(
+                        keyword=f"{name.lower()} club", clean_name="Club", is_recurring=other, cadence="weekly",
+                    ))["id"]
+                    accept_system_rule_suggestions(RuleSuggestionAcceptRequest(items=[self._accept_item(
+                        keyword, rows,
+                        {"keyword": keyword, "category_id": leaf, "is_recurring": True, "cadence": "quarterly"},
+                    )]))
+                    rule_id = self._stored_review(_open_system_review_scope)["statuses"][keyword]["created_rule_id"]
+                    series_id = user_state(rule_id)[0][0]["id"]
+                    update_series(series_id, SeriesUpdate(display_name="My dues", expected_min=30, expected_max=50))
+                    set_membership(series_id, MembershipOverride(transaction_id=rows[0], state="excluded"))
+                    before = user_state(rule_id)
+                    other_before = other_id and user_state(other_id)
+                    self.assertEqual((before[0][1], before[0][2]), ({rows[1]}, {rows[0]}))
+
+                    if action == "edit":
+                        result = accept_system_rule_suggestions(RuleSuggestionAcceptRequest(items=[self._accept_item(
+                            keyword, rows,
+                            {"keyword": f"{name.lower()} club" if other_id else keyword, "category_id": leaf,
+                             "is_recurring": True, "cadence": "annual"},
+                        )]))
+                    else:
+                        result = set_system_rule_suggestion_status(RuleSuggestionStatusRequest(
+                            items=[{"suggestion_id": keyword, "keyword": keyword}], status="pending",
+                        ))
+                    self.assertNotEqual(user_state(rule_id), before)
+                    undo_system_rule_suggestion_action(RuleSuggestionUndoRequest(**json.loads(json.dumps(result["undo"]))))
+
+                self.assertEqual(user_state(rule_id), before)
+                if other_id:
+                    self.assertEqual(user_state(other_id), other_before)
 
     def test_undo_restores_a_rule_replace_existing_overwrote(self):
         account_id = self._insert_account("Card")

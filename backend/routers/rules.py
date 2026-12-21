@@ -1388,8 +1388,67 @@ def delete_rule(rule_id: str, reconcile: bool = False):
     return {"ok": True}
 
 
+def _rule_series_snapshot(conn, rule_id: str) -> Optional[dict]:
+    """The recurring series a rule owns, whole, plus the transactions the user removed from it. None when the
+    rule owns none. Neither can be worked out again from the rule: the name, cadence and removals are the
+    user's."""
+    row = conn.execute("SELECT * FROM recurring_series WHERE rule_id = ?", (rule_id,)).fetchone()
+    if not row:
+        return None
+    return {
+        "row": dict(row),
+        "overrides": [
+            dict(r) for r in conn.execute(
+                "SELECT txn_id, state FROM recurring_membership_override WHERE series_id = ?", (row["id"],)
+            ).fetchall()
+        ],
+    }
+
+
+def _write_snapshot_row(conn, table: str, row: dict) -> bool:
+    """Write a snapshotted row back under its own id, whether or not it still exists. Columns the table no
+    longer has are ignored. False when the snapshot has nothing to write."""
+    row_id = str(row.get("id") or "").strip()
+    columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    fields = [name for name in row if name in columns and name != "id"]
+    if not row_id or not fields:
+        return False
+    values = [row[name] for name in fields]
+    updated = conn.execute(
+        f"UPDATE {table} SET {', '.join(f'{name} = ?' for name in fields)} WHERE id = ?", [*values, row_id],
+    ).rowcount
+    if not updated:
+        placeholders = ", ".join("?" * (len(fields) + 1))
+        conn.execute(f"INSERT INTO {table} (id, {', '.join(fields)}) VALUES ({placeholders})", [row_id, *values])
+    return True
+
+
+def _restore_rule_series_snapshot(conn, rule_id: str, snapshot: Optional[dict]) -> None:
+    """Give a recurring rule back the series `_rule_series_snapshot` found, as the same row. The series may
+    by now belong to the rule a merge moved it to, or be gone. Without a snapshot the rule keeps the series
+    it has, or gets a new one."""
+    row = {**((snapshot or {}).get("row") or {}), "rule_id": rule_id}
+    if not row.get("id"):
+        ensure_rule_series(conn, rule_id, None)
+        return
+    current = conn.execute("SELECT id FROM recurring_series WHERE rule_id = ?", (rule_id,)).fetchone()
+    if current and current["id"] != row["id"]:
+        _drop_recurring_series_for_rule(conn, rule_id)
+    _write_snapshot_row(conn, "recurring_series", row)
+    conn.execute("DELETE FROM recurring_membership_override WHERE series_id = ?", (row["id"],))
+    for override in snapshot.get("overrides") or []:
+        # Selected from `txn`, so a transaction deleted since is skipped.
+        conn.execute(
+            """INSERT INTO recurring_membership_override (txn_id, series_id, state)
+               SELECT id, ?, ? FROM txn WHERE id = ?""",
+            (row["id"], override["state"], override["txn_id"]),
+        )
+    link_series_members(conn, row["id"])
+
+
 def _rule_snapshot(conn, rule_id: str) -> Optional[dict]:
-    """A rule's whole row plus its tag ids, for an undo that has to put the rule back as it was.
+    """A rule's whole row plus its tag ids and recurring series, for an undo that has to put the rule back as
+    it was.
 
     Taken before an action edits a rule it did not create — including the collision merge that folds one
     rule's actions into another and deletes it — so undo can restore the rule whether it was changed or
@@ -1404,6 +1463,7 @@ def _rule_snapshot(conn, rule_id: str) -> Optional[dict]:
             r["tag_id"] for r in
             conn.execute("SELECT tag_id FROM rule_tag WHERE rule_id = ?", (rule_id,)).fetchall()
         ],
+        "series": _rule_series_snapshot(conn, rule_id),
     }
 
 
@@ -1424,32 +1484,16 @@ def _restore_rule_snapshot(conn, snapshot: dict) -> Optional[str]:
     An upsert rather than an update, because the edit being reversed may have been a collision merge that
     deleted the rule outright. Restoring writes the pre-edit matcher, which by definition did not collide
     with the rule that survived that merge, so the one-rule-per-matcher invariant holds without a guard
-    here. A re-created series does not recover its cadence (it resets to monthly) — the same accepted edge
-    as restoring a trashed rule."""
+    here."""
     rule = dict(snapshot.get("rule") or {})
-    rule_id = str(rule.get("id") or "").strip()
-    if not rule_id:
+    if not _write_snapshot_row(conn, "category_rule", rule):
         return None
-    columns = {r["name"] for r in conn.execute("PRAGMA table_info(category_rule)")}
-    fields = [name for name in rule if name in columns and name != "id"]
-    if not fields:
-        return None
-    values = [rule[name] for name in fields]
-    updated = conn.execute(
-        f"UPDATE category_rule SET {', '.join(f'{name} = ?' for name in fields)} WHERE id = ?",
-        [*values, rule_id],
-    ).rowcount
-    if not updated:
-        placeholders = ", ".join("?" * (len(fields) + 1))
-        conn.execute(
-            f"INSERT INTO category_rule (id, {', '.join(fields)}) VALUES ({placeholders})",
-            [rule_id, *values],
-        )
+    rule_id = str(rule["id"])
     conn.execute("DELETE FROM rule_tag WHERE rule_id = ?", (rule_id,))
     for tag_id in snapshot.get("tag_ids") or []:
         conn.execute("INSERT OR IGNORE INTO rule_tag (rule_id, tag_id) VALUES (?, ?)", (rule_id, tag_id))
     if rule.get("is_recurring"):
-        ensure_rule_series(conn, rule_id, "monthly")
+        _restore_rule_series_snapshot(conn, rule_id, snapshot.get("series"))
     else:
         _drop_recurring_series_for_rule(conn, rule_id)
     return rule_id

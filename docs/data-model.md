@@ -2364,8 +2364,9 @@ The accepted entry stores `rule_id`, `created_rule_id` when the review created t
 **Each review action is one transaction across rules, rows and review state**
 (`routers/import_export/rule_suggestion_actions.py`), and answers with an undo payload holding the prior
 review entries, the first-captured categorization of every row changed, and every rule created, edited
-or folded away, snapshotted whole. Undo trashes a created rule. No route writes review state on its
-own; `record_rule_suggestion_review` runs inside an action's transaction.
+or folded away, snapshotted whole with its recurring series and the transactions removed from it. Undo
+trashes a created rule. No route writes review state on its own; `record_rule_suggestion_review` runs
+inside an action's transaction.
 
 **A partition record makes an entry own its rows.** Most pending entries are regenerated from live rows
 on every read. An entry with a `partition` record owns its `source_row_ids`, which are withheld from

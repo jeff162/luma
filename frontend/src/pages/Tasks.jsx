@@ -6,7 +6,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useFilters } from '../lib/FilterContext.jsx'
 import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
-import { Card, PageHeader, Spinner, Button } from '../components/ui.jsx'
+import { AppNoticeDialog, Card, PageHeader, Spinner, Button } from '../components/ui.jsx'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
 import { UndoToast } from '../components/CategoryTreePrimitives.jsx'
 import CornerTab from '../components/CornerTab.jsx'
@@ -220,6 +220,7 @@ export default function Tasks() {
   const [loading, setLoading] = useState(true)
   // The last dismissal or mute, for the toast: { title, description, task }.
   const [undo, setUndo] = useState(null)
+  const [actionNotice, setActionNotice] = useState(null)   // { title, description } of an action that failed
   // The owner lens recounts the tasks whose page it narrows; dismissal still judges the whole count on the
   // server, so dismissing here hides the reminder for every view (`routers/tasks.py` → `_narrow_to_lens`).
   const { params: ownerLensParams } = useOwnerLens()
@@ -253,29 +254,35 @@ export default function Tasks() {
     }
   }, [params])
 
-  // Every call returns the recomputed list, so the page never has to guess what dismissing changed.
-  const restore = useCallback(async (task) => {
-    setResult(await api.restoreTask(task.dismiss_key, params))
+  // Every call returns the recomputed list, so the page never has to guess what dismissing changed. A
+  // failure re-reads it, because the usual cause is a task that something else has since resolved.
+  const runAction = useCallback(async (failureTitle, request, nextUndo = null) => {
     setUndo(null)
+    try {
+      setResult(await request())
+      setUndo(nextUndo)
+    } catch (err) {
+      setActionNotice({ title: failureTitle, description: err?.message || 'Something went wrong.' })
+      api.getTasks(params).then(setResult).catch(() => { })
+    }
   }, [params])
 
-  const dismiss = useCallback(async (task) => {
-    setResult(await api.dismissTask(task.dismiss_key, params))
-    setUndo({
-      title: 'Task dismissed',
-      description: `"${task.title}" is hidden until there is more of it.`,
-      task,
-    })
-  }, [params])
+  const restore = useCallback(task => runAction(
+    `Could not restore "${task.title}"`,
+    () => api.restoreTask(task.dismiss_key, params),
+  ), [params, runAction])
 
-  const mute = useCallback(async (task) => {
-    setResult(await api.muteTask(task.dismiss_key, params))
-    setUndo({
-      title: 'Task muted',
-      description: `"${task.title}" stays with the dismissed tasks until it is dismissed.`,
-      task,
-    })
-  }, [params])
+  const dismiss = useCallback(task => runAction(
+    `Could not dismiss "${task.title}"`,
+    () => api.dismissTask(task.dismiss_key, params),
+    { title: 'Task dismissed', description: `"${task.title}" is hidden until there is more of it.`, task },
+  ), [params, runAction])
+
+  const mute = useCallback(task => runAction(
+    `Could not mute "${task.title}"`,
+    () => api.muteTask(task.dismiss_key, params),
+    { title: 'Task muted', description: `"${task.title}" stays with the dismissed tasks until it is dismissed.`, task },
+  ), [params, runAction])
 
   // UndoToast keys its auto-dismiss timer on this callback, so it has to be stable.
   const closeUndo = useCallback(() => setUndo(null), [])
@@ -321,6 +328,10 @@ export default function Tasks() {
         )}
         <DismissedSection dismissed={result?.dismissed} onRestore={restore} onDismiss={dismiss} />
       </div>
+
+      {actionNotice ? (
+        <AppNoticeDialog title={actionNotice.title} description={actionNotice.description} onClose={() => setActionNotice(null)} />
+      ) : null}
 
       {undo && (
         <UndoToast
