@@ -153,6 +153,48 @@ class RuleDedupeTests(unittest.TestCase):
         _, tags_b = self._rule_state(b["id"])
         self.assertEqual(tags_b, {essential}, "the edited rule's tag is unioned into the surviving rule")
 
+    def _series(self) -> list[dict]:
+        with self._use_db_path(), get_db() as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT id, rule_id, display_name, cadence FROM recurring_series").fetchall()]
+
+    def test_edit_merge_moves_the_recurring_series_to_the_surviving_rule(self):
+        coffee = self._leaf("Coffee")
+        with self._use_db_path():
+            kept = create_rule(RuleCreate(keyword="bbb merch", category_id=coffee))
+            edited = create_rule(RuleCreate(
+                keyword="aaa merch", category_id=coffee, is_recurring=True, cadence="quarterly"))
+            series = self._series()[0]
+            with get_db() as conn:
+                conn.execute("UPDATE recurring_series SET display_name = 'My Series' WHERE id = ?", (series["id"],))
+                conn.execute("INSERT INTO account (id, name, display_name, type) VALUES ('acct', 'Checking', 'Checking', 'depository')")
+                conn.execute(
+                    "INSERT INTO txn (id, account_id, date, amount, raw_name) VALUES ('t1', 'acct', date('now'), 5, 'BBB MERCH'),"
+                    " ('t2', 'acct', date('now', '-90 days'), 5, 'BBB MERCH')")
+                conn.execute(
+                    "INSERT INTO recurring_membership_override (txn_id, series_id, state) VALUES ('t2', ?, 'excluded')",
+                    (series["id"],))
+            # The two rules differ in nothing but recurring, and losing it is not a duplicate.
+            self.assertEqual(update_rule(edited["id"], RuleUpdate(keyword="bbb merch"))["status"], "mergeable")
+            merged = update_rule(edited["id"], RuleUpdate(keyword="bbb merch"), on_existing="merge")
+        self.assertEqual(merged["id"], kept["id"])
+        self.assertEqual(self._series(), [
+            {"id": series["id"], "rule_id": kept["id"], "display_name": "My Series", "cadence": "quarterly"}])
+        with self._use_db_path(), get_db() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT is_recurring FROM category_rule WHERE id = ?", (kept["id"],)).fetchone()[0], 1)
+            linked = {row["id"]: row["recurring_series_id"] for row in conn.execute(
+                "SELECT id, recurring_series_id FROM txn").fetchall()}
+        self.assertEqual(linked, {"t1": series["id"], "t2": None})
+
+    def test_edit_merge_into_a_recurring_rule_keeps_that_rules_series(self):
+        coffee = self._leaf("Coffee")
+        with self._use_db_path():
+            kept = create_rule(RuleCreate(keyword="bbb merch", category_id=coffee, is_recurring=True, cadence="annual"))
+            edited = create_rule(RuleCreate(keyword="aaa merch", category_id=coffee, is_recurring=True))
+            update_rule(edited["id"], RuleUpdate(keyword="bbb merch"), on_existing="merge")
+        self.assertEqual([(s["rule_id"], s["cadence"]) for s in self._series()], [(kept["id"], "annual")])
+
     def test_edit_into_conflict_is_reported_not_written(self):
         coffee = self._leaf("Coffee")
         dining = self._leaf("Dining")

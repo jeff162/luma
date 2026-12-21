@@ -26,8 +26,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - A vault that locks partway through connecting a bank, adding a passkey, replacing the vault key or
   replacing connection credentials asks to be unlocked and then finishes, rather than having to start over.
-- A change on the Accounts, Categories or Recurring page that could not be saved now says so and gives the
-  reason. Many failed with nothing on screen.
+- A change on the Accounts, Categories, Recurring or Rules page that could not be saved now says so and gives
+  the reason. Many failed with nothing on screen.
+- Editing a recurring rule so that it merges into another rule no longer loses its recurring series.
 
 ## [0.3.3] - 2026-12-15
 

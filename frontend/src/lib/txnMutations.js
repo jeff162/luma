@@ -37,6 +37,8 @@ function notifyTransactionsChanged() {
   }
 }
 
+export const RULE_NOT_APPLIED_TITLE = 'The rule was saved, but not applied to existing transactions'
+
 export const txnMutations = {
   async setCategory(txnId, categoryId, notes) {
     const result = await api.overrideCategory(txnId, categoryId, notes)
@@ -76,6 +78,8 @@ export const txnMutations = {
     return result
   },
 
+  // A caller applies a rule right after saving it, as a second request, so its failure is reported under
+  // `RULE_NOT_APPLIED_TITLE` rather than as the save failing.
   async applyRule(ruleId, options) {
     const result = await api.applyRule(ruleId, options)
     notifyTransactionsChanged()

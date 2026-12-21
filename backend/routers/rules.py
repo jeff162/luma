@@ -833,7 +833,7 @@ def _existing_rule_for_matcher(conn, keyword: str, match_expr: Optional[str], bo
     # from a single-keyword one that happens to share the derived keyword; it is a canonical JSON string
     # (clauses sorted) so clause order never forks a phantom duplicate. `IS` is SQLite's null-safe compare.
     return conn.execute(
-        """SELECT id, category_id, clean_name, alert, alert_message FROM category_rule
+        """SELECT id, category_id, clean_name, alert, alert_message, is_recurring FROM category_rule
            WHERE keyword = ?
              AND match_expr   IS ?
              AND owner_id     IS ?
@@ -850,14 +850,17 @@ def _existing_rule_for_matcher(conn, keyword: str, match_expr: Optional[str], bo
 
 
 def _classify_rule_collision(existing: dict, existing_tag_ids: set, *, category_id, clean_name, tag_ids,
-                             alert=False, alert_message=None) -> str:
+                             alert=False, alert_message=None, is_recurring=False) -> str:
     """Relationship of a proposed/edited rule's actions to an existing rule that shares its matcher.
 
     - 'conflict':  the actions set a category, rename or alert message that *disagrees* with the existing
                    one; merging would silently change behavior, so the user has to decide.
     - 'mergeable': the actions only *add* what the existing rule lacks (a missing category/rename/alert or
-                   alert message, or new tags), so they can fold into the existing rule.
+                   alert message, a recurring series, or new tags), so they can fold into the existing rule.
     - 'duplicate': the actions contribute nothing the existing rule does not already do.
+
+    `is_recurring` is passed only for an edit, where a merge deletes the edited rule and its series with it.
+    A create leaves it out and reports 'duplicate', which its callers settle themselves.
     """
     if category_id and existing["category_id"] and category_id != existing["category_id"]:
         return "conflict"
@@ -872,7 +875,8 @@ def _classify_rule_collision(existing: dict, existing_tag_ids: set, *, category_
     adds_clean_name = bool(normalize_clean_name(clean_name)) and not normalize_clean_name(existing["clean_name"])
     adds_tags = bool(set(tag_ids or []) - set(existing_tag_ids))
     adds_alert = bool(alert) and (not existing["alert"] or bool(message and not existing_message))
-    if adds_category or adds_clean_name or adds_tags or adds_alert:
+    adds_recurring = bool(is_recurring) and not existing["is_recurring"]
+    if adds_category or adds_clean_name or adds_tags or adds_alert or adds_recurring:
         return "mergeable"
     return "duplicate"
 
@@ -1033,6 +1037,7 @@ def _resulting_rule_state(current: dict, body: RuleUpdate) -> dict:
         "category_id":  body.category_id  if body.category_id  is not None else current["category_id"],
         "clean_name":   None if body.clear_clean_name else (body.clean_name if body.clean_name is not None else current["clean_name"]),
         "match_source_text": int(bool(body.match_source_text)) if body.match_source_text is not None else current["match_source_text"],
+        "is_recurring": int(bool(body.is_recurring)) if body.is_recurring is not None else current["is_recurring"],
         **_resulting_alert(current, body),
     }
 
@@ -1054,7 +1059,7 @@ def _colliding_rule(conn, rule_id: str, resulting: dict):
     """Another live rule whose matcher would be identical to `resulting` — the collision `update_rule`
     reports instead of writing, and `widen_rule_range` refuses. `IS` is null-safe."""
     return conn.execute(
-        """SELECT id, category_id, clean_name, alert, alert_message FROM category_rule
+        """SELECT id, category_id, clean_name, alert, alert_message, is_recurring FROM category_rule
            WHERE id != ?
              AND keyword = ?
              AND match_expr   IS ?
@@ -1145,6 +1150,7 @@ def update_rule_core(conn, rule_id: str, body: RuleUpdate, *, on_existing: str =
             other, other_tag_ids,
             category_id=resulting["category_id"], clean_name=resulting["clean_name"], tag_ids=resulting_tag_ids,
             alert=resulting["alert"], alert_message=resulting["alert_message"],
+            is_recurring=resulting["is_recurring"],
         )
         if on_existing == "merge" and relation in ("mergeable", "duplicate"):
             _capture_rule_snapshot(conn, capture_rules, rule_id)
@@ -1154,14 +1160,22 @@ def update_rule_core(conn, rule_id: str, body: RuleUpdate, *, on_existing: str =
                 category_id=resulting["category_id"], clean_name=resulting["clean_name"], tag_ids=resulting_tag_ids,
                 alert=resulting["alert"], alert_message=resulting["alert_message"],
             )
-            # The edited rule is about to be deleted; drop any recurring series it backed so it doesn't
-            # dangle at a now-gone rule (the surviving rule keeps its own recurring status, if any).
-            _drop_recurring_series_for_rule(conn, rule_id)
+            # The edited rule is about to be deleted. Its recurring series moves to a surviving rule that has
+            # none, as the same row, so its name, cadence and removed transactions go with it. A surviving
+            # rule that is already recurring keeps its own series, and the edited rule's is dropped.
+            moves_series = resulting["is_recurring"] and not other["is_recurring"]
+            if moves_series:
+                conn.execute("UPDATE category_rule SET is_recurring = 1 WHERE id = ?", (other["id"],))
+                conn.execute("UPDATE recurring_series SET rule_id = ? WHERE rule_id = ?", (other["id"], rule_id))
+            else:
+                _drop_recurring_series_for_rule(conn, rule_id)
             # What its alert caught goes with the alert it folded in.
             if resulting["alert"]:
                 conn.execute("UPDATE OR IGNORE rule_alert_hit SET rule_id = ? WHERE rule_id = ?", (other["id"], rule_id))
             conn.execute("DELETE FROM rule_tag WHERE rule_id = ?", (rule_id,))
             conn.execute("DELETE FROM category_rule WHERE id = ?", (rule_id,))
+            if moves_series:
+                ensure_rule_series(conn, other["id"], body.cadence)
             return {"id": other["id"], "status": "merged", "relation": relation, "deleted_rule_id": rule_id}, [], set()
         return {
             "status": relation,

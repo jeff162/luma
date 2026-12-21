@@ -11,12 +11,13 @@
  */
 
 import { useState, useEffect } from 'react'
+import { createPortal } from 'react-dom'
 import { useBusyIndicator, PAINT_GATE_DELAY_MS } from '../lib/useBusyIndicator.js'
 import { api } from '../lib/api.js'
 import { loadCategories, useCategories } from '../lib/useCategories.js'
-import { txnMutations } from '../lib/txnMutations.js'
+import { RULE_NOT_APPLIED_TITLE, txnMutations } from '../lib/txnMutations.js'
 import RuleForm, { ruleFormInitialValues } from './RuleForm.jsx'
-import { Button } from './ui.jsx'
+import { AppNoticeDialog, Button } from './ui.jsx'
 import FloatingDialog from './FloatingDialog.jsx'
 import RuleDeleteButton from './RuleDeleteButton.jsx'
 
@@ -29,6 +30,8 @@ export default function RuleActionModal({ state, onClose, onSaved }) {
   const [error, setError] = useState('')
   // A save that collided with another rule on the same matcher, awaiting confirm to merge.
   const [pendingMerge, setPendingMerge] = useState(null)
+  // Set when the rule was saved but applying it failed: { reason, info }, `info` being what `onSaved` is owed.
+  const [applyFailure, setApplyFailure] = useState(null)
 
   useEffect(() => {
     if (!state) return
@@ -61,6 +64,23 @@ export default function RuleActionModal({ state, onClose, onSaved }) {
 
   const conflictMessage = 'Another rule already matches this merchant and scope but assigns a different category. Edit that rule instead, or narrow this one’s scope.'
 
+  // Every save ends here. Applying is a second request, made once the rule is saved, so its failure is
+  // reported on its own: a form left open would invite a retry of a save that already happened. The host
+  // unmounts this component from `onSaved`, so it is told once the notice is closed.
+  async function finishSave({ applyToExisting, mode, ruleId }) {
+    const info = { applyToExisting: !!(applyToExisting && ruleId), mode, ruleId }
+    if (info.applyToExisting) {
+      try {
+        await txnMutations.applyRule(ruleId)
+      } catch (err) {
+        setApplyFailure({ reason: err?.message || 'Something went wrong.', info: { ...info, applyToExisting: false } })
+        return
+      }
+    }
+    onSaved?.(info)
+    onClose()
+  }
+
   async function handleSave(data) {
     const { applyToExisting, ...ruleData } = data
     setError('')
@@ -76,9 +96,7 @@ export default function RuleActionModal({ state, onClose, onSaved }) {
         setPendingMerge({ ruleData, applyToExisting, existingRuleId: updated.existing_rule_id, fromEdit: true, editedRuleId: state.ruleId })
         return
       }
-      if (applyToExisting) await txnMutations.applyRule(state.ruleId)
-      onSaved?.({ applyToExisting, mode: 'edit', ruleId: state.ruleId })
-      onClose()
+      await finishSave({ applyToExisting, mode: 'edit', ruleId: state.ruleId })
       return
     }
 
@@ -98,15 +116,10 @@ export default function RuleActionModal({ state, onClose, onSaved }) {
     // recurring is purely additive — apply it to that rule so "Mark as recurring" isn't a silent no-op.
     if (created?.status === 'duplicate' && ruleData.is_recurring) {
       await api.createRule(ruleData, { onExisting: 'merge' })
-      onSaved?.({ applyToExisting, mode: 'create', ruleId: created.existing_rule_id })
-      onClose()
+      await finishSave({ applyToExisting, mode: 'create', ruleId: created.existing_rule_id })
       return
     }
-    if (applyToExisting && created?.id) {
-      await txnMutations.applyRule(created.id)
-    }
-    onSaved?.({ applyToExisting, mode: 'create', ruleId: created?.id })
-    onClose()
+    await finishSave({ applyToExisting, mode: 'create', ruleId: created?.id })
   }
 
   async function confirmMerge() {
@@ -118,17 +131,13 @@ export default function RuleActionModal({ state, onClose, onSaved }) {
       } else {
         await api.createRule(ruleData, { onExisting: 'merge' })
       }
-      if (applyToExisting && existingRuleId) {
-        await txnMutations.applyRule(existingRuleId)
-      }
     } catch (err) {
       // The question stays open beside the reason, so the merge can be tried again or cancelled.
       setError(err?.message || 'The rules could not be merged.')
       return
     }
     setPendingMerge(null)
-    onSaved?.({ applyToExisting, mode: fromEdit ? 'edit' : 'create', ruleId: existingRuleId })
-    onClose()
+    await finishSave({ applyToExisting, mode: fromEdit ? 'edit' : 'create', ruleId: existingRuleId })
   }
 
   async function handleDelete(reconcile) {
@@ -141,6 +150,18 @@ export default function RuleActionModal({ state, onClose, onSaved }) {
     }
     onSaved?.({ mode: 'delete', ruleId: state.ruleId, reconciled: reconcile })
     onClose()
+  }
+
+  // Portalled for the same reason as the delete confirm in `RuleDeleteButton`.
+  if (applyFailure) {
+    return createPortal(
+      <AppNoticeDialog
+        title={RULE_NOT_APPLIED_TITLE}
+        description={applyFailure.reason}
+        onClose={() => { onSaved?.(applyFailure.info); onClose() }}
+      />,
+      document.body,
+    )
   }
 
   const initialValues = state.mode === 'edit'

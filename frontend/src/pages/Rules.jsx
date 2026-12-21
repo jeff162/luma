@@ -7,8 +7,8 @@ import { api } from '../lib/api.js'
 import { useCategories } from '../lib/useCategories.js'
 import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
 import { ownerLensAdmits } from '../lib/ownerLens.js'
-import { txnMutations } from '../lib/txnMutations.js'
-import { Card, PageHeader, Button, IconButton, SearchInput, Badge, Spinner, EmptyState, AppDialog, Tooltip, ROW_HOVER_OPEN_DELAY_MS, VISUALLY_HIDDEN_STYLE, getFormControlStyle, SegmentedToggle, PencilGlyph } from '../components/ui.jsx'
+import { RULE_NOT_APPLIED_TITLE, txnMutations } from '../lib/txnMutations.js'
+import { Card, PageHeader, Button, IconButton, SearchInput, Badge, Spinner, EmptyState, AppDialog, AppNoticeDialog, Tooltip, ROW_HOVER_OPEN_DELAY_MS, VISUALLY_HIDDEN_STYLE, getFormControlStyle, SegmentedToggle, PencilGlyph } from '../components/ui.jsx'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
 import WindowedRows from '../components/WindowedRows.jsx'
 import StarterRulesDialog from '../components/StarterRulesDialog.jsx'
@@ -79,7 +79,7 @@ function describeRule(rule, owners, accounts) {
 // Two-line rule row: matcher (clauses + conditions) on line 1, actions on line 2. Both lines wrap
 // freely and share the same treatment — so a rule with many tags and a truncated keyword can no longer
 // read as two mismatched sides (the old table clipped the keyword cell while the action cell wrapped).
-function RuleRow({ rule, owners, accounts, onEdit, onDelete, matchesCache, matchCacheVersion, onOpenReport }) {
+function RuleRow({ rule, owners, accounts, onEdit, onDelete, matchesCache, matchCacheVersion, onOpenReport, onReportFailed }) {
   const [confirmDel,  setConfirmDel]  = useState(false)
   // Opt-in (off by default): also re-evaluate the transactions this rule categorized so they revert
   // instead of retaining the deleted rule's category. Reset whenever the confirm is dismissed.
@@ -109,19 +109,19 @@ function RuleRow({ rule, owners, accounts, onEdit, onDelete, matchesCache, match
     setMatchLoading(true)
     return api.getRuleMatches(rule.id)
       .then(res => { matchesCache.set(rule.id, res); setMatchState(res); return res })
-      .catch(() => null)
       .finally(() => setMatchLoading(false))
   }, [rule.id, matchesCache])
 
   function armHoverFetch() {
     if (matchState || matchLoading) return
     clearTimeout(hoverTimerRef.current)
-    hoverTimerRef.current = setTimeout(fetchMatches, 200)
+    // Quiet on failure: the count is a hint nobody asked for, and a click tries again and reports.
+    hoverTimerRef.current = setTimeout(() => { fetchMatches().catch(() => {}) }, 200)
   }
   function cancelHoverFetch() { clearTimeout(hoverTimerRef.current) }
   function openReport() {
     if (matchState) { onOpenReport(rule, matchState); return }
-    fetchMatches().then(res => { if (res) onOpenReport(rule, res) })
+    fetchMatches().then(res => onOpenReport(rule, res), onReportFailed)
   }
   // While the lazy count is in flight, render no tooltip (empty content → the Tooltip shows nothing) rather
   // than a "Counting…" flash: the box first appears already populated with the result. openDelay (300ms) is
@@ -291,6 +291,15 @@ export function EditRuleOverlay({ rule, categories, owners, accounts, onSave, on
     }
   }
 
+  async function handleDelete(revert) {
+    setError('')
+    try {
+      await onDelete(rule.id, revert)
+    } catch (err) {
+      setError(err?.message || 'The rule could not be deleted.')
+    }
+  }
+
   // Floating, so it can sit beside the rule checkup that opened it. Until it has a remembered place it
   // opens one step down and right of center, so a checkup opened behind it keeps its header in view.
   return (
@@ -331,7 +340,7 @@ export function EditRuleOverlay({ rule, categories, owners, accounts, onSave, on
               Update conditions and actions without leaving the rules list
             </div>
           </div>
-          <RuleDeleteButton onDelete={revert => onDelete(rule.id, revert)} disabled={working} />
+          <RuleDeleteButton onDelete={handleDelete} disabled={working} />
         </div>
       )}
     >
@@ -383,6 +392,7 @@ export default function Rules() {
   const matchesCacheRef = useRef(new Map())
   const [matchCacheVersion, setMatchCacheVersion] = useState(0)
   const [matchReport, setMatchReport] = useState(null) // { rule, data }
+  const [actionNotice, setActionNotice] = useState(null) // { title, description } of a row action that failed
   // View + stale-rule cleanup. sortMode swaps the A–Z sectioned view for a stalest-first chronological one.
   // The cleanup timeframe is a durable per-user preference; '' = none selected (nothing swept).
   const [sortMode, setSortMode] = useState('alpha') // 'alpha' | 'lastUsed'
@@ -585,6 +595,16 @@ export default function Rules() {
     return chips
   }, [facets, facetOptions])
 
+  // Applying is a second request, made once the rule is saved. A failure here is reported on its own and the
+  // save still finishes, because a form left open would invite a retry of a save that already happened.
+  async function applySavedRule(ruleId) {
+    try {
+      await txnMutations.applyRule(ruleId)
+    } catch (err) {
+      reportFailure(RULE_NOT_APPLIED_TITLE, err)
+    }
+  }
+
   async function handleAdd(data) {
     const { applyToExisting, ...ruleData } = data
     // Default create only classifies a same-matcher collision (it doesn't write). On a collision we
@@ -592,10 +612,17 @@ export default function Rules() {
     // can cancel and adjust scope instead.
     const created = await api.createRule(ruleData)
     if (created?.status && created.status !== 'created') {
-      setCollision({ status: created.status, existingRuleId: created.existing_rule_id, ruleData, applyToExisting })
+      // The server's comparison leaves out recurring, so a rule that only adds it comes back as a duplicate.
+      // A merge does add it.
+      const addsRecurring = created.status === 'duplicate' && ruleData.is_recurring
+        && !rules.find(rule => rule.id === created.existing_rule_id)?.is_recurring
+      setCollision({
+        status: addsRecurring ? 'mergeable' : created.status,
+        existingRuleId: created.existing_rule_id, ruleData, applyToExisting,
+      })
       return
     }
-    if (applyToExisting) await txnMutations.applyRule(created.id)
+    if (applyToExisting) await applySavedRule(created.id)
     closeAddAfterSave()
   }
 
@@ -617,11 +644,11 @@ export default function Rules() {
       } else {
         await api.createRule(ruleData, { onExisting: 'merge' })
       }
-      if (applyToExisting && existingRuleId) await txnMutations.applyRule(existingRuleId)
     } catch (err) {
       setCollision(prev => (prev ? { ...prev, error: err?.message || 'The rules could not be merged.' } : prev))
       return
     }
+    if (applyToExisting && existingRuleId) await applySavedRule(existingRuleId)
     setCollision(null)
     if (fromEdit) {
       setEditingRuleId(null)
@@ -652,7 +679,7 @@ export default function Rules() {
       setCollision({ status: result.status, existingRuleId: result.existing_rule_id, ruleData, applyToExisting, fromEdit: true, editedRuleId: editingRuleId })
       return
     }
-    if (applyToExisting) await txnMutations.applyRule(editingRuleId)
+    if (applyToExisting) await applySavedRule(editingRuleId)
     setEditingRuleId(null)
     setCheckupRefreshKey(key => key + 1)
     loadRules()
@@ -663,6 +690,21 @@ export default function Rules() {
     if (editingRuleId === id) setEditingRuleId(null)
     setCheckupRefreshKey(key => key + 1)
     loadRules()
+  }
+
+  function reportFailure(title, error) {
+    setActionNotice({ title, description: error?.message || 'Something went wrong.' })
+  }
+
+  // The editor shows a failed delete in its own footer; a row has no place for it. The reload covers a rule
+  // another tab has already changed.
+  async function deleteFromRow(id, reconcile) {
+    try {
+      await handleDelete(id, reconcile)
+    } catch (err) {
+      reportFailure('Could not delete the rule', err)
+      loadRules()
+    }
   }
 
   const editingRule = editingRuleId ? rules.find(rule => rule.id === editingRuleId) : null
@@ -947,10 +989,11 @@ export default function Rules() {
                       owners={owners}
                       accounts={accounts}
                       onEdit={openEditForm}
-                      onDelete={handleDelete}
+                      onDelete={deleteFromRow}
                       matchesCache={matchesCacheRef.current}
                       matchCacheVersion={matchCacheVersion}
                       onOpenReport={(rule, data) => setMatchReport({ rule, data })}
+                      onReportFailed={err => reportFailure('Could not load the transactions this rule matches', err)}
                     />
                   )
               )}
@@ -1048,6 +1091,10 @@ export default function Rules() {
           onRulesChanged={loadRules}
           refreshKey={checkupRefreshKey}
         />
+      ) : null}
+
+      {actionNotice ? (
+        <AppNoticeDialog title={actionNotice.title} description={actionNotice.description} onClose={() => setActionNotice(null)} />
       ) : null}
 
       {matchReport ? (

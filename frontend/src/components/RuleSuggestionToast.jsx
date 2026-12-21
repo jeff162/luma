@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useState, useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { useBusyIndicator, PAINT_GATE_DELAY_MS } from '../lib/useBusyIndicator.js'
 import { api } from '../lib/api.js'
 import { loadCategories, useCategories } from '../lib/useCategories.js'
-import { txnMutations } from '../lib/txnMutations.js'
-import { Badge, Button } from './ui.jsx'
+import { RULE_NOT_APPLIED_TITLE, txnMutations } from '../lib/txnMutations.js'
+import { AppNoticeDialog, Badge, Button } from './ui.jsx'
 import RuleForm, { ruleFormInitialValues } from './RuleForm.jsx'
 import FloatingDialog from './FloatingDialog.jsx'
 
@@ -62,6 +63,21 @@ function RuleModal({ prompt, onSave, onCancel }) {
     return () => { cancelled = true }
   }, [prompt.transactionId])
 
+  // Every save ends here. Applying is a second request, made once the rule is saved, so its failure goes
+  // to the host as `applyError` rather than keeping the form open for a retry of a save that already happened.
+  async function finishSave({ applyToExisting, ruleData, ruleId, updatedExisting }) {
+    let applied = null
+    let applyError = ''
+    if (applyToExisting && ruleId) {
+      try {
+        applied = await txnMutations.applyRule(ruleId)
+      } catch (err) {
+        applyError = err?.message || 'Something went wrong.'
+      }
+    }
+    onSave({ applyToExisting: !!applied, applyError, ruleData, ruleId, updatedExisting, transactionIds: applied?.transaction_ids })
+  }
+
   async function handleSave(data) {
     const { applyToExisting, ...ruleData } = data
     setError('')
@@ -77,11 +93,7 @@ function RuleModal({ prompt, onSave, onCancel }) {
         setPendingMerge({ ruleData, applyToExisting, existingRuleId: updated.existing_rule_id, fromEdit: true, editedRuleId: existingRule.id })
         return
       }
-      let applied = null
-      if (applyToExisting) {
-        applied = await txnMutations.applyRule(existingRule.id)
-      }
-      onSave({ applyToExisting, ruleData, ruleId: existingRule.id, updatedExisting: true, transactionIds: applied?.transaction_ids })
+      await finishSave({ applyToExisting, ruleData, ruleId: existingRule.id, updatedExisting: true })
       return
     }
 
@@ -100,12 +112,10 @@ function RuleModal({ prompt, onSave, onCancel }) {
       return
     }
     // 'created' (new rule) or 'duplicate' (already exists — resolve to it).
-    const ruleId = created?.id
-    let applied = null
-    if (applyToExisting && ruleId) {
-      applied = await txnMutations.applyRule(ruleId)
-    }
-    onSave({ applyToExisting, ruleData, ruleId, updatedExisting: created?.status === 'duplicate', transactionIds: applied?.transaction_ids })
+    const isDuplicate = created?.status === 'duplicate'
+    // The comparison leaves out recurring, so a rule that adds it comes back as a duplicate; a merge adds it.
+    if (isDuplicate && ruleData.is_recurring) await api.createRule(ruleData, { onExisting: 'merge' })
+    await finishSave({ applyToExisting, ruleData, ruleId: created?.id, updatedExisting: isDuplicate })
   }
 
   async function submit() {
@@ -125,15 +135,11 @@ function RuleModal({ prompt, onSave, onCancel }) {
   async function confirmMerge() {
     const { ruleData, applyToExisting, existingRuleId, fromEdit, editedRuleId } = pendingMerge
     setError('')
-    let applied = null
     try {
       if (fromEdit) {
         await txnMutations.updateRule(editedRuleId, ruleData, { onExisting: 'merge' })
       } else {
         await api.createRule(ruleData, { onExisting: 'merge' })
-      }
-      if (applyToExisting && existingRuleId) {
-        applied = await txnMutations.applyRule(existingRuleId)
       }
     } catch (err) {
       // The question stays open beside the reason, so the merge can be tried again or cancelled.
@@ -141,7 +147,7 @@ function RuleModal({ prompt, onSave, onCancel }) {
       return
     }
     setPendingMerge(null)
-    onSave({ applyToExisting, ruleData, ruleId: existingRuleId, updatedExisting: true, transactionIds: applied?.transaction_ids })
+    await finishSave({ applyToExisting, ruleData, ruleId: existingRuleId, updatedExisting: true })
   }
 
   // Opens fully formed rather than on a "Loading…" block that is then replaced by content of a
@@ -224,6 +230,7 @@ export default function RuleSuggestionToast({ prompt, onDismiss, onSaved }) {
   const [saved,     setSaved]     = useState(false)
   const [appliedExisting, setAppliedExisting] = useState(false)
   const [updatedExistingRule, setUpdatedExistingRule] = useState(false)
+  const [applyError, setApplyError] = useState('')
   const timerRef    = useRef(null)
   const intervalRef = useRef(null)
   const startRef    = useRef(Date.now())
@@ -257,6 +264,11 @@ export default function RuleSuggestionToast({ prompt, onDismiss, onSaved }) {
     setUpdatedExistingRule(!!result?.updatedExisting)
     setShowModal(false)
     onSaved?.(result)
+    // A failed apply is told in a notice, which the user closes, in place of the toast's timed message.
+    if (result?.applyError) {
+      setApplyError(result.applyError)
+      return
+    }
     setTimeout(onDismiss, 1800)
   }
 
@@ -264,6 +276,14 @@ export default function RuleSuggestionToast({ prompt, onDismiss, onSaved }) {
   function handleCancel() {
     setShowModal(false)
     onDismiss()
+  }
+
+  // Portalled: one of the hosts renders this inside a floating panel.
+  if (applyError) {
+    return createPortal(
+      <AppNoticeDialog title={RULE_NOT_APPLIED_TITLE} description={applyError} onClose={onDismiss} />,
+      document.body,
+    )
   }
 
   const merchantDisplay = prompt.merchantName || 'this merchant'

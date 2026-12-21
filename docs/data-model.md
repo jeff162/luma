@@ -1082,7 +1082,10 @@ Saving a rule whose matcher exists is classified and reconciled:
 
 `create_rule` and `update_rule` take `on_existing = reject` (classify and report, the default) or
 `merge`. When an edit makes a rule collide with a different rule, the merge folds the edited rule into
-the other and deletes the edited one. A merge keeps the surviving rule's priority, because the bulk
+the other and deletes the edited one. The edited rule's recurring series moves to the surviving rule, name,
+cadence and removed transactions included, unless that rule already has one, so an edit that brings only a
+series is mergeable rather than a duplicate. A create that adds only recurring is still reported as a
+duplicate, and its callers offer or make the merge. A merge keeps the surviving rule's priority, because the bulk
 callers send the default and must not reset a rule set to low. Tags still union across different matching rules.
 
 ### Precedence
