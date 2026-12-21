@@ -8,7 +8,8 @@ worse, the row keeps showing a change that was never saved. The rule is already 
 (`ui-patterns.md` → *Loading and feedback*, "A result goes where it is guaranteed to be seen"); the code
 does not keep it in the places below.
 
-**Where it stands:** started. The shared controls are done; the per-page items are left.
+**Where it stands:** started. The shared controls, the Categories page and the Recurring page are done; the
+other per-page items are left.
 
 **Done when:**
 
@@ -31,35 +32,18 @@ does not keep it in the places below.
 ## Per page
 
 Unless noted, the fix is a page-level `AppNoticeDialog` holding `{ title, description }`.
+`pages/Categories.jsx` is the worked example (`runAction`, `reportFailure`, `refreshAfterWrite`):
 
-**Categories** (`pages/Categories.jsx`; the page's `moveNotice` notice can be widened to cover these):
-
-- Delete from the row or context menu (`handleDelete`): nothing happens.
-- Delete-with-replacement dialog (`confirmDeleteDialog`): stays open with no reason; use its `error`.
-- Exclude-from-totals checkbox (`handleExcludeChange`): nothing said.
-- Removing a category tag with its × (`handleToggleCategoryTag`): optimistic, reverted by the reload, no
-  reason. The tag picker beside it already shows the reason.
-- Recover, Delete permanently, Empty cleanup (`handleReactivate`, `handleHardDelete`, `runEmptyCleanup`).
-- Alphabetize (`alphabetize`): can leave the order half written; route it through `runMove`.
-- Inline add form (`submitInlineForm`): form stays open with no reason; show it beside the form.
-- Undo toasts after a move or bulk delete (`undoBulkMove`, `undoBulkDelete`): toast gone, nothing undone.
-- Bulk delete (`bulkDeleteEmptySelected`): stops quietly partway; use `Promise.allSettled` with
-  `summarizeBulkOutcome`.
+- The reload after a write is caught separately, so a failed reload is not reported as the write failing.
+- A failed action also reloads, because one that saves several rows can fail with some of them written.
+- `AppConfirmDialog` takes an `error`, for a confirm that stays open on failure.
+- Before sending a bulk's requests in parallel, check that the endpoint does not read, change and write back
+  shared data; if it does, send them one at a time and still collect every outcome.
 
 **Accounts** (`pages/Accounts.jsx`; `showAsyncNotice` / `onError` already exist):
 
 - New-account row (`DraftAccountRow` → `createAccount`): form stays filled with no reason; beside the row.
 - Type and owner pills (`changeType`, `changeOwner`) and inline owner rename (`OwnersPanel` `commitEdit`).
-
-**Recurring** (`pages/Recurring.jsx`):
-
-- Card actions (`handleAction`): confirm, Not recurring, end, restore, cadence, rename.
-- Delete series (`deleteSeries`): the confirm closes and the card stays.
-- Finding actions (`dismissSignal`, `excludeSignalCharge`, `undoExcludeCharge`, `restoreSignal`) and the
-  confirm-undo toast.
-- Transfer pair answers (`answerTransfer`) and Scan (`scan`).
-- Add-series dialog (`create`): use its `error`.
-- Opening a transaction from a transfer row (`openTxnById`): quiet catch on a click.
 
 **Rules** (`pages/Rules.jsx`):
 
@@ -92,22 +76,21 @@ delete (`handleDeleteLocalProfile`, whose confirm closes first). The chooser has
 
 Background or best-effort work, where saying nothing is right: preference saves (sort, look-back, column
 layout, collapsed filters), cache warming, `markTasksVisited`, error-log acknowledge, client failure
-logging, the Plaid error report, locking the vault (the server locks it minutes later regardless), list reloads after a successful write, the auto-scan on page entry, and
+logging, the welcome screen's hints and update-check choices (`App.jsx`; stopping setup over them would be
+worse), the Plaid error report, locking the vault (the server locks it minutes later regardless), list reloads after a successful write, the auto-scan on page entry, and
 the backup-history cleanup inside a path that already reports.
-
-Borderline, to decide: the welcome screen's hints and update-check choices (`App.jsx`, saved with
-`.catch(() => {})`).
 
 ## A guard
 
-Open. A lint rule could flag a `try` with `finally` and no `catch` around an `await`, and an empty
-`.catch` on a write, with an allowlist for the best-effort cases above. A handler passed to a shared
-control that never catches is harder to catch statically; the alternative is for those controls to catch
-and report themselves.
+A lint rule, added once the items above are fixed: it flags a `try` with `finally` and no `catch` around
+an `await`, and an empty `.catch` on a write, with an allowlist for the best-effort cases above. A handler
+passed to a shared control that never catches is harder to catch statically; the alternative is for those
+controls to catch and report themselves.
 
 ## Related, outside this item
 
 Loads with no failure handling, which break "A failed load says so" instead: `Tasks.jsx` (the task
-list), `Rules.jsx` (the rule list), `FilterBar.jsx` (accounts, owners, attributes), `Transactions.jsx`
+list), `Rules.jsx` (the rule list), `Recurring.jsx` (the series list, the resolved findings and the
+add-series search), `FilterBar.jsx` (accounts, owners, attributes), `Transactions.jsx`
 (filter attributes), `ImportExport.jsx` (batches, profiles), `AccountDetail.jsx` (balance checks) and
 `RuleActionModal.jsx` (its data on open).

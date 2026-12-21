@@ -45,6 +45,7 @@ import { useAfterLedgerChange } from '../contexts/SyncStatusContext.jsx'
 import { formatCurrency, formatDate } from '../lib/utils.js'
 import { getTransactionAmountColor } from '../lib/moneyDisplay.js'
 import { sessionStore } from '../lib/browserStorage.js'
+import { useTransientTextEdit } from '../lib/uiInteractions.js'
 
 const CADENCE_LABELS = {
   weekly: 'Weekly',
@@ -59,6 +60,18 @@ const CADENCE_OPTIONS = Object.entries(CADENCE_LABELS).map(([value, label]) => (
 // Disposition actions that change how a series is characterized — pressing one collapses an open
 // drill-down (the user has decided). A cadence edit is deliberately excluded (a tweak, not a decision).
 const CHARACTERIZATION_ACTIONS = new Set(['confirm', 'unconfirm', 'suppress', 'end', 'restore', 'delete'])
+
+const seriesName = (series) => series.display_name || series.payee_key
+
+// The notice title when a card action fails. Rename is absent because its field shows the reason.
+const ACTION_FAILURE_TITLES = {
+  confirm: s => `Could not confirm “${seriesName(s)}”`,
+  unconfirm: s => `Could not move “${seriesName(s)}” back to Suggested`,
+  suppress: s => `Could not mark “${seriesName(s)}” as not recurring`,
+  end: s => `Could not mark “${seriesName(s)}” as ended`,
+  restore: s => `Could not ${s.status === 'ended' ? 'reactivate' : 'restore'} “${seriesName(s)}”`,
+  cadence: s => `Could not change the cadence of “${seriesName(s)}”`,
+}
 
 const STATUS_META = {
   suppressed: { label: 'Suppressed', color: 'var(--muted)' },
@@ -214,14 +227,9 @@ function TransferLegs({ series }) {
 function SeriesCard({ series, onAction, onOpenReport, onEditRule, active }) {
   const ruleBacked = series.source === 'rule' && series.rule_id
   const [hover, setHover] = useState(false)
-  const [editingName, setEditingName] = useState(false)
-  const [nameDraft, setNameDraft] = useState(series.display_name || '')
-  const startRename = () => { setNameDraft(series.display_name || ''); setEditingName(true) }
-  const commitName = () => {
-    const v = (nameDraft || '').trim()
-    setEditingName(false)
-    if (v && v !== series.display_name) onAction('rename', series, v)
-  }
+  const name = useTransientTextEdit(series.display_name || '', {
+    onCommit: value => onAction('rename', series, value),
+  })
   const suppressed = series.status === 'suppressed'
   const ended = series.status === 'ended'
   const dormant = suppressed || ended
@@ -262,13 +270,14 @@ function SeriesCard({ series, onAction, onOpenReport, onEditRule, active }) {
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
         <div style={{ flex: '1 1 260px', minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5, minWidth: 0 }}>
-            {editingName ? (
+            {name.editing ? (
               <TransientTextInput
-                value={nameDraft}
-                onChange={setNameDraft}
-                onCommit={commitName}
-                onCancel={() => setEditingName(false)}
+                value={name.draft}
+                onChange={name.setDraft}
+                onCommit={name.commitEdit}
+                onCancel={name.cancelEdit}
                 restoreOnEscape
+                error={name.error}
                 aria-label="Series name"
                 style={{
                   fontSize: 15, fontWeight: 650, padding: '2px 6px', borderRadius: 6, minWidth: 200,
@@ -280,7 +289,7 @@ function SeriesCard({ series, onAction, onOpenReport, onEditRule, active }) {
                 <span style={{ fontSize: 15.5, fontWeight: 650 }}>{series.display_name}</span>
                 <IconButton
                   size="compact"
-                  onClick={startRename}
+                  onClick={() => name.beginEdit()}
                   aria-label="Rename series"
                   title="Rename"
                   style={{ opacity: hover ? 0.7 : 0, transition: 'opacity 0.15s' }}
@@ -512,6 +521,7 @@ function ManualAddDialog({ onClose, onCreated }) {
   const [selected, setSelected] = useState(null)
   const [cadence, setCadence] = useState('monthly')
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
   const reqRef = useRef(0)
 
   // Search as the user types (debounced) so there's no hidden "press Search" step — the previous panel
@@ -533,9 +543,12 @@ function ManualAddDialog({ onClose, onCreated }) {
   async function create() {
     if (!selected) return
     setSaving(true)
+    setError('')
     try {
       await api.createRecurring({ transaction_id: selected.id, cadence })
       onCreated()
+    } catch (err) {
+      setError(err?.message || 'The series could not be added.')
     } finally {
       setSaving(false)
     }
@@ -551,6 +564,7 @@ function ManualAddDialog({ onClose, onCreated }) {
     <AppDialog
       title="Add a recurring series"
       onClose={onClose}
+      error={error}
       width="min(520px, 100%)"
       actions={
         <>
@@ -590,7 +604,7 @@ function ManualAddDialog({ onClose, onCreated }) {
             return (
               <div
                 key={txn.id}
-                onClick={() => setSelected(txn)}
+                onClick={() => { setSelected(txn); setError('') }}
                 style={{
                   padding: '9px 12px', cursor: 'pointer', display: 'flex', justifyContent: 'space-between',
                   gap: 12, borderBottom: '1px solid var(--border)',
@@ -622,7 +636,7 @@ function ManualAddDialog({ onClose, onCreated }) {
         ) : null}
         <span style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 14, fontSize: 13 }}>
           Recurs
-          <Select value={cadence} onChange={setCadence} options={CADENCE_OPTIONS} style={{ minWidth: 150 }} aria-label="Recurrence cadence" />
+          <Select value={cadence} onChange={next => { setCadence(next); setError('') }} options={CADENCE_OPTIONS} style={{ minWidth: 150 }} aria-label="Recurrence cadence" />
         </span>
       </div>
     </AppDialog>
@@ -688,6 +702,8 @@ export default function Recurring() {
   const [ruleModal, setRuleModal] = useState(null)  // { mode:'edit', ruleId } for a rule-backed series
   const [amountMatchSeries, setAmountMatchSeries] = useState(null)  // series whose amount matching is being edited
   const [deleteTarget, setDeleteTarget] = useState(null)            // series awaiting delete confirmation
+  const [deleteSaving, setDeleteSaving] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const [actionFailure, setActionFailure] = useState(null)          // { title, error } of a write that failed
   const [amountMatchSuggestion, setAmountMatchSuggestion] = useState(null)  // a band proposed by a price-change finding
   const [searchParams, setSearchParams] = useSearchParams()
@@ -699,6 +715,7 @@ export default function Recurring() {
     return VIEW_IDS.includes(stored) ? stored : VIEW_SERIES
   })
   const [resolvedSignals, setResolvedSignals] = useState(null)    // dismissed signals; null = resolved list closed
+  const [resolvedError, setResolvedError] = useState('')          // why a restore in the resolved list failed
   const [signalUndo, setSignalUndo] = useState(null)              // { key, kind } of the last dismissal
   const [excludeUndo, setExcludeUndo] = useState(null)            // the charge a finding last excluded from its series
   const [confirmUndo, setConfirmUndo] = useState(null)            // { id, name } of the last accepted series
@@ -839,39 +856,63 @@ export default function Recurring() {
   )
   useEffect(() => { loadSignals() }, [loadSignals])
 
+  // The write has already been answered by the time this runs, so a reload that fails is not reported as
+  // the write failing.
+  function refreshAfterWrite() {
+    return Promise.all([load().catch(() => {}), loadSignals(), loadTransferReview()])
+  }
+
+  // Runs an action with no field of its own to report in. A failure reloads the page's data as well,
+  // because the usual cause is a card or finding that a scan has since replaced.
+  async function runAction(failureTitle, action, report = setActionFailure) {
+    try {
+      await action()
+    } catch (error) {
+      report({ title: failureTitle, error })
+      await refreshAfterWrite()
+    }
+  }
+
+  // The resolved list is a dialog, so a restore that fails there reports inside it.
+  const reportInResolvedList = ({ error }) => setResolvedError(error?.message || 'That could not be restored.')
+
   // Every transfer answer changes how rows pair, and the server rescans after each, so everything the page
   // shows is downstream of it. These reload rather than patching in place, which makes them deliberate
   // re-sorts, unlike a card action.
-  const answerTransfer = useCallback(async (payingId, act) => {
+  async function answerTransfer(payingId, failureTitle, act, report) {
     setTieBusyId(payingId)
-    try {
+    await runAction(failureTitle, async () => {
       await act()
-      await load()
-      loadSignals()
-      await loadTransferReview()
-    } finally {
-      setTieBusyId(null)
-    }
-  }, [load, loadSignals, loadTransferReview])
+      await refreshAfterWrite()
+    }, report)
+    setTieBusyId(null)
+  }
 
-  const pairTie = (tie, receivingId) => answerTransfer(tie.row.id, async () => {
+  const pairTie = (tie, receivingId) => answerTransfer(tie.row.id, 'Could not match the transfer', async () => {
     await api.decideTransferPair(tie.row.id, receivingId)
     setTieUndo({ payingId: tie.row.id, paired: true })
   })
-  const dismissTie = (tie) => answerTransfer(tie.row.id, async () => {
+  const dismissTie = (tie) => answerTransfer(tie.row.id, 'Could not dismiss the transfer', async () => {
     await api.decideTransferPair(tie.row.id, null)
     setTieUndo({ payingId: tie.row.id, paired: false })
   })
-  const restoreTie = (payingId) => {
+  const restoreTie = (payingId, report) => {
     setTieUndo(null)
-    return answerTransfer(payingId, () => api.restoreTransferDecision({ paying_txn_id: payingId }))
+    setResolvedError('')
+    return answerTransfer(
+      payingId, 'Could not restore the transfer',
+      () => api.restoreTransferDecision({ paying_txn_id: payingId }), report,
+    )
   }
   const dismissTieToast = useCallback(() => setTieUndo(null), [])
 
   // A transfer row carries only what the question needs, so the detail panel gets the whole transaction.
-  async function openTxnById(id) {
-    const txn = (await api.getTransactions({ ids: id, limit: 1 }).catch(() => null))?.transactions?.[0]
-    if (txn) setPayeeDetail(txn)
+  function openTxnById(id) {
+    return runAction('Could not open the transaction', async () => {
+      const txn = (await api.getTransactions({ ids: id, limit: 1 }))?.transactions?.[0]
+      if (!txn) throw new Error('It is no longer in the ledger.')
+      setPayeeDetail(txn)
+    })
   }
 
   // Landing from a Tasks card (?signal=<kind>) opens the findings view with that kind preselected, then
@@ -1009,20 +1050,29 @@ export default function Recurring() {
   async function scan() {
     setScanning(true)
     setScanSummary(null)
-    try {
+    await runAction('Could not scan for recurring transactions', async () => {
       const summary = await api.scanRecurring()
-      await load()  // a scan is a deliberate re-sort
-      loadSignals()  // membership and next_due move, so every signal is restated
+      await refreshAfterWrite()  // a deliberate re-sort; membership and next_due move, so every signal is restated
       setScanSummary(summary)
       if (openSeries) refreshReport()  // membership may have shifted → re-fetch members
-    } finally {
-      setScanning(false)
-    }
+    })
+    setScanning(false)
   }
 
   // Card actions update just the acted-on series in place (no re-sort), so a recategorized card stays
   // put until the next load/scan/filter change. Delete removes it; that's a removal, not a reorder.
-  async function handleAction(kind, s, value) {
+  // A rename that fails throws to the card's name field, which stays open with the reason.
+  function handleAction(kind, s, value) {
+    // Opened from the card, so no proposal is in play — clear any left from a previous finding, or the
+    // dialog would open on a band proposed for a different charge.
+    if (kind === 'amountMatch') { setAmountMatchSuggestion(null); setAmountMatchSeries(s); return undefined }
+    // Delete asks first (see `deleteSeries`): it is the one card action with no way back.
+    if (kind === 'delete') { setDeleteError(''); setDeleteTarget(s); return undefined }
+    if (kind === 'rename') return saveAction(kind, s, value)
+    return runAction(ACTION_FAILURE_TITLES[kind](s), () => saveAction(kind, s, value))
+  }
+
+  async function saveAction(kind, s, value) {
     const id = s.id
     let updated
     if (kind === 'confirm') {
@@ -1030,7 +1080,7 @@ export default function Recurring() {
       // Accepting is one click and the card leaves the Suggested pile immediately, so the slip
       // is invisible the moment it happens. The toast is the cheap way back; the row menu's
       // "Back to suggested" is the one for noticing later.
-      setConfirmUndo({ id, name: s.display_name || s.payee_key })
+      setConfirmUndo({ id, name: seriesName(s) })
     }
     else if (kind === 'unconfirm') { updated = await api.unconfirmRecurring(id); setConfirmUndo(null) }
     else if (kind === 'suppress') {
@@ -1044,12 +1094,7 @@ export default function Recurring() {
     else if (kind === 'end') updated = await api.endRecurring(id)
     else if (kind === 'restore') updated = await api.restoreRecurring(id)
     else if (kind === 'cadence') updated = await api.updateRecurring(id, { cadence: value })
-    // Opened from the card, so no proposal is in play — clear any left from a previous finding, or the
-    // dialog would open on a band proposed for a different charge.
-    else if (kind === 'amountMatch') { setAmountMatchSuggestion(null); setAmountMatchSeries(s); return }
     else if (kind === 'rename') updated = await api.updateRecurring(id, { display_name: value })
-    // Delete asks first (see `deleteSeries`): it is the one card action with no way back.
-    else if (kind === 'delete') { setDeleteTarget(s); return }
     if (updated) setAllSeries(prev => (prev || []).map(x => (x.id === updated.id ? updated : x)))
     // A characterization change means the user is done inspecting → collapse the drill-down. A cadence
     // tweak is not a characterization change, so it leaves the report open.
@@ -1069,12 +1114,21 @@ export default function Recurring() {
   // offers Not recurring and Mark ended beside it as the non-destructive answers.
   async function deleteSeries() {
     const s = deleteTarget
-    setDeleteTarget(null)
     if (!s) return
-    await api.deleteRecurring(s.id)
-    setAllSeries(prev => (prev || []).filter(x => x.id !== s.id))
-    setOpenSeries(prev => (prev && prev.id === s.id ? null : prev))
-    loadSignals()
+    setDeleteSaving(true)
+    setDeleteError('')
+    try {
+      await api.deleteRecurring(s.id)
+      setDeleteTarget(null)
+      setAllSeries(prev => (prev || []).filter(x => x.id !== s.id))
+      setOpenSeries(prev => (prev && prev.id === s.id ? null : prev))
+      loadSignals()
+    } catch (err) {
+      setDeleteError(err?.message || 'The series could not be deleted.')
+      refreshAfterWrite()
+    } finally {
+      setDeleteSaving(false)
+    }
   }
 
   // A finding's Details: the same card the Series view shows, acting through the same handlers.
@@ -1091,43 +1145,52 @@ export default function Recurring() {
     ) : null
   }
 
-  async function dismissSignal(signal, { oneOff = false } = {}) {
-    await api.dismissRecurringSignal(signal.key, signal.kind, { oneOff })
-    setSignalUndo({ key: signal.key, kind: signal.kind, oneOff, baseline: signal.baseline_amount })
-    loadSignals()
+  function dismissSignal(signal, { oneOff = false } = {}) {
+    return runAction('Could not dismiss the finding', async () => {
+      await api.dismissRecurringSignal(signal.key, signal.kind, { oneOff })
+      setSignalUndo({ key: signal.key, kind: signal.kind, oneOff, baseline: signal.baseline_amount })
+      loadSignals()
+    })
   }
 
   // A finding's charge taken out of its series: the same scan-durable exclusion as the row menu's "Remove
   // from recurring series". The series' stats change with it, so the findings and any open report reload
   // rather than patching in place, and the finding itself goes because its charge no longer belongs.
-  async function excludeSignalCharge(signal) {
-    const updated = await api.setRecurringMembership(signal.series_id, signal.txn_id, 'excluded')
-    if (updated) setAllSeries(prev => (prev || []).map(x => (x.id === updated.id ? updated : x)))
-    setExcludeUndo({
-      seriesId: signal.series_id, txnId: signal.txn_id, seriesName: signal.series_name,
-      amount: signal.amount, date: signal.txn_date,
+  function excludeSignalCharge(signal) {
+    return runAction('Could not exclude the charge from its series', async () => {
+      const updated = await api.setRecurringMembership(signal.series_id, signal.txn_id, 'excluded')
+      if (updated) setAllSeries(prev => (prev || []).map(x => (x.id === updated.id ? updated : x)))
+      setExcludeUndo({
+        seriesId: signal.series_id, txnId: signal.txn_id, seriesName: signal.series_name,
+        amount: signal.amount, date: signal.txn_date,
+      })
+      loadSignals()
+      refreshReport()
     })
-    loadSignals()
-    refreshReport()
   }
 
   async function undoExcludeCharge() {
     const snap = excludeUndo
     if (!snap) return
     setExcludeUndo(null)
-    const updated = await api.setRecurringMembership(snap.seriesId, snap.txnId, 'clear')
-    if (updated) setAllSeries(prev => (prev || []).map(x => (x.id === updated.id ? updated : x)))
-    loadSignals()
-    refreshReport()
+    await runAction('Could not put the charge back in its series', async () => {
+      const updated = await api.setRecurringMembership(snap.seriesId, snap.txnId, 'clear')
+      if (updated) setAllSeries(prev => (prev || []).map(x => (x.id === updated.id ? updated : x)))
+      loadSignals()
+      refreshReport()
+    })
   }
 
-  async function restoreSignal(key) {
-    await api.restoreRecurringSignal(key)
+  function restoreSignal(key, report) {
     setSignalUndo(null)
-    loadSignals()
-    if (resolvedSignals) {
-      api.getDismissedRecurringSignals().then(r => setResolvedSignals(r.signals || [])).catch(() => {})
-    }
+    setResolvedError('')
+    return runAction('Could not restore the finding', async () => {
+      await api.restoreRecurringSignal(key)
+      loadSignals()
+      if (resolvedSignals) {
+        api.getDismissedRecurringSignals().then(r => setResolvedSignals(r.signals || [])).catch(() => {})
+      }
+    }, report)
   }
 
   function signalSeriesAction(kind, signal) {
@@ -1186,6 +1249,7 @@ export default function Recurring() {
 
   async function showResolved() {
     setResolvedSignals([])
+    setResolvedError('')
     loadTransferReview()
     const r = await api.getDismissedRecurringSignals().catch(() => ({ signals: [] }))
     setResolvedSignals(r.signals || [])
@@ -1438,7 +1502,7 @@ export default function Recurring() {
       {adding && (
         <ManualAddDialog
           onClose={() => setAdding(false)}
-          onCreated={() => { setAdding(false); load() }}
+          onCreated={() => { setAdding(false); refreshAfterWrite() }}
         />
       )}
 
@@ -1448,7 +1512,7 @@ export default function Recurring() {
           onClose={() => setRuleModal(null)}
           // Editing the rule can change the series' membership/cadence/name, so reload the list, the
           // findings judged against it, and any open report of its transactions.
-          onSaved={() => { setRuleModal(null); load(); loadSignals(); refreshReport() }}
+          onSaved={() => { setRuleModal(null); refreshAfterWrite(); refreshReport() }}
         />
       )}
 
@@ -1470,14 +1534,17 @@ export default function Recurring() {
 
       {deleteTarget && (
         <AppConfirmDialog
-          title={`Delete “${deleteTarget.display_name || deleteTarget.payee_key}”?`}
+          title={`Delete “${seriesName(deleteTarget)}”?`}
           description={deleteTarget.source === 'rule'
             ? 'This turns off Recurring series on the rule that defines it; turning that back on re-creates the series. If recurring was the rule’s only action, the rule moves to the rules trash, where restoring it brings the series back.'
             : deleteTarget.source === 'manual'
               ? 'A series added by hand is not found again by a scan. Getting it back means adding it again.'
               : 'The next scan finds it again as a suggestion, without its name, cadence or removed transactions. To stop it being suggested, choose Not recurring instead.'}
-          confirmLabel="Delete series"
+          confirmLabel={deleteSaving ? 'Deleting…' : 'Delete series'}
           cancelLabel="Keep series"
+          confirmDisabled={deleteSaving}
+          cancelDisabled={deleteSaving}
+          error={deleteError}
           confirmVariant="danger"
           borderColor="var(--danger)"
           onConfirm={deleteSeries}
@@ -1490,8 +1557,9 @@ export default function Recurring() {
           signals={resolvedSignals}
           ties={resolvedTies}
           loading={false}
-          onRestoreSignal={(signal) => restoreSignal(signal.key)}
-          onRestoreTie={(tie) => restoreTie(tie.paying_txn_id)}
+          error={resolvedError}
+          onRestoreSignal={(signal) => restoreSignal(signal.key, reportInResolvedList)}
+          onRestoreTie={(tie) => restoreTie(tie.paying_txn_id, reportInResolvedList)}
           onClose={() => setResolvedSignals(null)}
         />
       )}
@@ -1500,7 +1568,7 @@ export default function Recurring() {
         <UndoToast
           title="Series confirmed"
           description={`${confirmUndo.name} is now tracked. Undo puts it back in Suggested.`}
-          onUndo={async () => { await handleAction('unconfirm', { id: confirmUndo.id }); setConfirmUndo(null) }}
+          onUndo={() => { setConfirmUndo(null); handleAction('unconfirm', { id: confirmUndo.id, display_name: confirmUndo.name }) }}
           onDismiss={() => setConfirmUndo(null)}
         />
       )}

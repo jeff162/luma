@@ -5,6 +5,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { reloadCategories } from '../lib/useCategories.js'
+import { summarizeBulkOutcome } from '../lib/bulkRequestOutcome.js'
 import { useTags } from '../lib/useTags.js'
 import { PageHeader, Spinner, EmptyState, CategoryMarker, Button, AppConfirmDialog, AppNoticeDialog, Tooltip, RefreshButton, SearchInput, FilterChip, IconButton, TOUCH_GRIP_WIDTH, TouchResizeMark } from '../components/ui.jsx'
 import { useCoarsePointer } from '../lib/deviceLayout.js'
@@ -130,7 +131,7 @@ function getDirectTxnCount(cat, categoryUsage) {
 }
 
 
-function DeleteCategoryDialog({ category, preview, categories, replacementId, onReplacementChange, mode, onModeChange, onConfirm, onCancel, saving }) {
+function DeleteCategoryDialog({ category, preview, categories, replacementId, onReplacementChange, mode, onModeChange, onConfirm, onCancel, saving, error }) {
   const canConfirm = mode === 'unassigned' || !!replacementId
   const isGroup = !!category && category.parent_id == null
 
@@ -143,6 +144,7 @@ function DeleteCategoryDialog({ category, preview, categories, replacementId, on
       confirmLabel={saving ? 'Deleting…' : (isGroup ? 'Delete group' : 'Delete category')}
       confirmDisabled={!canConfirm || saving}
       cancelDisabled={saving}
+      error={error}
       onConfirm={onConfirm}
       onCancel={onCancel}
     >
@@ -416,6 +418,7 @@ export default function Categories() {
   const [emptyCleanup, setEmptyCleanup] = useState({ groups: [], categories: [] })
   const [pendingEmptyCleanup, setPendingEmptyCleanup] = useState(false)
   const [emptyCleanupSaving, setEmptyCleanupSaving] = useState(false)
+  const [emptyCleanupError, setEmptyCleanupError] = useState('')
   const { tags: availableTags, addTag } = useTags()
   const [tagPickerOpenForId, setTagPickerOpenForId] = useState(null)
   const [categoryUsage, setCategoryUsage] = useState({})
@@ -425,7 +428,7 @@ export default function Categories() {
   // Notice surface shared by the category-delete-skip path and the (controller-owned) bulk-edit flow's
   // sibling actions. The matching-list bulk edit itself is the shared controller, wired up below.
   const [bulkNotice, setBulkNotice] = useState('')
-  const [moveNotice, setMoveNotice] = useState('')
+  const [actionNotice, setActionNotice] = useState(null)
   const [starterNotice, setStarterNotice] = useState('')
   const [addingStarter, setAddingStarter] = useState(false)
   const [selected, setSelected] = useState(null)
@@ -462,6 +465,7 @@ export default function Categories() {
   const [deleteMode, setDeleteMode] = useState('replace')
   const [deleteReplacementId, setDeleteReplacementId] = useState('')
   const [deleteSaving, setDeleteSaving] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const [bulkMoveToast, setBulkMoveToast] = useState(null)
   const [bulkDeleteToast, setBulkDeleteToast] = useState(null)
   const [bulkSelectMode, setBulkSelectMode] = useState(false)
@@ -755,9 +759,37 @@ export default function Categories() {
     })
   }
 
+  function reportFailure(title, error) {
+    setActionNotice({ title, description: error?.message || 'Something went wrong.' })
+  }
+
+  // The write has already been answered by the time this runs, so a reload that fails is not reported as
+  // the write failing.
+  function refreshAfterWrite(selectedId) {
+    return loadCategories(selectedId).catch(() => {})
+  }
+
+  // An action with no dialog or field of its own to report in. The server refuses some of these (a category
+  // holding money a reimbursement claims, a group that still holds categories), and one that saves several
+  // rows can fail with some of them written, so a failure also reloads the tree to show what was saved.
+  async function runAction(failureTitle, action) {
+    try {
+      await action()
+    } catch (err) {
+      reportFailure(failureTitle, err)
+      await refreshAfterWrite()
+    }
+  }
+
+  // Waits for every write even when one fails, so the reload after a failure reads the settled order.
+  async function saveAll(writes) {
+    const failed = (await Promise.allSettled(writes)).find(result => result.status === 'rejected')
+    if (failed) throw failed.reason
+  }
+
   // The synthetic Unassigned income group is drawn in the list but has no row to update.
   async function persistGroupOrder(sectionType, ids) {
-    await Promise.all(
+    await saveAll(
       ids.filter(id => id !== SYNTHETIC_UNCATEGORIZED_INCOME_GROUP_ID).map((id, index) => api.updateCategory(id, {
         parent_id: null,
         category_type: sectionType,
@@ -767,7 +799,7 @@ export default function Categories() {
   }
 
   async function persistChildOrder(parentId, ids, movedId) {
-    await Promise.all(
+    await saveAll(
       ids.map((id, index) => api.updateCategory(id, {
         sort_order: index,
         ...(id === movedId ? { parent_id: parentId } : {}),
@@ -776,7 +808,7 @@ export default function Categories() {
   }
 
   async function persistChildrenState(parentId, ids) {
-    await Promise.all(
+    await saveAll(
       ids.map((id, index) => api.updateCategory(id, {
         parent_id: parentId,
         sort_order: index,
@@ -795,7 +827,7 @@ export default function Categories() {
       const sourceIds = groupsBySection[fromSection].map(group => group.id).filter(id => id !== dragged.id)
       await persistGroupOrder(fromSection, sourceIds)
     }
-    await loadCategories(dragged.id)
+    await refreshAfterWrite(dragged.id)
   }
 
   async function moveChild(dragged, parentId, targetIndex = null) {
@@ -808,7 +840,7 @@ export default function Categories() {
       const sourceIds = childrenForGroup(sourceParentId).map(cat => cat.id).filter(id => id !== dragged.id)
       await persistChildOrder(sourceParentId, sourceIds, null)
     }
-    await loadCategories(dragged.id)
+    await refreshAfterWrite(dragged.id)
   }
 
   // Snapshot every affected parent before the move so undo can restore full sibling order, not just send categories back.
@@ -852,21 +884,13 @@ export default function Categories() {
       selectedIds: orderedChildIds,
     })
 
-    await loadCategories(orderedChildIds[0])
+    await refreshAfterWrite(orderedChildIds[0])
     setSelectedCategoryIds(orderedChildIds)
     setBulkSelectMode(false)
   }
 
-  // The server refuses some moves — a category holding money a reimbursement claims, a group that still
-  // holds categories. Each drop persists several rows at once, so a refusal can leave sibling order half
-  // written: the tree is reloaded before the reason is shown.
-  async function runMove(move) {
-    try {
-      await move()
-    } catch (err) {
-      setMoveNotice(err?.message || 'The category could not be moved.')
-      await loadCategories()
-    }
+  function runMove(move) {
+    return runAction('Could not move category', move)
   }
 
   function handleDropRow(dragged, targetCat, dropPosition = 'after') {
@@ -928,51 +952,72 @@ export default function Categories() {
     setPagedMatchingTxns(prev => prev.map(txn => (
       txn.category_id === id ? { ...txn, category_name: cleanedName } : txn
     )))
-    await loadCategories(id)
+    await refreshAfterWrite(id)
   }
 
   async function handleExcludeChange(groupId, exclude) {
-    await api.updateCategory(groupId, { exclude_from_totals: exclude ? 1 : 0 })
-    await loadCategories(groupId)
+    await runAction('Could not change whether the group counts toward totals', async () => {
+      await api.updateCategory(groupId, { exclude_from_totals: exclude ? 1 : 0 })
+      await refreshAfterWrite(groupId)
+    })
   }
 
   async function handleToggleCategoryTag(categoryId, tag, present) {
     const target = flatCats.find(cat => cat.id === categoryId)
     if (!target) return
-    const current = new Set(Array.isArray(target.tag_ids) ? target.tag_ids : [])
+    const previous = Array.isArray(target.tag_ids) ? target.tag_ids : []
+    const current = new Set(previous)
     if (present) current.add(tag.id)
     else current.delete(tag.id)
     const next = Array.from(current)
+    const showTags = tagIds => {
+      setFlatCats(prev => prev.map(c => c.id === categoryId ? { ...c, tag_ids: tagIds } : c))
+      setSelected(prev => prev?.id === categoryId ? { ...prev, tag_ids: tagIds } : prev)
+    }
     // Optimistic local update so the panel reflects the change immediately while the
-    // PUT lands; loadCategories then reconciles against authoritative server state.
-    setFlatCats(prev => prev.map(c => c.id === categoryId ? { ...c, tag_ids: next } : c))
-    setSelected(prev => prev?.id === categoryId ? { ...prev, tag_ids: next } : prev)
+    // PUT lands; the reload then reconciles against authoritative server state.
+    showTags(next)
     try {
       await api.setCategoryTags(categoryId, next)
+    } catch (err) {
+      showTags(previous)
+      throw err
     } finally {
-      await loadCategories(categoryId)
+      await refreshAfterWrite(categoryId)
+    }
+  }
+
+  async function removeCategoryTag(categoryId, tag) {
+    try {
+      await handleToggleCategoryTag(categoryId, tag, false)
+    } catch (err) {
+      reportFailure(`Could not remove the tag "${tag.name}"`, err)
     }
   }
 
   async function handleDelete(id) {
     const category = flatCats.find(cat => cat.id === id)
-    const preview = await api.getCategoryDeletePreview(id)
-    if (!preview.txn_count) {
-      await api.deleteCategory(id)
-      if (preview.affected_category_ids.includes(selected?.id)) setSelected(null)
-      setSelectedCategoryIds(prev => prev.filter(catId => !preview.affected_category_ids.includes(catId)))
-      await loadCategories()
-      return
-    }
-    setDeleteDialog({ category, preview })
-    setDeleteMode('replace')
-    setDeleteReplacementId('')
+    await runAction(`Could not delete "${category?.name}"`, async () => {
+      const preview = await api.getCategoryDeletePreview(id)
+      if (!preview.txn_count) {
+        await api.deleteCategory(id)
+        if (preview.affected_category_ids.includes(selected?.id)) setSelected(null)
+        setSelectedCategoryIds(prev => prev.filter(catId => !preview.affected_category_ids.includes(catId)))
+        await refreshAfterWrite()
+        return
+      }
+      setDeleteDialog({ category, preview })
+      setDeleteMode('replace')
+      setDeleteReplacementId('')
+      setDeleteError('')
+    })
   }
 
   async function confirmDeleteDialog() {
     if (!deleteDialog) return
     if (deleteMode === 'replace' && !deleteReplacementId) return
     setDeleteSaving(true)
+    setDeleteError('')
     try {
       await api.deleteCategory(deleteDialog.category.id, {
         replacement_category_id: deleteMode === 'replace' ? deleteReplacementId : null,
@@ -981,7 +1026,9 @@ export default function Categories() {
       setSelectedCategoryIds(prev => prev.filter(catId => !deleteDialog.preview.affected_category_ids.includes(catId)))
       setDeleteDialog(null)
       setDeleteReplacementId('')
-      await loadCategories()
+      await refreshAfterWrite()
+    } catch (err) {
+      setDeleteError(err?.message || 'The category could not be deleted.')
     } finally {
       setDeleteSaving(false)
     }
@@ -994,23 +1041,35 @@ export default function Categories() {
     setDeleteMode('replace')
   }
 
-  async function handleReactivate(id) {
-    await api.reactivateCategory(id)
-    await loadCategories()
+  async function handleReactivate(cat) {
+    await runAction(`Could not recover "${cat.name}"`, async () => {
+      await api.reactivateCategory(cat.id)
+      await refreshAfterWrite()
+    })
   }
 
-  async function handleHardDelete(id) {
+  async function handleHardDelete(cat) {
     setPendingHardDelete(null)
-    await api.hardDeleteCategory(id)
-    await loadCategories()
+    await runAction(`Could not delete "${cat.name}"`, async () => {
+      await api.hardDeleteCategory(cat.id)
+      await refreshAfterWrite()
+    })
+  }
+
+  function openEmptyCleanup() {
+    setEmptyCleanupError('')
+    setPendingEmptyCleanup(true)
   }
 
   async function runEmptyCleanup() {
     setEmptyCleanupSaving(true)
+    setEmptyCleanupError('')
     try {
       await api.runEmptyCleanup()
       setPendingEmptyCleanup(false)
-      await loadCategories()
+      await refreshAfterWrite()
+    } catch (err) {
+      setEmptyCleanupError(err?.message || 'The empty items could not be deleted.')
     } finally {
       setEmptyCleanupSaving(false)
     }
@@ -1106,20 +1165,19 @@ export default function Categories() {
   }
 
   async function alphabetize(target) {
-    if (target.groupId) {
-      const siblings = childrenForGroup(target.groupId)
-        .slice()
-        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
-      await persistChildOrder(target.groupId, siblings.map(cat => cat.id), null)
-      await loadCategories(target.groupId)
-    } else {
-      const groups = groupsBySection[target.sectionType]
-        .slice()
-        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
-      await persistGroupOrder(target.sectionType, groups.map(group => group.id))
-      await loadCategories()
-    }
     setContextMenu(null)
+    const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+    await runAction('Could not alphabetize', async () => {
+      if (target.groupId) {
+        const siblings = childrenForGroup(target.groupId).slice().sort(byName)
+        await persistChildOrder(target.groupId, siblings.map(cat => cat.id), null)
+        await refreshAfterWrite(target.groupId)
+      } else {
+        const groups = groupsBySection[target.sectionType].slice().sort(byName)
+        await persistGroupOrder(target.sectionType, groups.map(group => group.id))
+        await refreshAfterWrite()
+      }
+    })
   }
 
   function openGroupFormNear(sectionType, anchorGroupId = null, insertPosition = 'after') {
@@ -1148,6 +1206,8 @@ export default function Categories() {
     })
   }
 
+  // A refused name throws to the form's own field, which shows the reason. Once the group exists, a failure
+  // to place it is a separate notice: the form would otherwise invite a retry that the name check refuses.
   async function submitInlineForm(overrideName = null) {
     if (!inlineForm) return
     const activeInlineForm = inlineForm
@@ -1171,7 +1231,9 @@ export default function Categories() {
           ? anchorIndex
           : anchorIndex + 1
       nextIds.splice(insertAt, 0, created.id)
-      await persistGroupOrder(activeInlineForm.sectionType, nextIds)
+      await runAction(`"${trimmedName}" was added, but not in the chosen place`, () => (
+        persistGroupOrder(activeInlineForm.sectionType, nextIds)
+      ))
     } else {
       const created = await api.createCategory({
         name: trimmedName,
@@ -1180,7 +1242,7 @@ export default function Categories() {
       })
       nextSelectedId = created.id
     }
-    await loadCategories(nextSelectedId)
+    await refreshAfterWrite(nextSelectedId)
     setNewName('')
     setInlineForm(null)
     if (activeInlineForm.mode === 'category' && nextSelectedId) {
@@ -1192,14 +1254,15 @@ export default function Categories() {
 
   async function undoBulkMove() {
     if (!bulkMoveToast) return
-    const entries = Object.entries(bulkMoveToast.snapshots)
-    for (const [parentId, ids] of entries) {
-      await persistChildrenState(parentId, ids)
-    }
-    const restoreId = bulkMoveToast.selectedIds?.[0] || null
+    const { snapshots, selectedIds = [] } = bulkMoveToast
     setBulkMoveToast(null)
-    await loadCategories(restoreId)
-    setSelectedCategoryIds(bulkMoveToast.selectedIds || [])
+    await runAction('Could not undo the move', async () => {
+      for (const [parentId, ids] of Object.entries(snapshots)) {
+        await persistChildrenState(parentId, ids)
+      }
+      await refreshAfterWrite(selectedIds[0] || null)
+      setSelectedCategoryIds(selectedIds)
+    })
   }
 
   function openContextMenu(e, cat, sectionTypeOverride = null) {
@@ -1311,14 +1374,18 @@ export default function Categories() {
     if (cats.length === 0) return
     const empty = cats.filter(cat => (getUsageSummaryForNode(cat).txn_count || 0) === 0)
     const skipped = cats.filter(cat => (getUsageSummaryForNode(cat).txn_count || 0) > 0)
+    // One at a time: each delete rewrites the category ids saved in import profiles, and two at once could
+    // overwrite each other's rewrite.
+    const results = []
     for (const cat of empty) {
-      await api.deleteCategory(cat.id)
+      results.push(...await Promise.allSettled([api.deleteCategory(cat.id)]))
     }
-    const deletedIds = empty.map(cat => cat.id)
+    const { error, failedIndexes } = summarizeBulkOutcome(results)
+    const deletedIds = empty.filter((_, index) => !failedIndexes.has(index)).map(cat => cat.id)
     const deletedIdSet = new Set(deletedIds)
     if (selected && deletedIdSet.has(selected.id)) setSelected(null)
     setSelectedCategoryIds(prev => prev.filter(id => !deletedIdSet.has(id)))
-    await loadCategories()
+    await refreshAfterWrite()
     if (deletedIds.length) {
       // Undo restores the soft-deactivated categories; any skipped (non-empty) ones are noted in
       // the toast subtitle and stay selected so the user can handle them individually.
@@ -1330,7 +1397,10 @@ export default function Categories() {
           ? `${skipped.length} skipped — still ${skipped.length === 1 ? 'has' : 'have'} transactions`
           : 'Recoverable from the Inactive list',
       })
-    } else if (skipped.length) {
+    }
+    if (error) {
+      setActionNotice({ title: 'Could not delete every selected category', description: error })
+    } else if (!deletedIds.length && skipped.length) {
       setBulkNotice(`${skipped.length} selected categor${skipped.length === 1 ? 'y' : 'ies'} still ${skipped.length === 1 ? 'has' : 'have'} transactions, so nothing was deleted — delete those individually to choose how to handle their transactions.`)
     }
   }
@@ -1339,10 +1409,11 @@ export default function Categories() {
     if (!bulkDeleteToast) return
     const ids = bulkDeleteToast.deletedIds || []
     setBulkDeleteToast(null)
-    for (const id of ids) {
-      await api.reactivateCategory(id)
-    }
-    await loadCategories()
+    const { error } = summarizeBulkOutcome(
+      await Promise.allSettled(ids.map(id => api.reactivateCategory(id)))
+    )
+    if (error) setActionNotice({ title: 'Could not undo the delete', description: error })
+    await refreshAfterWrite()
   }
 
   const parentCategory = selected?.parent_id
@@ -1501,7 +1572,7 @@ export default function Categories() {
               setAddingStarter(true)
               try {
                 const result = await api.generateStarterSet({ include_leaves: true })
-                await loadCategories()
+                await refreshAfterWrite()
                 const added = result?.categories_added || 0
                 setStarterNotice(added > 0
                   ? `Added ${added} starter categor${added === 1 ? 'y' : 'ies'}.`
@@ -1550,7 +1621,7 @@ export default function Categories() {
               }}
             />
             {emptyCleanupCount > 0 ? (
-              <Button variant="secondary" onClick={() => setPendingEmptyCleanup(true)} title="Delete empty groups and categories" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+              <Button variant="secondary" onClick={openEmptyCleanup} title="Delete empty groups and categories" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
                 Delete empty ({emptyCleanupCount})
               </Button>
             ) : null}
@@ -1817,7 +1888,7 @@ export default function Categories() {
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cat.name}</span>
                       </span>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                        <Button size="compact" variant="quiet" onClick={() => handleReactivate(cat.id)} title={`Recover ${cat.name}`}>
+                        <Button size="compact" variant="quiet" onClick={() => handleReactivate(cat)} title={`Recover ${cat.name}`}>
                           Recover
                         </Button>
                         <Button size="compact" variant="quiet" tone="danger" onClick={() => setPendingHardDelete(cat)} title={`Permanently delete ${cat.name}`}>
@@ -2010,7 +2081,7 @@ export default function Categories() {
                               >
                                 <TagGlyph color={tag.color} size={12} />
                                 <span>{tag.name}</span>
-                                <IconButton size="compact" aria-label={`Remove ${tag.name}`} onClick={() => handleToggleCategoryTag(selected.id, tag, false)}>×</IconButton>
+                                <IconButton size="compact" aria-label={`Remove ${tag.name}`} onClick={() => removeCategoryTag(selected.id, tag)}>×</IconButton>
                               </span>
                             ))}
                             {inheritedTags.map(tag => (
@@ -2234,7 +2305,7 @@ export default function Categories() {
           confirmLabel="Delete forever"
           confirmVariant="danger"
           borderColor="color-mix(in srgb, var(--danger) 35%, var(--border))"
-          onConfirm={() => handleHardDelete(pendingHardDelete.id)}
+          onConfirm={() => handleHardDelete(pendingHardDelete)}
           onCancel={() => setPendingHardDelete(null)}
           width="min(520px, 100%)"
         />
@@ -2248,6 +2319,7 @@ export default function Categories() {
           confirmVariant="danger"
           confirmDisabled={emptyCleanupSaving}
           borderColor="color-mix(in srgb, var(--danger) 35%, var(--border))"
+          error={emptyCleanupError}
           onConfirm={runEmptyCleanup}
           onCancel={() => setPendingEmptyCleanup(false)}
           width="min(520px, 100%)"
@@ -2269,8 +2341,8 @@ export default function Categories() {
         </AppConfirmDialog>
       )}
 
-      {moveNotice ? (
-        <AppNoticeDialog title="Could not move category" description={moveNotice} onClose={() => setMoveNotice('')} />
+      {actionNotice ? (
+        <AppNoticeDialog title={actionNotice.title} description={actionNotice.description} onClose={() => setActionNotice(null)} />
       ) : null}
       {bulkNotice ? (
         <AppNoticeDialog title="Bulk action" description={bulkNotice} onClose={() => setBulkNotice('')} />
@@ -2286,12 +2358,13 @@ export default function Categories() {
           preview={deleteDialog.preview}
           categories={deleteReplacementCategories}
           replacementId={deleteReplacementId}
-          onReplacementChange={setDeleteReplacementId}
+          onReplacementChange={id => { setDeleteReplacementId(id); setDeleteError('') }}
           mode={deleteMode}
-          onModeChange={setDeleteMode}
+          onModeChange={mode => { setDeleteMode(mode); setDeleteError('') }}
           onConfirm={confirmDeleteDialog}
           onCancel={closeDeleteDialog}
           saving={deleteSaving}
+          error={deleteError}
         />
       ) : null}
     </div>

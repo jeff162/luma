@@ -26,6 +26,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - A vault that locks partway through connecting a bank, adding a passkey, replacing the vault key or
   replacing connection credentials asks to be unlocked and then finishes, rather than having to start over.
+- A change on the Categories or Recurring page that could not be saved now says so and gives the reason. Many
+  failed with nothing on screen.
 
 ## [0.3.3] - 2026-12-15
 

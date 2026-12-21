@@ -526,12 +526,13 @@ function ResolvedRow({ title, detail, onRestore }) {
 
 // Dismissed findings and answered transfers, together: both are a decision the view stopped asking about,
 // and this is the one place either is taken back.
-export function ResolvedFindingsDialog({ signals, ties, loading, onRestoreSignal, onRestoreTie, onClose }) {
+export function ResolvedFindingsDialog({ signals, ties, loading, error, onRestoreSignal, onRestoreTie, onClose }) {
   return (
     <AppDialog
       title="Resolved findings"
       description="Restore returns a finding to Needs attention."
       onClose={onClose}
+      error={error}
       actions={<Button variant="secondary" onClick={onClose}>Close</Button>}
     >
       {loading ? (

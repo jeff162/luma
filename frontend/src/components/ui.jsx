@@ -688,6 +688,7 @@ export function AppConfirmDialog({
   width,
   borderColor,
   dismissOnBackdrop = false,
+  error = null,
 }) {
   return (
     <AppDialog
@@ -697,6 +698,7 @@ export function AppConfirmDialog({
       width={width}
       borderColor={borderColor}
       dismissOnBackdrop={dismissOnBackdrop}
+      error={error}
       actions={(
         <>
           <Button variant="secondary" onClick={onCancel} disabled={cancelDisabled}>
