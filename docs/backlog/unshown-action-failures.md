@@ -9,7 +9,7 @@ worse, the row keeps showing a change that was never saved. The rule is already 
 does not keep it in the places below.
 
 **Where it stands:** started. The shared controls and the Categories, Recurring, Accounts, Rules and
-Tasks pages are done; the other items are left.
+Tasks pages are done, as are the preference profiles; the other items are left.
 
 **Done when:**
 
@@ -39,10 +39,6 @@ Unless noted, the fix is a page-level `AppNoticeDialog` holding `{ title, descri
 - `AppConfirmDialog` takes an `error`, for a confirm that stays open on failure.
 - Before sending a bulk's requests in parallel, check that the endpoint does not read, change and write back
   shared data; if it does, send them one at a time and still collect every outcome.
-
-**Preference profiles** (`App.jsx`): rename from the chooser and the nav (`handleRenameLocalProfile`),
-delete (`handleDeleteLocalProfile`, whose confirm closes first). The chooser has an `error` prop
-(`localProfileError`); the nav rename takes a notice.
 
 **Import and export:**
 

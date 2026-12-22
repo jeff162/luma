@@ -306,7 +306,7 @@ class BackupFixtureTestCase(unittest.TestCase):
                     "VALUES (?, '2026-04-15', 'provider', -412.5, 1587.5, '2026-04-15 08:00:00')", (a1,))
                 conn.execute("INSERT INTO rule_tag (rule_id, tag_id) VALUES (?, ?)", (rule, tag))
                 # An alerting rule (every alert column away from its default) and the row it caught.
-                conn.execute("UPDATE category_rule SET alert = 1, alert_message = 'Closed card used' WHERE id = ?",
+                conn.execute("UPDATE category_rule SET alert = 1, alert_message = 'Closed card used', trashed_series_json = '{}' WHERE id = ?",
                              (rule,))
                 conn.execute("INSERT INTO rule_alert_hit (rule_id, txn_id) VALUES (?, ?)", (rule, txn))
                 low, high = sorted([a1, a2])

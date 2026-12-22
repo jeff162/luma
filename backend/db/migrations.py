@@ -118,13 +118,14 @@ from backend.db.epochs import RULE_REACH_EPOCH_KEY, bump_epoch
 # v116 adds `data_problem.ticket`. v117 adds `connection.deferred_removals`, the removals a provider reported
 # that a sync has not yet applied. v118 adds `connection.paging_start_cursor`, where an unfinished run of pages
 # began, which a provider whose data changed mid-run is read again from. v119 adds `ingest_followup_owed`, the
-# checks an ingest owes the rows it brought, so one that fails is run again.
+# checks an ingest owes the rows it brought, so one that fails is run again. v120 adds
+# `category_rule.trashed_series_json`, a trashed recurring rule's series, kept for restore.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 119
+CURRENT_VERSION = 120
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports `db.database`
 # and so this module. It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the
@@ -3037,6 +3038,14 @@ def _add_ingest_followup_owed(conn):
             owed_at    TEXT NOT NULL
         )
     """)
+
+
+@migration(120)
+def _add_rule_trashed_series(conn):
+    # Nothing to backfill: the series of a rule already in the trash is gone, and restore starts a new one.
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(category_rule)")}
+    if columns and "trashed_series_json" not in columns:
+        conn.execute("ALTER TABLE category_rule ADD COLUMN trashed_series_json TEXT")
 
 
 def get_db_version(conn) -> int:
