@@ -292,6 +292,29 @@ def report_by_hand(conn, kind: str, *, txn_id: str | None = None, provider_id: s
     return problem_id
 
 
+def _id_and_value(line: str) -> tuple[str, str] | None:
+    """Split a line into the provider's id and the value after it. The value is the last word and the id
+    is everything before the spaces or commas ahead of it, so an id may contain either. A line with no
+    whitespace splits at its first comma. Whitespace at either end, such as a pasted non-breaking space, is
+    ignored. None when there is no value.
+
+    Split with string methods: the pattern `(.+?)[\\s,]+(\\S+)` took time in the square of the line's length
+    on a line with no value, and the text box takes 50,000 characters."""
+    line = line.strip()
+    parts = line.rsplit(None, 1)
+    if len(parts) == 2:
+        head, value = parts
+    else:
+        head, _comma, value = line.partition(",")
+    value = value.lstrip(",")
+    end = len(head)
+    while end and (head[end - 1].isspace() or head[end - 1] == ","):
+        end -= 1
+    if not end or not value:
+        return None
+    return head[:end], value
+
+
 def report_by_ids(conn, kind: str, text: str) -> list[str]:
     """List the transactions named in `text`, one a line: the provider's id, then the right date or amount
     for a kind that has one. Raises naming every line that failed, for the caller to roll back the rest. An
@@ -304,12 +327,12 @@ def report_by_ids(conn, kind: str, text: str) -> list[str]:
         try:
             provider_id, value = line, None
             if kind != KIND_EXTRA:
-                split = re.fullmatch(r"(.+?)[\s,]+(\S+)", line)
+                split = _id_and_value(line)
                 if not split:
                     raise ProblemError("Enter the transaction id and the right date, such as 2026-03-04."
                                        if kind == KIND_DATE else
                                        "Enter the transaction id and the right amount, such as 42.17.")
-                provider_id, value = split.groups()
+                provider_id, value = split
             expected_amount = None
             if kind == KIND_AMOUNT:
                 if not re.fullmatch(r"\d+(\.\d{1,2})?", value):
