@@ -15,24 +15,45 @@ export function useBatchUndo(onAfterUndo) {
   const [undoTarget, setUndoTarget] = useState(null)
   const [undoEdited, setUndoEdited] = useState([])
   const [undoLoading, setUndoLoading] = useState(false)
+  const [undoSaving, setUndoSaving] = useState(false)
+  const [undoError, setUndoError] = useState('')
 
   const openUndo = useCallback(async (batch) => {
     if (!batch?.id) return
     setUndoTarget(batch)
+    setUndoError('')
     setUndoLoading(true)
     setUndoEdited(await api.getBatchEdited(batch.id).catch(() => []))
     setUndoLoading(false)
   }, [])
 
-  const cancel = useCallback(() => { setUndoTarget(null); setUndoEdited([]) }, [])
-
-  const confirmUndo = useCallback(async (force) => {
-    const batch = undoTarget
+  const cancel = useCallback(() => {
+    if (undoSaving) return
     setUndoTarget(null)
     setUndoEdited([])
+  }, [undoSaving])
+
+  // The dialog stays open until the undo is done, so a refusal is shown in it and the import is still
+  // there to cancel. A 409 means rows were edited that the warning did not list (it failed to load, or
+  // they were edited since), so the list is fetched again and the dialog offers "Delete all anyway".
+  const confirmUndo = useCallback(async (force) => {
+    const batch = undoTarget
     if (!batch?.id) return
-    await api.undoBatch(batch.id, force)
-    await onAfterUndo?.(batch)
+    setUndoSaving(true)
+    setUndoError('')
+    try {
+      await api.undoBatch(batch.id, force)
+    } catch (err) {
+      setUndoError(err?.message || 'The import could not be undone.')
+      if (err?.status === 409) setUndoEdited(await api.getBatchEdited(batch.id).catch(() => []))
+      return
+    } finally {
+      setUndoSaving(false)
+    }
+    setUndoTarget(null)
+    setUndoEdited([])
+    // The undo is done; a reload that fails afterwards is not reported as the undo failing.
+    await Promise.resolve(onAfterUndo?.(batch)).catch(() => {})
   }, [undoTarget, onAfterUndo])
 
   const netCount = undoTarget
@@ -45,13 +66,18 @@ export function useBatchUndo(onAfterUndo) {
       description={`This will permanently delete ${netCount} transactions.`}
       onClose={cancel}
       width={480}
+      error={undoError}
       actions={(
         <>
-          <Button variant="secondary" onClick={cancel}>Cancel</Button>
+          <Button variant="secondary" onClick={cancel} disabled={undoSaving}>Cancel</Button>
           {undoLoading ? null : undoEdited.length > 0 ? (
-            <Button variant="danger" onClick={() => confirmUndo(true)}>Delete all anyway</Button>
+            <Button variant="danger" onClick={() => confirmUndo(true)} disabled={undoSaving}>
+              {undoSaving ? 'Deleting…' : 'Delete all anyway'}
+            </Button>
           ) : (
-            <Button variant="danger" onClick={() => confirmUndo(false)}>Delete {netCount} transactions</Button>
+            <Button variant="danger" onClick={() => confirmUndo(false)} disabled={undoSaving}>
+              {undoSaving ? 'Deleting…' : `Delete ${netCount} transactions`}
+            </Button>
           )}
         </>
       )}

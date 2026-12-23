@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { Button, IconButton, SegmentedToggle } from './ui.jsx'
+import { AppNoticeDialog, Button, IconButton, SegmentedToggle } from './ui.jsx'
 import TransientTextInput from './TransientTextInput.jsx'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
 import { api } from '../lib/api.js'
@@ -575,6 +575,7 @@ export default function CategoryImportWorkspace({
   const [sourceMenu, setSourceMenu] = useState(null)
   const [deleteImportedDialog, setDeleteImportedDialog] = useState(null)
   const [deleteImportedSaving, setDeleteImportedSaving] = useState(false)
+  const [actionNotice, setActionNotice] = useState(null)   // { title, description } of an action that failed
   const [floatingGroupDraft, setFloatingGroupDraft] = useState(null)
   const [dragSourceGroupIds, setDragSourceGroupIds] = useState([])
   const [dragSourceLeadId, setDragSourceLeadId] = useState(null)
@@ -837,20 +838,32 @@ export default function CategoryImportWorkspace({
     )) || null
   }
 
+  // Deleted one at a time, so a refusal partway leaves the ones before it deleted: the draft drops just
+  // those, and the categories are reloaded either way.
   async function finishDeleteImportedChild(dialog) {
     const target = dialog || deleteImportedDialog
     if (!target?.items?.length) return
     setDeleteImportedSaving(true)
+    const removedIds = []
     try {
       for (const item of target.items) {
         if (item.liveCategoryId) {
           await api.deleteCategory(item.liveCategoryId)
         }
+        removedIds.push(item.childId)
       }
-      await reloadCategories()
-      onCategoriesChanged?.()
+    } catch (err) {
+      setActionNotice({
+        title: `Could not delete "${target.items[removedIds.length].childName}"`,
+        description: err?.message || 'Something went wrong.',
+      })
+    }
+    // The deletes have been answered by now, so a reload that fails is not reported as one failing.
+    await reloadCategories().catch(() => {})
+    onCategoriesChanged?.()
+    if (removedIds.length) {
+      const childIds = new Set(removedIds)
       applySnapshotChange(next => {
-        const childIds = new Set(target.items.map(item => item.childId))
         for (const sectionType of ['income', 'expense']) {
           for (const group of next.tree[sectionType] || []) {
             const removedChildren = (group.children || []).filter(child => childIds.has(child.id))
@@ -866,12 +879,13 @@ export default function CategoryImportWorkspace({
         }
         next.selectedNodeId = null
       })
-      setSelectedBucketCategoryIds([])
+      setSelectedBucketCategoryIds(prev => (
+        removedIds.length === target.items.length ? [] : prev.filter(id => !childIds.has(id))
+      ))
       setBucketSelectionAnchor(null)
-      setDeleteImportedDialog(null)
-    } finally {
-      setDeleteImportedSaving(false)
     }
+    setDeleteImportedDialog(null)
+    setDeleteImportedSaving(false)
   }
 
   async function handleDeleteImportedChild(group, child) {
@@ -900,8 +914,13 @@ export default function CategoryImportWorkspace({
         previewItems.push({ ...item, preview: { txn_count: 0 } })
         continue
       }
-      const preview = await api.getCategoryDeletePreview(item.liveCategoryId)
-      previewItems.push({ ...item, preview })
+      try {
+        const preview = await api.getCategoryDeletePreview(item.liveCategoryId)
+        previewItems.push({ ...item, preview })
+      } catch (err) {
+        setActionNotice({ title: `Could not delete "${item.childName}"`, description: err?.message || 'Something went wrong.' })
+        return
+      }
     }
 
     const impactedItems = previewItems.filter(item => (item.preview?.txn_count || 0) > 0)
@@ -1820,6 +1839,14 @@ export default function CategoryImportWorkspace({
               </div>
             </div>
           </div>
+        ) : null}
+        {actionNotice ? (
+          <AppNoticeDialog
+            title={actionNotice.title}
+            description={actionNotice.description}
+            zIndex={1400}
+            onClose={() => setActionNotice(null)}
+          />
         ) : null}
       </div>
     </div>

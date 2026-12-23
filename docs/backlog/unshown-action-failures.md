@@ -8,8 +8,9 @@ worse, the row keeps showing a change that was never saved. The rule is already 
 (`ui-patterns.md` → *Loading and feedback*, "A result goes where it is guaranteed to be seen"); the code
 does not keep it in the places below.
 
-**Where it stands:** started. The shared controls and the Categories, Recurring, Accounts, Rules and
-Tasks pages are done, as are the preference profiles; the other items are left.
+**Where it stands:** started. The shared controls, the Categories, Recurring, Accounts, Rules and
+Tasks pages, the preference profiles and the import and export items are done; the items under
+*Elsewhere* are left.
 
 **Done when:**
 
@@ -39,16 +40,6 @@ Unless noted, the fix is a page-level `AppNoticeDialog` holding `{ title, descri
 - `AppConfirmDialog` takes an `error`, for a confirm that stays open on failure.
 - Before sending a bulk's requests in parallel, check that the endpoint does not read, change and write back
   shared data; if it does, send them one at a time and still collect every outcome.
-
-**Import and export:**
-
-- Undo-import dialog (`useBatchUndo.jsx` `confirmUndo`): closes first, the import stays.
-- Import detail storage (`ImportDetailStorageDialog.jsx`): `askToClear` swallows the preview failure;
-  `confirmClear` does not catch. Use the dialog's `error`.
-- Watched folders (`WatchedFoldersPanel.jsx`): Import (`openInImportFlow`) unhandled. "Check now"
-  swallows on purpose, but a refused request never reaches the status it relies on.
-- Imported-category workspace delete (`CategoryImportWorkspace.jsx` `handleDeleteImportedChild`,
-  `finishDeleteImportedChild`).
 
 **Elsewhere:**
 

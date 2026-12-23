@@ -60,7 +60,7 @@ export default function WatchedFoldersPanel({ onOpenFile, onImported, onSourcesC
   const [status, setStatus] = useState(null)
   const [scanning, setScanning] = useState(false)
   const [opening, setOpening] = useState('')
-  const [dismissFailure, setDismissFailure] = useState(null)
+  const [actionNotice, setActionNotice] = useState(null)   // { title, description } of an action that failed
   // `null` means "follow the count": the card opens itself when something is waiting and stays shut when
   // nothing is, without a first visit having to be told. A click is an answer about this visit and holds
   // against a later refresh that changes the count.
@@ -111,21 +111,34 @@ export default function WatchedFoldersPanel({ onOpenFile, onImported, onSourcesC
     return () => { live = false }
   }, [refresh])
 
+  function reportFailure(title, error) {
+    setActionNotice({ title, description: error?.message || 'Something went wrong.' })
+  }
+
+  // What a scan finds wrong with a folder or a file, it records in the status below. A refused request
+  // (a restore waiting to be finished, a server error) records nothing there, so it takes the notice.
   async function checkNow() {
     setScanning(true)
     try {
       const result = await api.scanWatchedFolders()
       if (result?.sources?.some(source => source.imported)) onImported?.()
-    } catch { /* the status below is the report; a failed scan leaves the last one on screen */ }
+    } catch (error) {
+      reportFailure('Could not check the watched folders', error)
+    }
     await refresh({ scanned: true })
     setScanning(false)
   }
 
+  // A file that cannot be read back has usually been dealt with since the list was read, so the list is
+  // read again.
   async function openInImportFlow(file) {
     setOpening(file.id)
     try {
       const blob = await api.getWatchedFile(file.id)
       await onOpenFile?.(new File([blob], file.filename, { type: blob.type }), file.profile_id)
+    } catch (error) {
+      reportFailure(`Could not open ${file.filename}`, error)
+      await refresh()
     } finally {
       setOpening('')
     }
@@ -135,7 +148,7 @@ export default function WatchedFoldersPanel({ onOpenFile, onImported, onSourcesC
     try {
       await api.dismissWatchedFile(file.id)
     } catch (error) {
-      setDismissFailure({ filename: file.filename, error })
+      reportFailure(`Could not dismiss ${file.filename}`, error)
     }
     await refresh()
   }
@@ -151,11 +164,11 @@ export default function WatchedFoldersPanel({ onOpenFile, onImported, onSourcesC
 
   return (
     <Card style={{ padding: 16, display: 'grid', gap: 10, marginBottom: 20 }}>
-      {dismissFailure ? (
+      {actionNotice ? (
         <AppNoticeDialog
-          title={`Could not dismiss ${dismissFailure.filename}`}
-          description={dismissFailure.error?.message || 'Something went wrong.'}
-          onClose={() => setDismissFailure(null)}
+          title={actionNotice.title}
+          description={actionNotice.description}
+          onClose={() => setActionNotice(null)}
         />
       ) : null}
       {/* The action sits against the title rather than against the card's far edge: pushed right by a

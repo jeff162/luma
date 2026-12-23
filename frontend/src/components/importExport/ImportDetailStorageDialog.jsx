@@ -132,6 +132,8 @@ export function ImportDetailStorageDialog({ onClose, onChanged }) {
   const [collapsed, setCollapsed] = useState(() => new Set())
   const [preview, setPreview] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [previewError, setPreviewError] = useState('')   // why the confirmation could not be opened
+  const [clearError, setClearError] = useState('')       // why the clear failed, shown in the confirmation
 
   // The cards and sources are read here rather than handed in, so the screen groups imports exactly as
   // the history does without the page that opens it having to hold the history.
@@ -192,20 +194,31 @@ export function ImportDetailStorageDialog({ onClose, onChanged }) {
   })
 
   const askToClear = async () => {
-    const result = await api.previewBatchDetailClearing([...selected]).catch(() => null)
-    if (result?.cards) setPreview(result)
+    setPreviewError('')
+    setClearError('')
+    try {
+      const result = await api.previewBatchDetailClearing([...selected])
+      if (result?.cards) setPreview(result)
+    } catch (err) {
+      setPreviewError(err?.message || 'What clearing would remove could not be worked out.')
+    }
   }
+  // The space is given back after the clear is saved, so a failure there can follow a clear that went
+  // through: a failure reloads too, to show what is stored now.
   const confirmClear = async () => {
     setBusy(true)
+    setClearError('')
     try {
       await api.clearBatchDetail([...selected])
       setPreview(null)
       setSelected(new Set())
-      await load()
-      onChanged?.()
+    } catch (err) {
+      setClearError(err?.message || 'The detail could not be cleared.')
     } finally {
       setBusy(false)
     }
+    await load()
+    onChanged?.()
   }
 
   return (
@@ -213,6 +226,7 @@ export function ImportDetailStorageDialog({ onClose, onChanged }) {
       title="Free space from duplicate transaction entries"
       onClose={onClose}
       width={760}
+      error={previewError}
       actions={(
         <>
           <Button variant="secondary" onClick={onClose}>Close</Button>
@@ -351,6 +365,7 @@ export function ImportDetailStorageDialog({ onClose, onChanged }) {
         <ClearConfirm
           preview={preview}
           busy={busy}
+          error={clearError}
           onConfirm={confirmClear}
           onCancel={() => setPreview(null)}
         />
@@ -362,7 +377,7 @@ export function ImportDetailStorageDialog({ onClose, onChanged }) {
 // What the clear will do, as separate sentences rather than one clause each: the halves answer different
 // questions ("what is lost?" and "what stays?") and the reassuring one goes last, where it is read,
 // rather than first where it is skimmed on the way to the button.
-function ClearConfirm({ preview, busy, onConfirm, onCancel }) {
+function ClearConfirm({ preview, busy, error, onConfirm, onCancel }) {
   const lines = [
     `The detail stored by ${plural(preview.cards, 'import')} will be cleared, freeing ${formatBytes(preview.bytes)}.`,
     preview.report_rows > 0
@@ -389,6 +404,7 @@ function ClearConfirm({ preview, busy, onConfirm, onCancel }) {
       confirmVariant="danger"
       confirmDisabled={busy}
       cancelDisabled={busy}
+      error={error}
       onConfirm={onConfirm}
       onCancel={onCancel}
     >
