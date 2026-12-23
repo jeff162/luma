@@ -143,8 +143,14 @@ jobs:
       - name: Install pip-audit
         run: python -m pip install pip-audit==2.10.1
 
+      # CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9) is skipped while Pillow has no fixed release: it is a crash
+      # in ImageMath's integer divide, which Luma never imports. The skip holds only at 13.0.0, so the
+      # bump to a fixed Pillow fails here until the skip and this check are removed.
       - name: Audit Python packages
-        run: pip-audit -r backend/requirements.txt -r backend/requirements-build.txt
+        run: |
+          grep -qx 'Pillow==13.0.0' backend/requirements.txt || {
+            echo "::error::Pillow is no longer 13.0.0: remove the CVE-2026-137940 skip from this step"; exit 1; }
+          pip-audit -r backend/requirements.txt -r backend/requirements-build.txt --ignore-vuln CVE-2026-137940
 
       - name: Audit npm packages
         working-directory: frontend
