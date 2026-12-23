@@ -27,7 +27,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A vault that locks partway through connecting a bank, adding a passkey, replacing the vault key or
   replacing connection credentials asks to be unlocked and then finishes, rather than having to start over.
 - A change on the Accounts, Categories, Recurring, Rules or Tasks page, or to a user profile, that could not be
-  saved now says so and gives the reason. Many failed with nothing on screen.
+  saved now says so and gives the reason. Many failed with nothing on screen. So do undoing an import,
+  clearing stored import detail, the watched folders' actions and deleting an imported category.
 - Editing a recurring rule so that it merges into another rule no longer loses its recurring series.
 - Restoring a deleted rule from the trash, or undoing a change while reviewing rule suggestions, no longer
   resets its recurring series to monthly or loses the series' name and the transactions removed from it.
