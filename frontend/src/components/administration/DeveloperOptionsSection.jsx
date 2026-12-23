@@ -134,6 +134,7 @@ export default function DeveloperOptionsSection({ authEnabled }) {
     const currentId = currentUser?.id
     const ordered = [...ids.filter(id => id !== currentId), ...ids.filter(id => id === currentId)]
     for (const id of ordered) {
+      // eslint-disable-next-line luma/no-silent-write-failure -- a partial reset still reloads, as the comment above says
       await api.deleteIdentity(id).catch(() => { })
     }
   }

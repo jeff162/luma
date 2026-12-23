@@ -2660,6 +2660,7 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
         if (profile) {
           const nextColumnMap = { ...(profile.column_map || {}) }
           delete nextColumnMap.rule_suggestion_review
+          // eslint-disable-next-line luma/no-silent-write-failure -- clean-up after an undo that has already succeeded
           api.updateImportProfile(batch.profile_id, { column_map: nextColumnMap })
             .then(() => api.getImportProfiles().then(setProfiles))
             .catch(() => { })
@@ -2998,13 +2999,16 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
                   setAddingStarterCats(true)
                   try {
                     await api.generateStarterSet({ include_leaves: true })
-                    await reloadCategories()
-                    setStarterPromptDismissed(true)
-                  } catch {
-                    // Leave the prompt up so the user can retry.
-                  } finally {
+                  } catch (error) {
+                    // The prompt stays up, so the user can retry.
+                    setNoticeDialog({ title: 'Could not add the starter categories', description: error?.message || 'Something went wrong.' })
                     setAddingStarterCats(false)
+                    return
                   }
+                  setStarterPromptDismissed(true)
+                  setAddingStarterCats(false)
+                  // The categories are saved; a failed reload is not reported as the add failing.
+                  await reloadCategories().catch(() => {})
                 }}
               >
                 {addingStarterCats ? 'Adding…' : 'Add starter categories'}

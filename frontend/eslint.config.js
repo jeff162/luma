@@ -17,6 +17,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import jsdoc from 'eslint-plugin-jsdoc'
 import jsxA11y from 'eslint-plugin-jsx-a11y'
 import globals from 'globals'
+import noSilentWriteFailure from './eslint-rules/no-silent-write-failure.js'
 
 // Transaction writes that change derived counts must route through `txnMutations` so the Tasks
 // badge / future invalidations fire automatically — calling these `api.*` methods directly is how
@@ -104,6 +105,7 @@ export default [
       'react-refresh': reactRefresh,
       'jsx-a11y': jsxA11y,
       jsdoc,
+      luma: { rules: { 'no-silent-write-failure': noSilentWriteFailure } },
     },
     rules: {
       // Kept from the previous .eslintrc so we don't lose the original intent.
@@ -164,6 +166,9 @@ export default [
       // See the txnMutation / preference / filter-date restriction lists defined above this config.
       'no-restricted-properties': ['error', ...txnMutationRestrictions, ...preferencePersistenceRestrictions, ...filterDateRestrictions],
       'no-restricted-syntax': ['error', ...viewportUnitRestrictions],
+
+      // A write whose failure is swallowed; see the rule's header.
+      'luma/no-silent-write-failure': 'error',
     },
   },
   {

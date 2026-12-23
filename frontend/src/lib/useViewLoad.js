@@ -71,6 +71,7 @@ export function useViewLoad(load, { active = true, view }) {
 // Never awaited and never retried: a note that cannot be sent is dropped, so a broken endpoint cannot hold
 // up the view or multiply its own failures.
 function noteFailure(view, error, recovered) {
+  // eslint-disable-next-line luma/no-silent-write-failure -- dropped by design, as the comment above says
   api.logClientLoadFailure({
     view,
     path: typeof error?.path === 'string' ? error.path.slice(0, 300) : null,

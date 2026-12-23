@@ -21,6 +21,7 @@ export function useErrorLog(enabled) {
       setError('')
       // Having been shown is what acknowledging means, so it is done here rather than on a button. Through the
       // count read with these entries, not the latest: an error logged since stays unseen.
+      // eslint-disable-next-line luma/no-silent-write-failure -- the entries stay counted as unseen until the next visit
       if (result?.unacknowledged > 0) api.acknowledgeErrorLog(result.recorded).catch(() => { })
     } catch (err) {
       setError(err?.message || 'The error log could not be read.')

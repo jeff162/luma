@@ -101,6 +101,7 @@ export default function WatchedFoldersPanel({ onOpenFile, onImported, onSourcesC
     // safe to fire on every visit; the status read that follows costs nothing either way.
     let live = true
     let scanned = false
+    // eslint-disable-next-line luma/no-silent-write-failure -- the page-entry scan; the panel's status read shows the folders' state
     api.autoScanWatchedFolders()
       .then(result => {
         scanned = !result?.skipped

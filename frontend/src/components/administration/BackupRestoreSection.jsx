@@ -395,6 +395,7 @@ export default function BackupRestoreSection() {
     } catch (e) {
       // Made but not saved, so its history entry names a file that does not exist.
       const backupId = e.headers?.get('X-Backup-Id')
+      // eslint-disable-next-line luma/no-silent-write-failure -- clean-up inside a failure that is reported just below
       if (backupId) await api.trashBackupHistoryEntry(backupId).catch(() => { })
       setBackupMsg(backupId
         ? `❌ The backup could not be saved: ${e.message || 'the file could not be written'}`

@@ -239,6 +239,7 @@ export default function Tasks() {
         if (!visitRecorded.current) {
           visitRecorded.current = true
           setSince(r?.visited_at || null)
+          // eslint-disable-next-line luma/no-silent-write-failure -- a missed visit only leaves tasks marked new
           api.markTasksVisited().catch(() => { })
         }
       })

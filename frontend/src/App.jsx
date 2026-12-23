@@ -13,6 +13,7 @@ import { NavAttentionDot, NavTaskBadge } from './components/NavTaskAttention.jsx
 import { useNavTaskAttention } from './lib/navTaskAttention.js'
 import AuthScreen from './components/AuthScreen.jsx'
 import { api, SESSION_LOST_EVENT, signalDataMutated } from './lib/api.js'
+import UncaughtFailureNotice from './components/UncaughtFailureNotice.jsx'
 import { useOnForeground } from './lib/useOnForeground.js'
 import { useLedgerEpochTracker } from './lib/ledgerEpoch.js'
 import SoleVaultMemberWarning from './components/SoleVaultMemberWarning.jsx'
@@ -1272,6 +1273,7 @@ function BackgroundCatchUp() {
       signalDataMutated()
       // Last, and not awaited: filling a stale cache can take seconds, and nothing above should wait for it.
       // A page asking for the same cache meanwhile waits on this fill rather than starting its own.
+      // eslint-disable-next-line luma/no-silent-write-failure -- cache warming; a page that needs the cache fills it itself
       api.warmDerivedCaches({ ruleReach: ruleReachRef.current }, { suppressMutationSignal: true }).catch(() => {})
     })().finally(() => { runningRef.current = null })
     return runningRef.current
@@ -1365,7 +1367,7 @@ export default function App() {
   const [navProfileMenu, setNavProfileMenu] = useState(null)
   const [navProfileEditing, setNavProfileEditing] = useState(false)
   const [navProfileDraft, setNavProfileDraft] = useState('')
-  const [navProfileNotice, setNavProfileNotice] = useState(null)   // { title, description } of a rename that failed
+  const [navProfileNotice, setNavProfileNotice] = useState(null)   // { title, description } of a profile rename or sign-out that failed
   const [startupRouteApplied, setStartupRouteApplied] = useState(false)
   const [bootPreferences, setBootPreferences] = useState(null)
   const [bootPreferenceSubjectId, setBootPreferenceSubjectId] = useState('')
@@ -1578,6 +1580,7 @@ export default function App() {
       if (savedStartupRouteRef.current === route) return
       if (!savedStartupRouteRef.current && route === '/') return
     }
+    // eslint-disable-next-line luma/no-silent-write-failure -- a landing page not remembered costs only the next start's route
     api.saveUserPreference(STARTUP_ROUTE_PREFERENCE_KEY, route)
       .then(() => {
         savedStartupRouteRef.current = route
@@ -1668,8 +1671,17 @@ export default function App() {
     setNavProfileMenu({ x: event.clientX, y: event.clientY })
   }
 
+  // A failed sign-out keeps the user signed in, which is what the server still holds.
   async function handleLogout() {
-    await api.logout().catch(() => { })
+    try {
+      await api.logout()
+    } catch (error) {
+      // A session the server no longer has is already signed out.
+      if (error?.status !== 401) {
+        setNavProfileNotice({ title: 'Could not sign out', description: error?.message || 'Something went wrong.' })
+        return
+      }
+    }
     setCurrentUser(null)
   }
 
@@ -1791,10 +1803,12 @@ export default function App() {
       // Persist the welcome screen's "skip first-use hints" choice against the brand-new identity (the
       // session is now set), before the app mounts the preferences provider and navigates.
       if (setup?.disableHints) {
+        // eslint-disable-next-line luma/no-silent-write-failure -- stopping setup over a hints choice would be worse than showing the hints
         await api.saveUserPreference(HELP_HINTS_ENABLED_PREF_KEY, false).catch(() => { })
       }
       // Before the profile activates, so the load-time check that follows activation already sees it on.
       if (setup?.checkForUpdates) {
+        // eslint-disable-next-line luma/no-silent-write-failure -- stopping setup over it would be worse; the choice is in Settings
         await api.setUpdateCheckEnabled(true).catch(() => { })
       }
       if (loadDemo) {
@@ -1961,6 +1975,7 @@ export default function App() {
   if (authEnabled && !currentUser) {
     return (
       <AppErrorBoundary>
+        <UncaughtFailureNotice />
         <AuthScreen
           needsBootstrap={needsBootstrap}
           passwordPolicy={passwordPolicy}
@@ -1984,6 +1999,7 @@ export default function App() {
   if (!authEnabled && !activeLocalProfile) {
     return (
       <AppErrorBoundary>
+        <UncaughtFailureNotice />
         <LocalPreferenceProfileScreen
           profiles={localProfiles}
           creating={creatingLocalProfile}
@@ -2079,6 +2095,7 @@ export default function App() {
                                 />
                               ) : null}
                               {appStopped ? <BackendStoppedDialog /> : null}
+                              <UncaughtFailureNotice />
                               {pendingDemoClear ? (
                                 <AppConfirmDialog
                                   title="Clear demo data?"

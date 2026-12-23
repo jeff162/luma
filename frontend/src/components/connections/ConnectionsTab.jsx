@@ -858,6 +858,7 @@ export default function ConnectionsTab({ onShowHistory }) {
           // from here. Best effort: the log is a diagnostic, and failing to write it is not the user's
           // problem on top of the connect that already failed.
           if (err) {
+            // eslint-disable-next-line luma/no-silent-write-failure -- a diagnostic, as the comment above says
             api.reportPlaidLinkError({
               connectionId: repairConnection?.id || null,
               institutionName: metadata?.institution?.name || null,

@@ -304,9 +304,17 @@ scroll behavior and first-paint placement belong to the shared control, not to p
   (`AppNoticeDialog`). A spot that may have scrolled out of view tells the user nothing. A failure the
   user would not expect takes the notice. In a dialog the pinned place is its `error` or `status`, which
   render above the actions (`DialogOutcome`). A follow-up question an action raises, such as "merge into
-  the existing rule?", is held to the same rule. *(not yet built: [unshown-action-failures](backlog/unshown-action-failures.md))*
+  the existing rule?", is held to the same rule.
+- **A failed write reloads; a failed reload is not a failed write.** A write that saves several rows can
+  fail with some of them written, so a failure reloads to show what was saved. The reload after a write is
+  caught on its own, so its failure is not reported as the write failing.
+- **A failure nothing catches still shows** (`UncaughtFailureNotice`), as a generic notice that cannot say
+  what to do, so it is a backstop and not the place to report. `luma/no-silent-write-failure` flags an empty
+  handler on a write; a failure that is right to ignore is suppressed at the site with its reason.
 - **A bulk action reports partial success as partial** (`Promise.allSettled` with
-  `summarizeBulkOutcome`). Rows that failed stay selected and the reload runs regardless.
+  `summarizeBulkOutcome`). Rows that failed stay selected and the reload runs regardless. Before sending
+  its requests in parallel, check that the endpoint does not read, change and write back shared data; if it
+  does, send them one at a time and still collect every outcome.
 
 ## Status, badges and timestamps
 
