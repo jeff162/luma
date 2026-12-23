@@ -1838,7 +1838,7 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
   const [topCatRows, setTopCatRows] = useState([])
   const [spendingViewBy, setSpendingViewBy] = useUserPreference(DASHBOARD_SPENDING_VIEW_BY_PREF_KEY, SPENDING_VIEW_BY_GROUP)
   // `setTagReports` returns the save promise, which rejects when the save fails. The preference store has
-  // already put the list back by then, so a caller only has to say so (`tagReportFailure`).
+  // already put the list back by then, so a caller only has to say so (`actionFailure`).
   const [storedTagReports, setStoredTagReports] = useUserPreference(DASHBOARD_TAG_REPORTS_PREF_KEY, [])
   const tagReports = Array.isArray(storedTagReports) ? storedTagReports : []
   const setTagReports = useCallback(async nextOrUpdater => {
@@ -1848,7 +1848,8 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
     })
     if (!saved) throw new Error('The tag report could not be saved.')
   }, [setStoredTagReports])
-  const [tagReportFailure, setTagReportFailure] = useState(null)  // { title, error }
+  // An action with nothing else on screen to report in: a tag-report save, or a drill whose load failed.
+  const [actionFailure, setActionFailure] = useState(null)  // { title, error }
   // Transient (display-without-save) tag report lives only in session state, so it
   // disappears when the user switches to anything else and never persists.
   const [transientTagReport, setTransientTagReport] = useState(null)
@@ -2610,16 +2611,19 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
     const groupId = group.group_id ?? group.payload?.group_id
     const groupRow = groupRows.find(r => r.group_id === groupId) || group
     setDrillLoading(true)
-    // Selecting the group keys the paged group-transaction list (usePagedTransactions), which fetches on
-    // its own; here we only need the category breakdown that the pie/list render from.
-    setSelectedGroup(groupRow)
-    // `finally`, so a failure propagates exactly as it did before — the spinner is the only thing this
-    // changes. `setLevel` not having run is what leaves the view where it started.
+    // The group is selected only once its breakdown has loaded, so a failed drill leaves the view, the
+    // crumbs included, where it started. Selecting it also keys the paged group-transaction list
+    // (usePagedTransactions), which fetches on its own.
     try {
       const isLatest = beginGroupCategories()
       const rows = await api.getCategoryTotalsInGroup(null, groupId, accountId || undefined, dateStart, dateEnd, ownerIds, tagIds, summaryFilters)
-      if (isLatest()) setCatRows(rows)
-      setLevel('categories')
+      if (isLatest()) {
+        setSelectedGroup(groupRow)
+        setCatRows(rows)
+        setLevel('categories')
+      }
+    } catch (error) {
+      setActionFailure({ title: `Could not open “${groupRow.group_name}”`, error })
     } finally {
       setDrillLoading(false)
     }
@@ -2692,7 +2696,7 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
     const groupRow = cmpGroupsA.find(r => r.group_id === groupId) ||
       cmpGroupsB.find(r => r.group_id === groupId) || group
     setDrillLoading(true)
-    setCmpGroup(groupRow)
+    // Selected only once both periods have loaded, for the reason `drillToCategories` gives.
     try {
       const isLatest = beginCompareCategories()
       const [a, b] = await Promise.all([
@@ -2700,10 +2704,13 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
         fetchPeriodCatTotals(periodB, groupId, accountId, tagIds, ownerIds, summaryFilters),
       ])
       if (isLatest()) {
+        setCmpGroup(groupRow)
         setCmpCatsA(a)
         setCmpCatsB(b)
+        setCmpLevel('categories')
       }
-      setCmpLevel('categories')
+    } catch (error) {
+      setActionFailure({ title: `Could not open “${groupRow.group_name}”`, error })
     } finally {
       setDrillLoading(false)
     }
@@ -2805,7 +2812,7 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
     return setTagReports(next).then(() => {
       setTransientTagReport(null)
       setSpendingViewBy(`${TAG_REPORT_PREFIX}${id}`)
-    }, error => setTagReportFailure({ title: `Could not save “${name}”`, error }))
+    }, error => setActionFailure({ title: `Could not save “${name}”`, error }))
   }
 
   function handleDisplayTagReportTransient(tagIds) {
@@ -2818,7 +2825,7 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
     const cleaned = String(newName || '').trim()
     if (!cleaned) return
     setTagReports(savedTagReports.map(r => r.id === id ? { ...r, name: cleaned } : r))
-      .catch(error => setTagReportFailure({ title: 'Could not rename the tag report', error }))
+      .catch(error => setActionFailure({ title: 'Could not rename the tag report', error }))
   }
 
   // A deliberate rebuild resets the missing-tags suppression: it dismissed the old tag set's gaps, not
@@ -2828,12 +2835,12 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
       if (r.id !== id) return r
       const { dismissedMissingWarning: _dismissed, ...rest } = r
       return { ...rest, tagIds }
-    })).catch(error => setTagReportFailure({ title: 'Could not save the tag report’s tags', error }))
+    })).catch(error => setActionFailure({ title: 'Could not save the tag report’s tags', error }))
   }
 
   function handleDeleteTagReport(id) {
     setTagReports(savedTagReports.filter(r => r.id !== id))
-      .catch(error => setTagReportFailure({ title: 'Could not delete the tag report', error }))
+      .catch(error => setActionFailure({ title: 'Could not delete the tag report', error }))
     if (spendingViewBy === `${TAG_REPORT_PREFIX}${id}`) {
       setSpendingViewBy(SPENDING_VIEW_BY_GROUP)
     }
@@ -2841,7 +2848,7 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
 
   function handleDismissMissingWarning(id) {
     setTagReports(savedTagReports.map(r => r.id === id ? { ...r, dismissedMissingWarning: true } : r))
-      .catch(error => setTagReportFailure({ title: 'Could not dismiss the warning', error }))
+      .catch(error => setActionFailure({ title: 'Could not dismiss the warning', error }))
   }
 
 
@@ -3726,11 +3733,11 @@ function FlowDashboard({ header, mode, setMode, activeFrame, effectiveDate, date
           />
         )
       })()}
-      {tagReportFailure && (
+      {actionFailure && (
         <AppNoticeDialog
-          title={tagReportFailure.title}
-          description={tagReportFailure.error?.message || 'Something went wrong.'}
-          onClose={() => setTagReportFailure(null)}
+          title={actionFailure.title}
+          description={actionFailure.error?.message || 'Something went wrong.'}
+          onClose={() => setActionFailure(null)}
         />
       )}
       {missingTagsToastReportId && (() => {

@@ -619,11 +619,20 @@ export function TransactionMarkersCell({ txn, onUpdateNote, onUpdateTags, onUpda
   const linkMarkerOpens = Boolean(txn.purchase) || (pairings.length > 0 && Boolean(onOpenDetail))
   // The row carries only enough of the other side to name it, so the whole transaction is fetched to open
   // it — the detail panel needs a real row, as it does from every other way in.
+  // A failure is a notice because the click has nothing else on screen to report in.
   async function openLinkedTransaction(otherId) {
-    const resp = await api.getTransactions({ ids: otherId, limit: 1 })
-    const other = resp?.transactions?.[0]
+    let other
+    try {
+      const resp = await api.getTransactions({ ids: otherId, limit: 1 })
+      other = resp?.transactions?.[0]
+    } catch (error) {
+      setLinkedOpenFailure(error?.message || 'Something went wrong.')
+      return
+    }
     if (other) onOpenDetail?.(other)
+    else setLinkedOpenFailure('The linked transaction was not found. It may be in the trash.')
   }
+  const [linkedOpenFailure, setLinkedOpenFailure] = useState('')
   // Which reimbursement's editor is open, by link id — a row may have a share in several, so a boolean
   // could not say which one the click was about.
   const [editingReimbursement, setEditingReimbursement] = useState(null)
@@ -965,6 +974,14 @@ export function TransactionMarkersCell({ txn, onUpdateNote, onUpdateTags, onUpda
                 : doc)))
             }}
           />
+        ) : null}
+        {linkedOpenFailure ? createPortal(
+          <AppNoticeDialog
+            title="Could not open the linked transaction"
+            description={linkedOpenFailure}
+            onClose={() => setLinkedOpenFailure('')}
+          />,
+          document.body,
         ) : null}
         {editingPurchase ? (
           /* Owned here rather than threaded down from a row-actions controller, the way the document
