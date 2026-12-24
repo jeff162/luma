@@ -144,10 +144,10 @@ open_in_terminal() {
   #  WSL detection
   if grep -qi microsoft /proc/version 2>/dev/null; then
     if command -v wt.exe >/dev/null 2>&1; then
-      wt.exe -w 0 new-tab --title "$title" wsl.exe bash -lc "\"$script_path\"" \
-        || wt.exe new-tab --title "$title" wsl.exe bash -lc "\"$script_path\""
+      wt.exe -w 0 new-tab --title "$title" wsl.exe -d Ubuntu bash -lc "\"$script_path\"" \
+        || wt.exe new-tab --title "$title" wsl.exe -d Ubuntu bash -lc "\"$script_path\""
     else
-      cmd.exe /c start "" wt.exe new-tab --title "$title" wsl.exe bash -ic "\"$script_path\""
+      cmd.exe /c start "" wt.exe new-tab --title "$title" wsl.exe -d Ubuntu bash -ic "\"$script_path\""
     fi
     return 0
   fi
