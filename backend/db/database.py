@@ -1702,9 +1702,8 @@ def init_db(db_path: str | None = None):
                 WHERE amazon_account_id IS NOT NULL;
         """)
 
-        _seed_default_categories(conn)
-
         if is_fresh_db:
+            _seed_default_categories(conn)
             _alphabetize_top_level_category_groups(conn)
             set_db_version(conn, CURRENT_VERSION)
             # A new database holds no transactions, so the duplicate matcher has nothing to re-examine:
@@ -1716,6 +1715,7 @@ def init_db(db_path: str | None = None):
             stamp_detection_version(conn)
             log_info(f"[db] created new database at schema version {CURRENT_VERSION}", keep_in_file=True)
         else:
+            _ensure_system_groups(conn)
             # Advance an existing database in place. init_db's schema is all `CREATE TABLE IF NOT
             # EXISTS`, so structural changes belong in registered migrations, which run here.
             migrated_from = get_db_version(conn)
@@ -1913,15 +1913,35 @@ def _create_document_search_index(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO document_fts (document_fts) VALUES ('rebuild')")
 
 
-def _seed_default_categories(conn: sqlite3.Connection, *, include_leaves: bool = False):
-    # Seeding model: the top-level reporting groups (plus the system Unassigned group) are seeded for
-    # every tenant so the import "Group Imported Categories" workspace always has visible buckets to
-    # drop imported labels into — even for a user who brings their own categories and never wants ours.
-    # The starter *leaf* categories are an explicit opt-in (include_leaves=True), used by the onboarding
-    # "Add starter categories" action, its Categories-page equivalent, and the demo dataset. Keeping
-    # leaves opt-in means a bring-your-own user's tree stays free of categories they didn't choose, and
-    # — since the built-in rules target these leaves by name — no data-mutating starter rules can exist
-    # for them either.
+# The starter tree: each top-level group, its type, and the leaves offered under it. A leaf's name differs
+# from every group's ("Medical Services", not "Medical"), so rule suggestions and pickers are not ambiguous.
+_STARTER_CATEGORIES = (
+    ("Income", "income", (
+        "Salary", "Freelance", "Gifts Received", "Investment", "Refund", "Interest Income", "Other Income")),
+    ("Finance", "expense", ("Fees & Charges", "ATM Fees")),
+    ("Food & Drink", "expense", ("Alcohol", "Coffee & Drinks", "Dining Out", "Groceries", "Take-out")),
+    ("Gifts & Donations", "expense", ("Charity", "Charity (non-deductible)", "Gifts Given")),
+    ("Health & Fitness", "expense", ("Fitness Classes", "Gym Membership")),
+    ("Household", "expense", (
+        "Home Improvement", "Home Insurance", "Home Repairs", "Property Tax", "Rent & Mortgage",
+        "Household Supplies")),
+    ("Medical", "expense", ("Doctor", "Medical Services", "Dental", "Pharmacy", "Vision")),
+    ("Miscellaneous", "expense", ("Other",)),
+    ("Shopping", "expense", ("Clothing", "Electronics", "Online Shopping")),
+    ("Entertainment", "expense", ("Hobbies", "Movies & Events", "Streaming Services")),
+    ("Auto & Transportation", "expense", (
+        "Auto Insurance", "Gas", "Parking & Tolls", "Public Transit", "Rideshare")),
+    ("Vacation & Travel", "expense", (
+        "Hotel", "Air Travel", "Rental Car", "Vacation Food", "Vacation Transportation")),
+    ("Utilities", "expense", ("Electricity", "Natural Gas", "Internet", "Phone", "Water")),
+)
+_STARTER_TRANSFERS_LEAVES = ("Credit Card Payment", "Bank Transfer")
+
+
+def _ensure_system_groups(conn: sqlite3.Connection) -> str:
+    """Create whichever of the groups the app itself files into is missing, and return the Transfers group's
+    id. Runs at every start, so a group that is already there keeps the name and exclusion the user gave it.
+    A same-named group without a key is adopted, since a second one beside it would split its categories."""
     import uuid
 
     from backend.services.excluded_categories import (
@@ -1931,196 +1951,68 @@ def _seed_default_categories(conn: sqlite3.Connection, *, include_leaves: bool =
         TRANSFERS_SYSTEM_KEY,
     )
 
-    category_columns = {
-        row["name"]
-        for row in conn.execute("PRAGMA table_info(category)").fetchall()
-    }
-    has_system_key = "system_key" in category_columns
-
-    def upsert_cat(name, parent_id=None, category_type=None, exclude_from_totals=0, system_key=None):
-        if parent_id is None:
-            if has_system_key:
-                row = conn.execute(
-                    """
-                    SELECT id
-                    FROM category
-                    WHERE (
-                        (? IS NOT NULL AND system_key = ?)
-                        OR (? IS NULL AND name = ? AND parent_id IS NULL)
-                    )
-                    LIMIT 1
-                    """,
-                    (system_key, system_key, system_key, name),
-                ).fetchone()
-            else:
-                row = conn.execute(
-                    "SELECT id FROM category WHERE name = ? AND parent_id IS NULL",
-                    (name,),
-                ).fetchone()
-        else:
+    ids = {}
+    for name, key, category_type, excluded in (
+        ("Unassigned", "unassigned", None, 0),
+        (TRANSFERS_GROUP, TRANSFERS_SYSTEM_KEY, "expense", 1),
+        (REIMBURSABLE_GROUP, REIMBURSABLE_SYSTEM_KEY, "expense", 1),
+    ):
+        row = conn.execute("SELECT id FROM category WHERE system_key = ?", (key,)).fetchone()
+        if row is None:
             row = conn.execute(
-                "SELECT id FROM category WHERE name = ? AND parent_id = ?",
-                (name, parent_id),
+                "SELECT id FROM category WHERE name = ? AND parent_id IS NULL AND system_key IS NULL", (name,)
             ).fetchone()
-        if row:
-            if has_system_key:
+            if row is not None:
                 conn.execute(
-                    """
-                    UPDATE category
-                    SET category_type = COALESCE(?, category_type),
-                        exclude_from_totals = COALESCE(?, exclude_from_totals),
-                        system_key = COALESCE(?, system_key)
-                    WHERE id = ?
-                    """,
-                    (category_type, exclude_from_totals, system_key, row["id"]),
+                    "UPDATE category SET system_key = ?, exclude_from_totals = ? WHERE id = ?",
+                    (key, excluded, row["id"]),
                 )
-            else:
-                conn.execute(
-                    """
-                    UPDATE category
-                    SET category_type = COALESCE(?, category_type),
-                        exclude_from_totals = COALESCE(?, exclude_from_totals)
-                    WHERE id = ?
-                    """,
-                    (category_type, exclude_from_totals, row["id"]),
-                )
-            return row["id"]
+        ids[key] = row["id"] if row else str(uuid.uuid4())
+        if row is None:
+            conn.execute(
+                "INSERT INTO category (id, name, category_type, exclude_from_totals, system_key) VALUES (?,?,?,?,?)",
+                (ids[key], name, category_type, excluded, key),
+            )
+    return ids[TRANSFERS_SYSTEM_KEY]
+
+
+def _seed_default_categories(conn: sqlite3.Connection, *, include_leaves: bool = False):
+    """Add the starter groups to an empty tree or, with `include_leaves`, whatever the starter set has that
+    the tree does not.
+
+    Groups are seeded so that "Group Imported Categories" has buckets to drop labels into. Leaves are added
+    only on request (the starter button, the demo dataset), so a user bringing their own categories has none
+    they did not choose, and no starter rule can exist, since those find their leaf by name.
+
+    Nothing already in the tree is changed. A leaf counts as present wherever it is, since the user may have
+    moved it or deleted it, and a group is added back only to hold a leaf that is missing."""
+    import uuid
+
+    transfers_id = _ensure_system_groups(conn)
+
+    def add(name, parent_id=None, category_type=None):
         new_id = str(uuid.uuid4())
-        if has_system_key:
-            conn.execute(
-                """
-                INSERT INTO category (id, parent_id, name, category_type, exclude_from_totals, system_key)
-                VALUES (?,?,?,?,?,?)
-                """,
-                (new_id, parent_id, name, category_type, exclude_from_totals, system_key),
-            )
-        else:
-            conn.execute(
-                """
-                INSERT INTO category (id, parent_id, name, category_type, exclude_from_totals)
-                VALUES (?,?,?,?,?)
-                """,
-                (new_id, parent_id, name, category_type, exclude_from_totals),
-            )
+        conn.execute(
+            "INSERT INTO category (id, parent_id, name, category_type) VALUES (?,?,?,?)",
+            (new_id, parent_id, name, category_type),
+        )
         return new_id
 
-    income_group  = upsert_cat("Income", category_type="income")
-    upsert_cat("Unassigned", category_type=None, system_key="unassigned")
-    finance       = upsert_cat("Finance", category_type="expense")
-    food          = upsert_cat("Food & Drink", category_type="expense")
-    gifts         = upsert_cat("Gifts & Donations", category_type="expense")
-    health        = upsert_cat("Health & Fitness", category_type="expense")
-    household     = upsert_cat("Household", category_type="expense")
-    medical       = upsert_cat("Medical", category_type="expense")
-    other         = upsert_cat("Miscellaneous", category_type="expense")
-    shopping      = upsert_cat("Shopping", category_type="expense")
-    entertainment = upsert_cat("Entertainment", category_type="expense")
-    transport     = upsert_cat("Auto & Transportation", category_type="expense")
-    travel        = upsert_cat("Vacation & Travel", category_type="expense")
-    utilities     = upsert_cat("Utilities", category_type="expense")
-    # Keyed like the reimbursable group, and stamped the same way for the same reason: adoption. Without
-    # it, upsert_cat matches a keyed group by key alone and would build a *second* top-level "Transfers"
-    # beside the one already holding the user's money-movement leaves.
-    if has_system_key:
-        conn.execute(
-            """UPDATE category SET system_key = ?
-               WHERE name = ? AND parent_id IS NULL AND system_key IS NULL""",
-            (TRANSFERS_SYSTEM_KEY, TRANSFERS_GROUP),
-        )
-    transfers     = upsert_cat(
-        TRANSFERS_GROUP, category_type="expense", exclude_from_totals=1, system_key=TRANSFERS_SYSTEM_KEY
-    )
-    # The reimbursable-expenses holding group. Seeded for everyone, like the other top-level reporting
-    # groups; its leaves are created on first use (services/excluded_categories.py), so someone who
-    # never records a reimbursable is left with one empty group and no stray category.
-    #
-    # The stamp below adopts a same-named group the user built by hand before this existed. Without it
-    # the tree would gain a *second* top-level "Reimbursable", because upsert_cat matches a keyed group
-    # by key alone and would not see theirs. Adoption then asserts exclude_from_totals the same way
-    # seeding does for every other group that is already present under its own name.
-    if has_system_key:
-        conn.execute(
-            """UPDATE category SET system_key = ?
-               WHERE name = ? AND parent_id IS NULL AND system_key IS NULL""",
-            (REIMBURSABLE_SYSTEM_KEY, REIMBURSABLE_GROUP),
-        )
-    upsert_cat(
-        REIMBURSABLE_GROUP,
-        category_type="expense",
-        exclude_from_totals=1,
-        system_key=REIMBURSABLE_SYSTEM_KEY,
-    )
+    def key(name):
+        return str(name or "").strip().casefold()
 
-    if not include_leaves:
-        return
+    rows = conn.execute("SELECT id, name, parent_id FROM category").fetchall()
+    groups = {key(row["name"]): row["id"] for row in rows if row["parent_id"] is None}
+    present = {key(row["name"]) for row in rows if row["parent_id"] is not None}
 
-    upsert_cat("Fitness Classes", health)
-    upsert_cat("Gym Membership", health)
-
-    upsert_cat("Doctor", medical)
-    # Canonical name is "Medical Services", not "Medical": a leaf named "Medical" would collide with the
-    # "Medical" group and make rule suggestions and category pickers ambiguous.
-    upsert_cat("Medical Services", medical)
-    upsert_cat("Dental", medical)
-    upsert_cat("Pharmacy", medical)
-    upsert_cat("Vision", medical)
-
-    upsert_cat("Alcohol", food)
-    upsert_cat("Coffee & Drinks", food)
-    upsert_cat("Dining Out", food)
-    upsert_cat("Groceries", food)
-    upsert_cat("Take-out", food)
-
-
-    upsert_cat("Home Improvement", household)
-    upsert_cat("Home Insurance", household)
-    upsert_cat("Home Repairs", household)
-    upsert_cat("Property Tax", household)
-    upsert_cat("Rent & Mortgage", household)
-    upsert_cat("Household Supplies", household)
-
-    upsert_cat("Electricity", utilities)
-    upsert_cat("Natural Gas", utilities)
-    upsert_cat("Internet", utilities)
-    upsert_cat("Phone", utilities)
-    upsert_cat("Water", utilities)
-
-    upsert_cat("Auto Insurance", transport)
-    upsert_cat("Gas", transport)
-    upsert_cat("Parking & Tolls", transport)
-    upsert_cat("Public Transit", transport)
-    upsert_cat("Rideshare", transport)
-
-    upsert_cat("Hotel", travel)
-    upsert_cat("Air Travel", travel)
-    upsert_cat("Rental Car", travel)
-    upsert_cat("Vacation Food", travel)
-    upsert_cat("Vacation Transportation", travel)
-
-    upsert_cat("Clothing", shopping)
-    upsert_cat("Electronics", shopping)
-    upsert_cat("Online Shopping", shopping)
-
-    upsert_cat("Hobbies", entertainment)
-    upsert_cat("Movies & Events", entertainment)
-    upsert_cat("Streaming Services", entertainment)
-
-    upsert_cat("Fees & Charges", finance)
-    upsert_cat("ATM Fees", finance)
-
-    upsert_cat("Credit Card Payment", transfers)
-    upsert_cat("Bank Transfer", transfers)
-
-    upsert_cat("Charity", gifts)
-    upsert_cat("Charity (non-deductible)", gifts)
-    upsert_cat("Gifts Given", gifts)
-
-    upsert_cat("Other", other)
-
-    upsert_cat("Salary", income_group)
-    upsert_cat("Freelance", income_group)
-    upsert_cat("Gifts Received", income_group)
-    upsert_cat("Investment", income_group)
-    upsert_cat("Refund", income_group)
-    upsert_cat("Interest Income", income_group)
-    upsert_cat("Other Income", income_group)
+    for group_name, category_type, leaves in _STARTER_CATEGORIES:
+        missing = [name for name in leaves if key(name) not in present] if include_leaves else []
+        if include_leaves and not missing:
+            continue
+        group_id = groups.get(key(group_name)) or add(group_name, category_type=category_type)
+        for name in missing:
+            add(name, parent_id=group_id)
+    if include_leaves:
+        for name in _STARTER_TRANSFERS_LEAVES:
+            if key(name) not in present:
+                add(name, parent_id=transfers_id)

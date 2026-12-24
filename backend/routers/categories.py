@@ -17,6 +17,7 @@ from backend.db.database import get_db, _seed_default_categories
 from backend.services.categorizer import DEFAULT_RULE_SEEDS, seed_default_rules
 from backend.json_utils import safe_json_dict
 from backend.services.txn_splits import txn_effective_sql
+from backend.routers.rules import delete_rules_permanently
 from backend.services.excluded_categories import (
     REIMBURSABLE_SYSTEM_KEY,
     TRANSFERS_SYSTEM_KEY,
@@ -296,6 +297,22 @@ def _rewrite_branch_categorizations(conn, affected_ids: list[str], replacement_c
     )
 
 
+# What happens to the rules that file into a branch being removed, live or in the trash. A rule has to target
+# an active category, so with a replacement they follow the transactions there, taking the recurring series
+# they define with them. Without one they are deleted. A matcher does not include the category, so a moved
+# rule cannot collide with another.
+def _rewrite_branch_rules(conn, affected_ids: list[str], replacement_category_id) -> None:
+    placeholders = ",".join("?" for _ in affected_ids)
+    rule_ids = [row["id"] for row in conn.execute(
+        f"SELECT id FROM category_rule WHERE category_id IN ({placeholders})", affected_ids)]
+    if not replacement_category_id:
+        delete_rules_permanently(conn, rule_ids)
+        return
+    for rule_id in rule_ids:
+        conn.execute("UPDATE category_rule SET category_id = ? WHERE id = ?", (replacement_category_id, rule_id))
+        conn.execute("UPDATE recurring_series SET category_id = ? WHERE rule_id = ?", (replacement_category_id, rule_id))
+
+
 def _compute_empty_cleanup(conn) -> tuple[list[dict], list[dict]]:
     """Identify the removable "empty" groups and categories for the one-click cleanup.
 
@@ -429,7 +446,7 @@ def _collect_delete_impact(conn, affected_ids: list[str]) -> dict:
         affected_ids,
     ).fetchone()
     rule_row = conn.execute(
-        f"SELECT COUNT(*) AS rule_count FROM category_rule WHERE category_id IN ({placeholders})",
+        f"SELECT COUNT(*) AS rule_count FROM category_rule WHERE deleted_at IS NULL AND category_id IN ({placeholders})",
         affected_ids,
     ).fetchone()
     profile_mapping_count = sum(_collect_mapping_counts(conn, "csv_import_profile", "column_map").get(category_id, 0) for category_id in affected_ids)
@@ -595,6 +612,7 @@ def get_category_usage_summary():
                 """
                 SELECT category_id, COUNT(*) AS rule_count
                 FROM category_rule
+                WHERE deleted_at IS NULL
                 GROUP BY category_id
                 """
             ).fetchall()
@@ -742,11 +760,15 @@ def delete_category(category_id: str, body: CategoryDelete | None = None):
                 raise HTTPException(status_code=400, detail=_claims_held_detail(held, moving=False))
         if replacement_category_id:
             replacement = conn.execute(
-                "SELECT id FROM category WHERE id = ?",
+                "SELECT id, parent_id, is_active FROM category WHERE id = ?",
                 (replacement_category_id,),
             ).fetchone()
             if not replacement:
                 raise HTTPException(status_code=404, detail="Replacement category not found")
+            if replacement["parent_id"] is None:
+                raise HTTPException(status_code=400, detail="Choose a category to move the transactions to, not a group.")
+            if not replacement["is_active"]:
+                raise HTTPException(status_code=400, detail="The replacement category has been deleted. Choose another.")
             if replacement_category_id in affected_ids:
                 raise HTTPException(status_code=400, detail="Replacement category cannot be deleted in the same operation")
             # Replacements are taxonomy maintenance, not manual recategorization, so the
@@ -800,18 +822,20 @@ def delete_category(category_id: str, body: CategoryDelete | None = None):
             f"UPDATE category SET is_active = 0, import_pending = 0 WHERE id IN ({placeholders})",
             affected_ids,
         )
-        # A rule must target an active category. Drop any rule pointing into the deactivated
-        # branch so a stale rule can't re-categorize new transactions into an inactive label.
-        conn.execute(
-            f"DELETE FROM category_rule WHERE category_id IN ({placeholders})",
-            affected_ids,
-        )
+        _rewrite_branch_rules(conn, affected_ids, replacement_category_id)
         # A group is an organizational container, not an import label: there is nothing to recover
         # and nothing to suppress from future imports, so a deleted group is removed outright rather
-        # than parked in the Inactive list. Its child categories DO go inactive (deactivated above,
-        # recoverable); deleting the group row nulls their parent_id (ON DELETE SET NULL), so
-        # recovery returns them to Unassigned. Only leaf categories ever appear in the Inactive list.
+        # than parked in the Inactive list. Its child categories go inactive (deactivated above,
+        # recoverable) and move to Unassigned, where recovery finds them. Left to the foreign key they would
+        # have no parent, which is what a group looks like: import would not find the label it is meant to
+        # suppress, and would create it again. Only leaf categories ever appear in the Inactive list.
         if cat["parent_id"] is None:
+            conn.execute(
+                """UPDATE category
+                   SET parent_id = (SELECT id FROM category WHERE system_key = ?), category_type = NULL
+                   WHERE parent_id = ?""",
+                (UNASSIGNED_CATEGORY_SYSTEM_KEY, category_id),
+            )
             conn.execute("DELETE FROM category_tag WHERE category_id = ?", (category_id,))
             conn.execute("DELETE FROM category WHERE id = ?", (category_id,))
     return {"ok": True}
@@ -946,7 +970,7 @@ def hard_delete_category(category_id: str):
             )
         # FK cascades would handle these, but delete explicitly so the result is correct regardless
         # of foreign-key enforcement on the connection.
-        conn.execute(f"DELETE FROM category_rule WHERE category_id IN ({placeholders})", affected_ids)
+        _rewrite_branch_rules(conn, affected_ids, None)
         conn.execute(f"DELETE FROM category_tag WHERE category_id IN ({placeholders})", affected_ids)
         conn.execute(f"DELETE FROM category WHERE id IN ({placeholders})", affected_ids)
     return {"ok": True}

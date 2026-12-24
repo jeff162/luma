@@ -34,6 +34,7 @@ from backend.routers.categories import (
     delete_category,
     update_category,
 )
+from backend.routers.rules import RuleCreate, create_rule_core, ensure_rule_series
 from backend.services.excluded_categories import find_reimbursable_group_id
 from backend.services.reimbursements import create_reimbursement, receivable_amounts
 from backend.services.txn_splits import save_split
@@ -191,6 +192,54 @@ class TypeFollowsGroupTests(CategoryTreeTestCase):
         with self._path():
             update_category(leaf, CategoryUpdate(category_type="expense"))
         self.assertEqual(self._row(leaf)["category_type"], "expense")
+
+
+class DeleteReplacementTests(CategoryTreeTestCase):
+    """What a replacement may be, and what follows the transactions to it."""
+
+    def setUp(self):
+        super().setUp()
+        self.group = self._group("Entertainment")
+        self.old = self._leaf(self.group, "Subscriptions")
+        self.new = self._leaf(self.group, "Streaming")
+
+    def _recurring_rule(self) -> str:
+        with self._db() as conn:
+            rule_id = create_rule_core(
+                conn, RuleCreate(keyword="netflix", category_id=self.old, is_recurring=True))["id"]
+            ensure_rule_series(conn, rule_id, None)
+        return rule_id
+
+    def _series(self):
+        with self._db() as conn:
+            return [tuple(row) for row in conn.execute("SELECT rule_id, category_id FROM recurring_series")]
+
+    def test_a_group_or_a_deleted_category_cannot_be_the_replacement(self):
+        with self._path():
+            delete_category(self.new, None)
+        for target in (self.group, self.new):
+            self._refused(lambda: delete_category(self.old, CategoryDelete(replacement_category_id=target)))
+        self.assertEqual(self._row(self.old)["is_active"], 1)
+
+    def test_rules_and_their_series_move_to_the_replacement(self):
+        rule_id = self._recurring_rule()
+        with self._db() as conn:
+            trashed = create_rule_core(conn, RuleCreate(keyword="hulu", category_id=self.old))["id"]
+            conn.execute("UPDATE category_rule SET deleted_at = datetime('now') WHERE id = ?", (trashed,))
+        with self._path():
+            delete_category(self.old, CategoryDelete(replacement_category_id=self.new))
+        with self._db() as conn:
+            targets = dict(conn.execute("SELECT id, category_id FROM category_rule").fetchall())
+        self.assertEqual(targets, {rule_id: self.new, trashed: self.new})
+        self.assertEqual(self._series(), [(rule_id, self.new)])
+
+    def test_without_a_replacement_the_rules_go_with_their_series(self):
+        self._recurring_rule()
+        with self._path():
+            delete_category(self.old, None)
+        with self._db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM category_rule").fetchone()[0], 0)
+        self.assertEqual(self._series(), [])
 
 
 class ReimbursementClaimTests(CategoryTreeTestCase):

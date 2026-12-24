@@ -23,6 +23,7 @@ import {
 } from '../lib/categoryImportState.js'
 import { ESCAPE_BEHAVIOR, useDismissibleLayer, useEscapeAction } from '../lib/uiInteractions.js'
 import { ActionMenu } from './ActionMenu.jsx'
+import { describeCategoryUse } from '../lib/categoryUse.js'
 import { placeAboveKeyboard, useVisibleViewport, visibleLayerBox } from '../lib/visibleViewport.js'
 import { cssRect, toCssPx } from '../lib/displaySize.js'
 
@@ -911,7 +912,7 @@ export default function CategoryImportWorkspace({
     const previewItems = []
     for (const item of targetItems) {
       if (!item.liveCategoryId) {
-        previewItems.push({ ...item, preview: { txn_count: 0 } })
+        previewItems.push({ ...item, preview: { txn_count: 0, rule_count: 0 } })
         continue
       }
       try {
@@ -923,12 +924,13 @@ export default function CategoryImportWorkspace({
       }
     }
 
-    const impactedItems = previewItems.filter(item => (item.preview?.txn_count || 0) > 0)
+    const impactedItems = previewItems.filter(item => describeCategoryUse(item.preview))
     if (impactedItems.length) {
       setDeleteImportedDialog({
         items: previewItems,
         impactedItems,
         totalTxnCount: impactedItems.reduce((sum, item) => sum + (item.preview?.txn_count || 0), 0),
+        totalRuleCount: impactedItems.reduce((sum, item) => sum + (item.preview?.rule_count || 0), 0),
       })
       return
     }
@@ -1779,11 +1781,11 @@ export default function CategoryImportWorkspace({
                 <div style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.5 }}>
                   {deleteImportedDialog.impactedItems.length === 1 ? (
                     <>
-                      &quot;{deleteImportedDialog.impactedItems[0].childName}&quot; is assigned to {deleteImportedDialog.impactedItems[0].preview.txn_count} transaction{deleteImportedDialog.impactedItems[0].preview.txn_count === 1 ? '' : 's'}.
+                      &quot;{deleteImportedDialog.impactedItems[0].childName}&quot; is used by {describeCategoryUse(deleteImportedDialog.impactedItems[0].preview)}.
                     </>
                   ) : (
                     <>
-                      {deleteImportedDialog.impactedItems.length} categories are assigned to {deleteImportedDialog.totalTxnCount} transactions.
+                      {deleteImportedDialog.impactedItems.length} categories are used by {describeCategoryUse({ txn_count: deleteImportedDialog.totalTxnCount, rule_count: deleteImportedDialog.totalRuleCount })}.
                     </>
                   )}
                 </div>
@@ -1802,13 +1804,16 @@ export default function CategoryImportWorkspace({
                   >
                     {deleteImportedDialog.impactedItems.map(item => (
                       <div key={item.childId} style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.45 }}>
-                        • <strong style={{ color: 'var(--text)' }}>{item.childName}</strong> — {item.preview.txn_count} transaction{item.preview.txn_count === 1 ? '' : 's'}
+                        • <strong style={{ color: 'var(--text)' }}>{item.childName}</strong> — {describeCategoryUse(item.preview)}
                       </div>
                     ))}
                   </div>
                 ) : null}
                 <div style={{ fontSize: 13, color: 'var(--text)', lineHeight: 1.6 }}>
-                  Continuing will change the affected transaction{deleteImportedDialog.totalTxnCount === 1 ? '' : 's'} to uncategorized, and they will need to be categorized again.
+                  {deleteImportedDialog.totalTxnCount
+                    ? <>Continuing will change the affected transaction{deleteImportedDialog.totalTxnCount === 1 ? '' : 's'} to uncategorized, and they will need to be categorized again. </>
+                    : null}
+                  {deleteImportedDialog.totalRuleCount ? 'The rules are deleted.' : null}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.55 }}>
                   That part of the operation cannot be undone from this workspace.

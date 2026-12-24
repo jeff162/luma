@@ -714,7 +714,8 @@ Deleting a **leaf**:
   `category_id` is the stashed prior rather than a categorization, so that value is repointed while
   `category_source = 'split'` and its lock bit stay as they are
 - clears `import_pending` and keeps `parent_id`, which is how reactivation returns it to its group
-- deletes every rule that targets it; the categorizer also skips any rule whose target is inactive
+- moves every rule that targets it to the replacement, with the recurring series the rule defines, or deletes
+  the rules and their series when there is none; the categorizer also skips any rule whose target is inactive
 - removes it from `GET /categories` and `/categories/flat`; it appears in `GET /categories/inactive`
 
 **Whether a category is in use is one question** (`_categories_referenced_by_transactions`), asked by
@@ -724,8 +725,8 @@ Both columns are `ON DELETE SET NULL`, so a reader that misses the allocations r
 unused and the removal then moves that money to *Uncategorized* with nothing on screen saying so.
 
 Deleting a **group** removes the row outright, since a group is a container and not an import label.
-Its leaves are deactivated like any leaf, and their `parent_id` is nulled by the foreign key, so they
-reactivate under `Unassigned`.
+Its leaves are deactivated like any leaf and move to `Unassigned`, where they reactivate. A leaf left with
+no parent would read as a group, and its label would no longer be suppressed.
 
 **Reactivation** sets `is_active = 1`, clears `set_aside`, leaves `import_pending = 0`, and restores the
 leaf to its former group when that group is still an active top-level group, else to `Unassigned`. It
@@ -1125,9 +1126,9 @@ nothing written onto the row would get anyone's attention. A charge on a closed 
   `last_effect_date` is older than a user-chosen window or NULL. Categorizations are left in place
   unless the user opts into a revert.
 
-A rule must target an **active** category. Deleting a category deletes the rules pointing into it, and
-the categorizer skips a rule whose target is inactive. A tag-only rule has no category and is
-unaffected.
+A rule must target an **active** category. Deleting a category moves the rules pointing into it to the
+replacement category, or deletes them when none is chosen, and the categorizer skips a rule whose target is
+inactive. A tag-only rule has no category and is unaffected.
 
 ### How rules come into being
 

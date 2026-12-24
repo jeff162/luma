@@ -1401,7 +1401,8 @@ export const HELP_TOPICS = [
         </p>
         <p>
           When a category is removed, if it is not empty, the transactions are reassigned
-          to another category or marked uncategorized. Deleted categories are kept in the <strong>Inactive</strong> list
+          to another category or marked uncategorized. The rules which assign it move to the other
+          category as well, or are deleted if there isn't one. Deleted categories are kept in the <strong>Inactive</strong> list
           at the bottom of the page. This acts as a local trash for categories and
           entries can be restored or purged from the list. The <strong>Delete empty</strong> button
           removes empty categories.
@@ -1587,7 +1588,7 @@ export const HELP_TOPICS = [
         <p>
           Deleting a category removes it from the existing imported transactions (the categories are
           learned from transactions which were imported with their categorization) and will be
-          removed from future imports as well. A deleted category moves to the <strong>Inactive</strong> list at the
+          removed from future imports as well. The rules which assign it are deleted. A deleted category moves to the <strong>Inactive</strong> list at the
           bottom of the Categories page, where <strong>Recover</strong> restores it to the
           group it was deleted from, or Unassigned if that group is gone.
         </p>

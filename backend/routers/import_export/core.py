@@ -2824,6 +2824,7 @@ def _remove_imported_batch_categories(conn, batch_id: str) -> None:
         WHERE  c.id IN ({placeholders})
           AND (
             EXISTS (SELECT 1 FROM txn t WHERE t.category_id = c.id)
+            OR EXISTS (SELECT 1 FROM txn_split s WHERE s.category_id = c.id)
             OR EXISTS (SELECT 1 FROM category_rule r WHERE r.category_id = c.id)
           )
         """,

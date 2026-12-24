@@ -23,6 +23,7 @@
 
 export const UNASSIGNED_CATEGORY_SYSTEM_KEY = 'unassigned'
 export const REIMBURSABLE_SYSTEM_KEY = 'reimbursable'
+export const TRANSFERS_SYSTEM_KEY = 'transfers'
 
 /*
  * Whether a selection sits in the reimbursable holding group — the group itself, or a leaf under it.
@@ -45,6 +46,8 @@ const CAPABILITIES = {
   synthetic:    { rename: false, delete: false, move: false, acceptDrop: false, editExclusion: false, tags: false, bulkSelect: false, systemMark: true },
   unassigned:   { rename: false, delete: false, move: false, acceptDrop: false, editExclusion: false, tags: false, bulkSelect: false, systemMark: true },
   reimbursable: { rename: true,  delete: false, move: false, acceptDrop: true,  editExclusion: false, tags: true,  bulkSelect: false, systemMark: true },
+  // Its exclusion is a reporting choice, so unlike the group above it stays the user's to change.
+  transfers:    { rename: true,  delete: false, move: false, acceptDrop: true,  editExclusion: true,  tags: true,  bulkSelect: false, systemMark: true },
   ordinary:     { rename: true,  delete: true,  move: true,  acceptDrop: true,  editExclusion: true,  tags: true,  bulkSelect: true,  systemMark: false },
 }
 
@@ -57,6 +60,7 @@ export function categoryKind(cat) {
   // Keyed on the group itself, never on its leaves: the leaves inside it are ordinary categories the
   // user renames, removes and adds at will, and the group's `exclude_from_totals` covers them anyway.
   if (cat.system_key === REIMBURSABLE_SYSTEM_KEY) return 'reimbursable'
+  if (cat.system_key === TRANSFERS_SYSTEM_KEY) return 'transfers'
   return 'ordinary'
 }
 

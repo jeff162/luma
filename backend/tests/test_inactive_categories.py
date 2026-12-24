@@ -45,6 +45,8 @@ from backend.routers.categories import (
     update_category,
 )
 from backend.routers.import_export import run_import
+from backend.routers.import_export.core import undo_batch
+from backend.services.txn_splits import save_split
 
 
 class FakeUploadFile:
@@ -304,13 +306,14 @@ class InactiveCategoryTests(unittest.IsolatedAsyncioTestCase):
 
         # A group is a container, not an import label: it is removed outright rather than parked in
         # the Inactive list. Its child leaf goes inactive (recoverable), its transaction is cleared,
-        # and the leaf's parent_id is nulled (the group is gone) so recovery falls back to Unassigned.
+        # and the leaf moves to Unassigned, where recovery finds it.
         self.assertIsNone(group_still_exists, "the group row is deleted, not deactivated")
         self.assertNotIn(group_id, inactive_ids, "groups never appear in the Inactive list")
         self.assertNotIn(group_id, active_ids)
         self.assertNotIn(leaf_id, active_ids)
         self.assertIn(leaf_id, inactive_ids)
-        self.assertIsNone(self._category_row(leaf_id)["parent_id"])
+        with self._use_db_path(), get_db() as conn:
+            self.assertEqual(self._category_row(leaf_id)["parent_id"], self._unassigned_group_id(conn))
         self.assertIsNone(self._txn(txn_id)["category_id"])
 
     def test_reactivate_clears_set_aside_flag(self):
@@ -521,6 +524,39 @@ class InactiveCategoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(imported_row["category_source"])
         self.assertEqual(imported_row["imported_category"], "Subscription")
 
+
+    async def test_deleting_the_group_suppresses_the_label_too(self):
+        account_id = self._insert_account("Checking")
+        leaf_id = self._insert_leaf_under(self._insert_group("Entertainment"), "Streaming")
+        with self._use_db_path():
+            delete_category(self._category_row(leaf_id)["parent_id"], None)
+        await self._run_import(
+            "Date,Description,Account,Amount,Category\n2026-01-02,Video,Checking,9.99,Streaming",
+            account_map={"Checking": account_id},
+        )
+        with self._use_db_path(), get_db() as conn:
+            named = conn.execute("SELECT id FROM category WHERE name = 'Streaming'").fetchall()
+        self.assertEqual([row["id"] for row in named], [leaf_id])
+
+    async def test_undoing_an_import_keeps_a_category_a_split_part_uses(self):
+        account_id = self._insert_account("Checking")
+        result = await self._run_import(
+            "Date,Description,Account,Amount,Category\n2026-01-02,Video,Checking,9.99,Streaming",
+            account_map={"Checking": account_id},
+        )
+        leaf_id = self._unassigned_children()[0]["id"]
+        other = self._insert_leaf("Snacks")
+        by_hand = self._insert_txn(account_id, None, source=None, imported_category=None)
+        with self._use_db_path():
+            with get_db() as conn:
+                save_split(conn, by_hand, [
+                    {"category_id": leaf_id, "amount": 2.0, "label": None},
+                    {"category_id": other, "amount": 3.0, "label": None},
+                ])
+            undo_batch(result["batch_id"], force=True)
+            with get_db() as conn:
+                parts = {row["category_id"] for row in conn.execute("SELECT category_id FROM txn_split")}
+        self.assertEqual(parts, {leaf_id, other})
 
     def test_hard_delete_rejects_active_category(self):
         # The guard that keeps hard delete safe: only an inactive (referentially empty) category may

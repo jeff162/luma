@@ -281,6 +281,36 @@ class LeafCategoryTypeAlignmentTests(MigrationCase):
         self.assertEqual(types, {"household": "expense", "groceries": "expense"})
 
 
+class ParentlessDeletedCategoryTests(MigrationCase):
+    """v121 gives the deleted categories of a deleted group their place under Unassigned."""
+
+    def test_each_moves_under_unassigned_unless_its_name_is_taken(self):
+        self._database_at(120, """
+            CREATE TABLE category (id TEXT PRIMARY KEY, parent_id TEXT, name TEXT, category_type TEXT,
+                                   system_key TEXT, is_active INTEGER);
+            CREATE TABLE txn (id TEXT PRIMARY KEY, category_id TEXT);
+            CREATE TABLE txn_split (id TEXT PRIMARY KEY, category_id TEXT);
+            INSERT INTO category (id, parent_id, name, category_type, system_key, is_active) VALUES
+                ('unassigned', NULL,         'Unassigned', NULL,      'unassigned', 1),
+                ('lost',       NULL,         'Streaming',  'expense', NULL, 0),
+                ('lost-again', NULL,         'streaming',  'expense', NULL, 0),
+                ('returned',   NULL,         'Snacks',     'expense', NULL, 0),
+                ('live',       'unassigned', 'Snacks',     NULL,      NULL, 1),
+                ('income',     NULL,         'Earnings',   'income',  NULL, 1),
+                ('drifted',    'income',     'Salary',     'expense', NULL, 1);
+        """)
+        self._upgrade()
+        rows = {row["id"]: (row["parent_id"], row["is_active"], row["category_type"])
+                for row in self.conn.execute("SELECT * FROM category")}
+        self.assertEqual(rows, {
+            "unassigned": (None, 1, None),
+            "lost": ("unassigned", 0, None),
+            "live": ("unassigned", 1, None),
+            "income": (None, 1, "income"),
+            "drifted": ("income", 1, "income"),
+        })
+
+
 class RestoredWatchFolderMarkTests(MigrationCase):
     """v95 marks the folders an earlier restore from another system switched off, whose only record was
     the notice beside them, so they get the decision a restore now asks for."""

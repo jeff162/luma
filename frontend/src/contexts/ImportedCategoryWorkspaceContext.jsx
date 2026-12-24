@@ -25,6 +25,7 @@ import {
   normalizeImportCategoryValue,
   sanitizeCategoryWorkspaceDraftToSourceValues,
 } from '../lib/importExport/categoryWorkspaceDraft.js'
+import { describeCategoryUse } from '../lib/categoryUse.js'
 import { getImportedCategoryWorkCounts } from '../lib/importExport/importedCategoryWork.js'
 
 // Lazy so the workspace component (and anything it pulls in) stays out of the eager App bundle; it only
@@ -270,14 +271,15 @@ export function ImportedCategoryWorkspaceProvider({ children }) {
     const keys = new Set((sourceValuesToDelete || []).map(value => normalizeImportCategoryValue(value)))
     const targets = workspaceUnassignedCategories.filter(c => keys.has(normalizeImportCategoryValue(c.name)))
     if (!targets.length) return
-    let txnCount = 0
+    let usage = {}
     try {
       const previews = await Promise.all(targets.map(target => api.getCategoryDeletePreview(target.id)))
-      txnCount = previews.reduce((sum, preview) => sum + Number(preview?.txn_count || 0), 0)
+      const total = key => previews.reduce((sum, preview) => sum + Number(preview?.[key] || 0), 0)
+      usage = { txn_count: total('txn_count'), rule_count: total('rule_count') }
     } catch {
-      txnCount = null
+      // The confirmation then shows no counts.
     }
-    setPendingDelete({ targets, txnCount })
+    setPendingDelete({ targets, usage })
   }, [workspaceUnassignedCategories])
 
   const confirmDelete = useCallback(async () => {
@@ -379,8 +381,8 @@ export function ImportedCategoryWorkspaceRenderer() {
           title={ctx.pendingDelete.targets.length === 1
             ? `Delete “${ctx.pendingDelete.targets[0].name}”?`
             : `Delete ${ctx.pendingDelete.targets.length} categories?`}
-          description={ctx.pendingDelete.txnCount
-            ? `${ctx.pendingDelete.txnCount} transaction${ctx.pendingDelete.txnCount === 1 ? '' : 's'} currently categorized here.`
+          description={describeCategoryUse(ctx.pendingDelete.usage)
+            ? `Used by ${describeCategoryUse(ctx.pendingDelete.usage)}.${ctx.pendingDelete.usage.rule_count ? ' The rules are deleted too.' : ''}`
             : undefined}
           confirmLabel="Delete"
           confirmVariant="danger"

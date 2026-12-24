@@ -86,6 +86,34 @@ class StarterSetTests(unittest.TestCase):
         self.assertEqual(again["categories_added"], 0)
         self.assertEqual(again["rules_added"], 0)
 
+    def _groups(self):
+        with self._use_db_path(), get_db() as conn:
+            return {row["name"]: (row["category_type"], row["exclude_from_totals"]) for row in conn.execute(
+                "SELECT name, category_type, exclude_from_totals FROM category WHERE parent_id IS NULL")}
+
+    def test_a_restart_and_the_starter_set_leave_the_users_groups_alone(self):
+        with self._use_db_path():
+            generate_starter_set(GenerateStarterSet(include_leaves=True))
+            with get_db() as conn:
+                conn.execute("UPDATE category SET exclude_from_totals = 0 WHERE system_key = 'transfers'")
+                conn.execute("UPDATE category SET exclude_from_totals = 1 WHERE name = 'Finance'")
+                conn.execute("UPDATE category SET category_type = 'income' WHERE name = 'Miscellaneous'")
+                conn.execute("UPDATE category SET name = 'Purchases' WHERE name = 'Shopping'")
+        before = self._groups()
+        init_db(str(self.db_path))
+        with self._use_db_path():
+            again = generate_starter_set(GenerateStarterSet(include_leaves=True))
+        self.assertEqual(self._groups(), before)
+        self.assertEqual(again["categories_added"], 0)
+
+    def test_a_restart_brings_back_only_a_group_the_app_files_into(self):
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("DELETE FROM category WHERE name IN ('Shopping', 'Transfers')")
+        init_db(str(self.db_path))
+        groups = self._groups()
+        self.assertEqual(groups["Transfers"], ("expense", 1))
+        self.assertNotIn("Shopping", groups)
+
     def _live_rules(self, keyword):
         with self._use_db_path(), get_db() as conn:
             return conn.execute(

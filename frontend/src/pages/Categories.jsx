@@ -38,6 +38,7 @@ import { useImportedCategoryWorkspace } from '../contexts/ImportedCategoryWorksp
 import { getImportedCategoryWorkCounts } from '../lib/importExport/importedCategoryWork.js'
 import { toCssPx } from '../lib/displaySize.js'
 import { ActionCountBadge } from '../components/importExport/importPresentational.jsx'
+import { describeCategoryUse } from '../lib/categoryUse.js'
 import { LABEL_PILL_COLORS } from '../components/pillStyles.js'
 import {
   UNASSIGNED_CATEGORY_SYSTEM_KEY,
@@ -135,13 +136,15 @@ function getDirectTxnCount(cat, categoryUsage) {
 function DeleteCategoryDialog({ category, preview, categories, replacementId, onReplacementChange, mode, onModeChange, onConfirm, onCancel, saving, error }) {
   const canConfirm = mode === 'unassigned' || !!replacementId
   const isGroup = !!category && category.parent_id == null
+  const hasTxns = !!preview?.txn_count
+  const hasRules = !!preview?.rule_count
 
   return (
     <AppConfirmDialog
       title={isGroup ? 'Delete group' : 'Delete category'}
       description={isGroup
-        ? <>&quot;{category?.name}&quot; and its categories are assigned to {preview?.txn_count} transaction{preview?.txn_count === 1 ? '' : 's'}.</>
-        : <>&quot;{category?.name}&quot; is assigned to {preview?.txn_count} transaction{preview?.txn_count === 1 ? '' : 's'}.</>}
+        ? <>&quot;{category?.name}&quot; and its categories are used by {describeCategoryUse(preview)}.</>
+        : <>&quot;{category?.name}&quot; is used by {describeCategoryUse(preview)}.</>}
       confirmLabel={<BusyLabel busy={saving} busyLabel="Deleting…">{isGroup ? 'Delete group' : 'Delete category'}</BusyLabel>}
       confirmDisabled={!canConfirm || saving}
       cancelDisabled={saving}
@@ -150,7 +153,7 @@ function DeleteCategoryDialog({ category, preview, categories, replacementId, on
       onCancel={onCancel}
     >
       <div style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.6 }}>
-        Choose where those transactions should go before deleting this {isGroup ? 'group' : 'category'}.
+        Choose where {hasTxns && hasRules ? 'they' : hasRules ? 'the rules' : 'those transactions'} should go before deleting this {isGroup ? 'group' : 'category'}.
       </div>
 
       <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, cursor: 'pointer' }}>
@@ -161,7 +164,7 @@ function DeleteCategoryDialog({ category, preview, categories, replacementId, on
           style={{ marginTop: 2, accentColor: 'var(--accent)' }}
         />
         <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 13, fontWeight: 600 }}>Move transactions to another category</div>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>Move {hasTxns && hasRules ? 'transactions and rules' : hasRules ? 'rules' : 'transactions'} to another category</div>
           <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>
             Pick the category that should replace this one.
           </div>
@@ -189,9 +192,10 @@ function DeleteCategoryDialog({ category, preview, categories, replacementId, on
           style={{ marginTop: 2, accentColor: 'var(--accent)' }}
         />
         <div>
-          <div style={{ fontSize: 13, fontWeight: 600 }}>Mark transactions as unassigned</div>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>{hasTxns ? 'Mark transactions as unassigned' : 'Delete the rules'}</div>
           <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>
-            Remove the category from those transactions.
+            {hasTxns ? 'Remove the category from those transactions.' : 'The rules that assign this category are deleted.'}
+            {hasTxns && hasRules ? ' The rules that assign it are deleted.' : ''}
           </div>
         </div>
       </label>
@@ -1002,7 +1006,7 @@ export default function Categories() {
     const category = flatCats.find(cat => cat.id === id)
     await runAction(`Could not delete "${category?.name}"`, async () => {
       const preview = await api.getCategoryDeletePreview(id)
-      if (!preview.txn_count) {
+      if (!preview.txn_count && !preview.rule_count) {
         await api.deleteCategory(id)
         if (preview.affected_category_ids.includes(selected?.id)) setSelected(null)
         setSelectedCategoryIds(prev => prev.filter(catId => !preview.affected_category_ids.includes(catId)))
@@ -1365,18 +1369,19 @@ export default function Categories() {
     await runMove(() => moveChildrenBatch(selectedCategoryIds, targetParentId))
   }
 
-  // Bulk delete only deletes selected categories that hold no transactions (the immediate,
-  // replacement-free delete path). Any still carrying transactions are left untouched and
-  // reported, so deletion never silently reassigns or orphans transactions — that decision
-  // stays with the per-category delete dialog.
+  // Bulk delete only deletes selected categories with no transactions and no rules (the immediate,
+  // replacement-free delete path). Any still in use are left untouched and reported, so deletion never
+  // silently uncategorizes transactions or deletes rules — that decision stays with the per-category
+  // delete dialog.
   async function bulkDeleteEmptySelected() {
     setContextMenu(null)
     const cats = selectedCategoryIds
       .map(id => flatCats.find(cat => cat.id === id))
       .filter(Boolean)
     if (cats.length === 0) return
-    const empty = cats.filter(cat => (getUsageSummaryForNode(cat).txn_count || 0) === 0)
-    const skipped = cats.filter(cat => (getUsageSummaryForNode(cat).txn_count || 0) > 0)
+    const isUsed = cat => !!describeCategoryUse(getUsageSummaryForNode(cat))
+    const empty = cats.filter(cat => !isUsed(cat))
+    const skipped = cats.filter(isUsed)
     // One at a time: each delete rewrites the category ids saved in import profiles, and two at once could
     // overwrite each other's rewrite.
     const results = []
@@ -1397,14 +1402,14 @@ export default function Categories() {
         deletedIds,
         title: `Deleted ${deletedIds.length} empty categor${deletedIds.length === 1 ? 'y' : 'ies'}`,
         description: skipped.length
-          ? `${skipped.length} skipped — still ${skipped.length === 1 ? 'has' : 'have'} transactions`
+          ? `${skipped.length} skipped — still ${skipped.length === 1 ? 'has' : 'have'} transactions or rules`
           : 'Recoverable from the Inactive list',
       })
     }
     if (error) {
       setActionNotice({ title: 'Could not delete every selected category', description: error })
     } else if (!deletedIds.length && skipped.length) {
-      setBulkNotice(`${skipped.length} selected categor${skipped.length === 1 ? 'y' : 'ies'} still ${skipped.length === 1 ? 'has' : 'have'} transactions, so nothing was deleted — delete those individually to choose how to handle their transactions.`)
+      setBulkNotice(`${skipped.length} selected categor${skipped.length === 1 ? 'y' : 'ies'} still ${skipped.length === 1 ? 'has' : 'have'} transactions or rules, so nothing was deleted — delete those individually to choose what happens to them.`)
     }
   }
 

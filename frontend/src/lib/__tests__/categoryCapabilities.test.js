@@ -52,6 +52,11 @@ describe('categoryCapabilities', () => {
     })
   })
 
+  it('lets the transfers group change its exclusion but never be deleted or moved', () => {
+    expect(categoryCapabilities({ id: 'g3', parent_id: null, system_key: 'transfers' }))
+      .toMatchObject({ rename: true, editExclusion: true, acceptDrop: true, delete: false, move: false })
+  })
+
   it('holds Unassigned completely still', () => {
     const capabilities = categoryCapabilities(UNASSIGNED)
     expect(Object.entries(capabilities).filter(([key]) => key !== 'systemMark').every(([, value]) => value === false))

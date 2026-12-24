@@ -1456,8 +1456,9 @@ def _restore_rule_series_snapshot(conn, rule_id: str, snapshot: Optional[dict]) 
     if current and current["id"] != row["id"]:
         _drop_recurring_series_for_rule(conn, rule_id)
     rule = conn.execute("SELECT category_id, account_id FROM category_rule WHERE id = ?", (rule_id,)).fetchone()
-    for column, table in (("category_id", "category"), ("account_id", "account")):
-        if not conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (row.get(column),)).fetchone():
+    for column, present in (("category_id", "category WHERE is_active = 1 AND id = ?"),
+                            ("account_id", "account WHERE id = ?")):
+        if not conn.execute(f"SELECT 1 FROM {present}", (row.get(column),)).fetchone():
             row[column] = rule[column]
     _write_snapshot_row(conn, "recurring_series", row)
     conn.execute("DELETE FROM recurring_membership_override WHERE series_id = ?", (row["id"],))

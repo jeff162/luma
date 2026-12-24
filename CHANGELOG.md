@@ -41,6 +41,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   resets its recurring series to monthly or loses the series' name and the transactions removed from it.
 - Deleting an owner deletes the rules limited to that owner. They used to stay and apply to everyone's
   transactions. The confirmation now lists what will be deleted.
+- Restarting Luma no longer undoes changes to the built-in category groups. It turned **Exclude from totals**
+  back on for Transfers, reset the other groups' exclusion and income or expense type, and brought back groups
+  that had been deleted or renamed.
+- Deleting a category with a replacement moves its rules to the replacement. They used to be deleted without
+  saying so. With no replacement they are still deleted, and the confirmation now says so.
+- Deleting a group keeps its categories' labels out of later imports, as deleting a category does. An import
+  used to create them again.
+- Undoing an import no longer removes a category that part of a split transaction uses.
 - The Duplicate detection report names a merged account by its own name, followed by the group's, so a
   transaction can be looked up at its source. It showed only the group's name for every account in the group.
 

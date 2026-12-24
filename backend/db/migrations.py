@@ -119,13 +119,14 @@ from backend.db.epochs import RULE_REACH_EPOCH_KEY, bump_epoch
 # that a sync has not yet applied. v118 adds `connection.paging_start_cursor`, where an unfinished run of pages
 # began, which a provider whose data changed mid-run is read again from. v119 adds `ingest_followup_owed`, the
 # checks an ingest owes the rows it brought, so one that fails is run again. v120 adds
-# `category_rule.trashed_series_json`, a trashed recurring rule's series, kept for restore.
+# `category_rule.trashed_series_json`, a trashed recurring rule's series, kept for restore. v121 moves deleted
+# categories that lost their group under Unassigned, and aligns leaf types with their groups' again.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 120
+CURRENT_VERSION = 121
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports `db.database`
 # and so this module. It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the
@@ -3048,6 +3049,46 @@ def _add_rule_trashed_series(conn):
         conn.execute("ALTER TABLE category_rule ADD COLUMN trashed_series_json TEXT")
 
 
+@migration(121)
+def _repair_category_tree_data(conn):
+    _repair_category_tree(conn)
+
+
+def _repair_category_tree(conn):
+    """Repair what two category bugs left behind. Also a restore step, so a backup older than the fixes comes
+    across the same way.
+
+    Deleting a group left its deleted categories with no parent, which import reads as a group, so the label
+    came back as a second category. Each goes under Unassigned, or is removed when another category already
+    has its name, because recovering it would make two of one name. Every start also reset the starter
+    groups' types without their leaves, which `_normalize_leaf_category_type` puts right."""
+    if not {"category", "txn", "txn_split"} <= _table_names(conn):
+        return
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(category)")}
+    if not {"parent_id", "category_type", "system_key", "is_active"} <= columns:
+        return
+
+    def key(name):
+        return " ".join(str(name or "").split()).casefold()
+
+    unassigned = conn.execute(
+        "SELECT id FROM category WHERE system_key = 'unassigned' AND parent_id IS NULL").fetchone()
+    if unassigned:
+        names = {key(r["name"]) for r in conn.execute("SELECT name FROM category WHERE parent_id IS NOT NULL")}
+        for orphan in conn.execute(
+            """SELECT id, name,
+                      EXISTS (SELECT 1 FROM txn t WHERE t.category_id = category.id)
+                      OR EXISTS (SELECT 1 FROM txn_split s WHERE s.category_id = category.id) AS in_use
+               FROM category WHERE parent_id IS NULL AND is_active = 0 AND system_key IS NULL ORDER BY rowid"""
+        ).fetchall():
+            if key(orphan["name"]) in names and not orphan["in_use"]:
+                conn.execute("DELETE FROM category WHERE id = ?", (orphan["id"],))
+                continue
+            conn.execute("UPDATE category SET parent_id = ? WHERE id = ?", (unassigned["id"], orphan["id"]))
+            names.add(key(orphan["name"]))
+    _normalize_leaf_category_type(conn)
+
+
 def get_db_version(conn) -> int:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS db_meta (
@@ -3102,6 +3143,7 @@ POST_RESTORE_DATA_INIT = {
     108: _confirm_copies_by_source_id,
     111: _classify_series_names,
     115: _list_garbled_copies,
+    121: _repair_category_tree,
 }
 
 
