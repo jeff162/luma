@@ -15,6 +15,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   own statement as proof, and writes the report to send or records one already sent, with its ticket number. A
   sync then checks whether the provider's data was corrected, and Tasks says when it was, or when a claimed fix
   was not. An extra copy removed here stays out of later syncs.
+- **Top margin**, in Settings, keeps the top of the screen clear on a device that draws over it, such as an
+  iPad running Luma from the Home Screen. It is set per device.
 
 ### Changed
 
@@ -26,12 +28,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - A vault that locks partway through connecting a bank, adding a passkey, replacing the vault key or
   replacing connection credentials asks to be unlocked and then finishes, rather than having to start over.
-- A change on the Accounts, Categories, Recurring, Rules or Tasks page, or to a user profile, that could not be
-  saved now says so and gives the reason. Many failed with nothing on screen. So do undoing an import,
-  clearing stored import detail, the watched folders' actions and deleting an imported category.
-- A list that could not be loaded says so and offers Retry, on the Accounts, Categories, Import, Recurring, Rules
-  and Tasks pages, in the detail panels and in the filters. Many showed an empty list or a spinner that never
-  ended.
+- A sync that fails partway no longer leaves behind transactions the provider had removed, or part of a page of
+  new ones. If Plaid's data changes while it is being read, the sync starts that read again instead of failing.
+  The checks for duplicates and matching Amazon orders that follow a sync or import are run again if they fail.
+- A change that could not be saved now says so and gives the reason, throughout the app. Many failed with
+  nothing on screen, and some messages appeared where they were scrolled out of view.
+- A list that could not be loaded says so and offers Retry, instead of showing as empty or loading forever.
 - Editing a recurring rule so that it merges into another rule no longer loses its recurring series.
 - Restoring a deleted rule from the trash, or undoing a change while reviewing rule suggestions, no longer
   resets its recurring series to monthly or loses the series' name and the transactions removed from it.

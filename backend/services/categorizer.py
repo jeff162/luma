@@ -960,7 +960,11 @@ def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] =
 
 def preview_recategorize_count(conn: sqlite3.Connection) -> int:
     """The count on the rule-suggestions page's apply button: how many rows a default (retain) run of
-    `recategorize_all` would change, decided by the same per-row plan."""
+    `recategorize_all` would change, decided by the same per-row plan.
+
+    Not cached, although it runs the rules over the whole ledger: the page asks again after each accepted
+    suggestion, which changes the rules, so a stored count would rarely be reused. The page does not wait
+    for it."""
     rule_pass = _RecategorizePass(conn, retain_unmatched=True)
     pending = 0
     for txn in _recategorize_candidates(conn, None):

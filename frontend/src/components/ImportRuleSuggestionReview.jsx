@@ -9,8 +9,8 @@
  * its own rows back out of the DOM for scroll restoration, and its cards change height in place as
  * their primary interaction. The structural blocker is the second one — windowing presupposes a real
  * scroll viewport, so giving this page one is a prerequisite decision about its scroll model, not a
- * detail. `docs/scale-and-limits.md` -> "Render windowing: the one list left unwindowed" lists the
- * four obstacles and what to try first if this list gets slow.
+ * detail. If this list gets slow, memoize the card render first, so that one edit stops re-rendering
+ * every card.
  *
  * The page's mechanisms live beside it in `importRuleSuggestions/`: bulk selection, the
  * matching-transactions report and unsaved suggestion edits are hooks, and a suggestion is a

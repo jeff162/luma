@@ -24,9 +24,9 @@ found, one came from a stated goal and caught a real defect (a dropped foreign-c
 nowhere), one from a contract, and six from passages retelling the code. None of those six mattered to a
 caller, because the contract each one illustrated still held.
 
-**Where it stands:** started, and paused while the code-health audits continue. `architecture.md` has
-been through all four steps of the method below: rewritten, with what it moved now in code comments and
-the citations to it repointed. Next is `scale-and-limits.md`.
+**Where it stands:** `architecture.md` and `scale-and-limits.md` have been through all four steps of the
+method below: rewritten, with what they moved now in code comments and the citations to them repointed.
+Next is `security-model.md`.
 
 ## Scope
 
@@ -81,6 +81,8 @@ stays as the rule.
    exception reads as a gap.
 7. **Does another doc own this?** Each decision has one definitive home. Another doc may repeat it where
    it helps the reader there, citing the home; a repeat without a citation is what drifts.
+8. **Is a measurement the reason for a decision?** Keep the decision, the figure that justifies it, and
+   what would reopen it. How the figure was reached, and what it was before a fix, go.
 
 Moving a retelling to a comment happens only when it would pass `code-commenting-style.md` at that site,
 after checking the code and its callers agree with it; otherwise it is deleted.

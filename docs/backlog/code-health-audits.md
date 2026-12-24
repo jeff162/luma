@@ -16,7 +16,7 @@ Three passes to repeat every so often. None changes what users see:
 | Audit | Next scope |
 | --- | --- |
 | [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | each side has had two passes; next, whichever has changed more since |
-| [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on each reference doc once it has had its [documentation review](documentation-review.md), so no claim is checked that the review would cut; `architecture.md` is ready for it, scoped under [The second pass on `architecture.md`](#the-second-pass-on-architecturemd) |
+| [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on each reference doc once it has had its [documentation review](documentation-review.md), so no claim is checked that the review would cut; `architecture.md` is ready for it, scoped under [The second pass on `architecture.md`](#the-second-pass-on-architecturemd), and so is `scale-and-limits.md` |
 | [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | the page-load reads, `/tasks`, the background catch-up and the passes after an import or a sync are done, and so is the Balances frame, whose history is cached; their verdicts are in `scale-and-limits.md`, and the next scope is not chosen yet |
 
 Verify each change with `cd frontend && npm run lint` and `npm run build`, plus
@@ -190,7 +190,7 @@ lens is worked out when asked for, because a stored copy would go stale with not
 (`architecture.md`). That is right where the cost is small or follows use. It goes wrong where the cost
 grows with the ledger and is paid on every page load for an answer that rarely changes; the balance
 history was one, for its flag and for the Balances frame, and is now cached (`scale-and-limits.md` →
-*Balance history is read whole once per change*).
+*Work that grows with the ledger*).
 
 ### How to run it
 
@@ -206,8 +206,9 @@ history was one, for its flag and for the Balances frame, and is now cached (`sc
   ledger, and the answer rarely changes: cache it behind a column-scoped epoch, the `rule_reach_epoch` and
   `balance_history_epoch` pattern (`db/epochs.py`), whose triggers watch only the columns the answer
   reads, so no write site has to remember to clear it.
-- **Record the verdict** in `scale-and-limits.md` beside the existing sections, a deliberate "leave it"
-  included, since an unrecorded one gets investigated again.
+- **Record the verdict** as a row in the table in `scale-and-limits.md` → *Work that grows with the
+  ledger*, a deliberate "leave it" included, since an unrecorded one gets investigated again. A row is the
+  current cost and the reason for the verdict; how the figure was reached stays out.
 
 What the page-load sweep showed about running it:
 
@@ -229,12 +230,12 @@ What the page-load sweep showed about running it:
   two copies before reading the code: the transfer ties grew fourfold over rows outside their window
   because the planner had switched indexes, misled by sampled statistics.
 - **The larger ledger that worked** repeats every row nine times, each copy shifted back 13 years, then
-  runs `ANALYZE`. Repeating rows a few days apart makes near-identical charges the real ledger never
-  has, and stalled the Amazon matcher (the risk recorded in `scale-and-limits.md` → *The Tasks list is
-  recomputed on every mutation*). Copy the import batches, splits, links and link members with the rows,
-  under mapped ids: with the batches shared, each batch holds ten times its rows and per-batch costs read
-  wrong, and without the links the wallet rows have no pairings. Judged pairs (`suspect_pair_distinct`)
-  are not copied, so a duplicate scan on it flags pairs the user has already dismissed.
+  runs `ANALYZE`. Repeating rows a few days apart makes near-identical charges the real ledger never has,
+  and stalled the Amazon matcher: its counts did not finish in five minutes. Copy the import batches,
+  splits, links and link members with the rows, under mapped ids: with the batches shared, each batch
+  holds ten times its rows and per-batch costs read wrong, and without the links the wallet rows have no
+  pairings. Judged pairs (`suspect_pair_distinct`) are not copied, so a duplicate scan on it flags pairs
+  the user has already dismissed.
 - **Profile a cost that grows faster than the ledger before classifying it.** `cProfile` sorted by own
   time names the loop; in this sweep each superlinear cost was a loop over one set nested in a loop over
   another (cards × rows, same-amount pairs across all history).
