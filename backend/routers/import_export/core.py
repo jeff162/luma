@@ -2740,7 +2740,7 @@ def _ensure_imported_batch_category(conn, batch_id: str, raw_name: str):
     existing = _find_category_by_normalized_name(conn, normalized_name)
     if existing:
         if not existing["is_active"]:
-            # Set-aside / deleted label: the row imports uncategorized (caller leaves
+            # Deleted label: the row imports uncategorized (caller leaves
             # category_id / category_source NULL, keeps imported_category). Never resurrect
             # the inactive leaf or create a fresh one for the same label.
             return None

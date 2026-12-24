@@ -46,6 +46,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   that had been deleted or renamed.
 - Deleting a category with a replacement moves its rules to the replacement. They used to be deleted without
   saying so. With no replacement they are still deleted, and the confirmation now says so.
+- Deleting a category no longer empties the recurring series confirmed for its transactions and suggests them
+  again as new ones.
 - Deleting a group keeps its categories' labels out of later imports, as deleting a category does. An import
   used to create them again.
 - Undoing an import no longer removes a category that part of a split transaction uses.

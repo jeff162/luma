@@ -822,19 +822,22 @@ def transfer_review(conn: sqlite3.Connection, *, window_months: int = _WINDOW_MO
 
 def _match_transfer_members(pool: list[dict], series: sqlite3.Row, decisions) -> list[dict]:
     """The rows a user-owned transfer series currently owns: both legs of every pair running between its
-    two accounts under its category. Re-pairs the pool rather than trusting the stored membership, for
-    the same reason payee membership is recomputed — it is a cache of what currently matches."""
+    two accounts under its category, or under any when it has none. Re-pairs the pool rather than trusting
+    the stored membership, for the same reason payee membership is recomputed — it is a cache of what
+    currently matches."""
     chosen, dismissed = decisions
     pairs, _ = pair_money_movements(pool, chosen=chosen, dismissed=dismissed)
     keys = series.keys()
     wanted = (series["scope_account_id"] or series["account_id"],
               (series["counterpart_scope_account_id"] if "counterpart_scope_account_id" in keys
-               else _counterpart_of(series)),
-              series["category_id"])
+               else _counterpart_of(series)))
     by_id = {row["id"]: row for row in pool}
     out = []
     for pair in pairs:
-        if group_key(pair) != wanted:
+        *accounts, category_id = group_key(pair)
+        if tuple(accounts) != wanted:
+            continue
+        if series["category_id"] is not None and category_id != series["category_id"]:
             continue
         out.extend(by_id[i] for i in (pair["out_id"], pair["in_id"]) if i in by_id)
     return out
@@ -1018,8 +1021,8 @@ class ReconcileResult(NamedTuple):
 
 def _reconcile_priority(series: sqlite3.Row, rule_rank: dict[str, int]):
     """Order series so exclusive row-claiming is deterministic and sensible: rule-backed first, in rule
-    precedence, then active before ended, account-scoped before account-agnostic, higher confidence first,
-    then id for a stable tiebreak."""
+    precedence, then active before ended, account-scoped before account-agnostic, limited to a category before
+    not, higher confidence first, then id for a stable tiebreak."""
     is_rule = series["source"] == "rule" and series["rule_id"]
     return (
         # A rule's matches are the rule's. Membership there is an instruction the user wrote, not a
@@ -1038,6 +1041,9 @@ def _reconcile_priority(series: sqlite3.Row, rule_rank: dict[str, int]):
         # first would recreate the per-account fragments the pairing exists to replace.
         0 if _counterpart_of(series) else 1,
         0 if series["account_id"] else 1,              # account-scoped before agnostic
+        # A series with no category matches a payee's charges in every category, so claiming first it would
+        # take those of the payee's other series.
+        0 if series["category_id"] else 1,
         -(series["confidence"] or 0.0),                # higher confidence first
         series["id"],                                  # stable
     )

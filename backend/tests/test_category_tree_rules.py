@@ -21,6 +21,7 @@ import tempfile
 import unittest
 import uuid
 from contextlib import contextmanager
+from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -36,6 +37,7 @@ from backend.routers.categories import (
 )
 from backend.routers.rules import RuleCreate, create_rule_core, ensure_rule_series
 from backend.services.excluded_categories import find_reimbursable_group_id
+from backend.services.recurring_detection import scan_and_store
 from backend.services.reimbursements import create_reimbursement, receivable_amounts
 from backend.services.txn_splits import save_split
 
@@ -240,6 +242,115 @@ class DeleteReplacementTests(CategoryTreeTestCase):
         with self._db() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM category_rule").fetchone()[0], 0)
         self.assertEqual(self._series(), [])
+
+
+class DeleteAndRecurringSeriesTests(CategoryTreeTestCase):
+    """A series no rule defines keeps its charges when their category is deleted. Left on the deleted category,
+    it matched none of them at the next scan, and the charges came back as a new series to confirm."""
+
+    def setUp(self):
+        super().setUp()
+        self.group = self._group("Entertainment")
+        self.old = self._leaf(self.group, "Subscriptions")
+        self.new = self._leaf(self.group, "Streaming")
+
+    def _monthly(self, *, category_id: str, amount: float = 15.0, account: str | None = None,
+                 days_ago: int = 0) -> None:
+        with self._db() as conn:
+            for i in range(6):
+                conn.execute(
+                    "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, display_name, raw_name, "
+                    "date) VALUES (?, ?, ?, ?, 'Netflix', 'Netflix', 'Netflix', ?)",
+                    (str(uuid.uuid4()), account or self.account, category_id, amount,
+                     (date.today() - timedelta(days=days_ago + 30 * i)).isoformat()),
+                )
+
+    def _confirmed_after_scan(self) -> str:
+        with self._db() as conn:
+            scan_and_store(conn)
+            conn.execute("UPDATE recurring_series SET confirmed = 1")
+            (row,) = conn.execute("SELECT id FROM recurring_series").fetchall()
+        return row["id"]
+
+    def _series_after_scan(self) -> list[tuple]:
+        with self._db() as conn:
+            scan_and_store(conn)
+            return [tuple(row) for row in conn.execute(
+                "SELECT s.id, s.category_id, (SELECT COUNT(*) FROM txn t WHERE t.recurring_series_id = s.id) "
+                "FROM recurring_series s")]
+
+    def test_a_confirmed_series_follows_its_charges_to_the_replacement(self):
+        self._monthly(category_id=self.old)
+        series_id = self._confirmed_after_scan()
+        with self._path():
+            delete_category(self.old, CategoryDelete(replacement_category_id=self.new))
+        self.assertEqual(self._series_after_scan(), [(series_id, self.new, 6)])
+
+    def test_without_a_replacement_a_confirmed_series_keeps_its_charges_through_recategorizing(self):
+        self._monthly(category_id=self.old)
+        series_id = self._confirmed_after_scan()
+        with self._path():
+            delete_category(self.old, None)
+        self.assertEqual(self._series_after_scan(), [(series_id, None, 6)])
+        with self._db() as conn:
+            conn.execute("UPDATE txn SET category_id = ?", (self.new,))
+        self.assertEqual(self._series_after_scan(), [(series_id, None, 6)])
+
+    def test_charges_moved_into_transfers_are_read_as_transfers_without_waiting_for_a_scan(self):
+        movement = self._group("Moving money")
+        payoff = self._leaf(movement, "Card Payoff")
+        card = str(uuid.uuid4())
+        with self._db() as conn:
+            conn.execute("UPDATE category SET exclude_from_totals = 1 WHERE id = ?", (movement,))
+            conn.execute("INSERT INTO account (id, provider, name, display_name) "
+                         "VALUES (?, 'fixture_tree', 'Rewards Card', 'Rewards Card')", (card,))
+        self._monthly(category_id=self.old, amount=120.0)
+        self._monthly(category_id=self.old, amount=-120.0, account=card)
+        with self._db() as conn:
+            scan_and_store(conn)
+        with self._path():
+            delete_category(self.old, CategoryDelete(replacement_category_id=payoff))
+        with self._db() as conn:
+            series = [tuple(row) for row in conn.execute(
+                "SELECT account_id, counterpart_account_id FROM recurring_series")]
+        self.assertEqual(series, [(self.account, card)])
+
+    def test_a_series_left_without_a_category_does_not_take_another_series_charges(self):
+        """One payee can bill two things, told apart only by category. The surviving series is the less
+        confident one here, so confidence alone would let the other claim its charges first."""
+        self._monthly(category_id=self.old)
+        self._monthly(category_id=self.new, days_ago=10)
+        with self._db() as conn:
+            scan_and_store(conn)
+            conn.execute("UPDATE recurring_series SET confirmed = 1, "
+                         "confidence = CASE category_id WHEN ? THEN 0.9 ELSE 0.6 END", (self.old,))
+        with self._path():
+            delete_category(self.old, None)
+        self.assertEqual({row[1]: row[2] for row in self._series_after_scan()}, {None: 6, self.new: 6})
+        with self._db() as conn:
+            kept = conn.execute("SELECT COUNT(*) FROM txn t JOIN recurring_series s ON s.id = t.recurring_series_id "
+                                "WHERE t.category_id = ? AND s.category_id = ?", (self.new, self.new)).fetchone()[0]
+        self.assertEqual(kept, 6)
+
+    def test_a_confirmed_transfer_series_takes_its_movements_back_once_they_are_filed_again(self):
+        """An uncategorized row is not money movement, so the series holds nothing until its rows are filed as
+        movement again. It has to match them then, because it already keeps a new series from being proposed."""
+        movement = self._group("Moving money")
+        old, new = self._leaf(movement, "Card Payment"), self._leaf(movement, "Card Payoff")
+        card = str(uuid.uuid4())
+        with self._db() as conn:
+            conn.execute("UPDATE category SET exclude_from_totals = 1 WHERE id = ?", (movement,))
+            conn.execute("INSERT INTO account (id, provider, name, display_name) "
+                         "VALUES (?, 'fixture_tree', 'Rewards Card', 'Rewards Card')", (card,))
+        self._monthly(category_id=old, amount=120.0)
+        self._monthly(category_id=old, amount=-120.0, account=card, days_ago=1)
+        series_id = self._confirmed_after_scan()
+        with self._path():
+            delete_category(old, None)
+        self._series_after_scan()
+        with self._db() as conn:
+            conn.execute("UPDATE txn SET category_id = ?", (new,))
+        self.assertEqual(self._series_after_scan(), [(series_id, None, 12)])
 
 
 class ReimbursementClaimTests(CategoryTreeTestCase):

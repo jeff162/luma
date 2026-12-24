@@ -87,7 +87,7 @@ The backend uses explicit SQL and feature-oriented router modules rather than an
   Help pages
 
 `lib/api.js` is the one API wrapper the frontend uses, and `lib/filterParams.js` the one translation of
-the filter chips into API parameters (`data-model.md` → *One facet registry, both halves*).
+the filter chips into API parameters (`data-model.md` → *Filter facets*).
 
 Before building a piece of UI, look it up in [`shared-components.md`](shared-components.md): it lists,
 by job (filtering, transaction lists, dialogs, pickers, charts and more), which shared component to use
@@ -185,8 +185,8 @@ no page to re-query.
   an alert, scoped by owner, account or account type. Manually overridden categories are preserved.
 
 - **Shared filter facets:** every axis the FilterBar exposes is declared once and consumed by every
-  faceted endpoint (`services/transaction_facets.py`; `data-model.md` → *One facet registry, both
-  halves*).
+  faceted endpoint (`services/transaction_facets.py`; `data-model.md` → *Filter
+  facets*).
 
 - **Owner lens** (`data-model.md` → *Owner lens*): transaction reads narrow on the server. A list a page
   holds whole is narrowed on the client by the owners each item reaches, while the recurring signals and

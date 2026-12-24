@@ -10,6 +10,7 @@ they are exposed through the API and the UI is in `architecture.md`.
 - [Accounts](#accounts)
 - [Transactions](#transactions)
 - [Categories](#categories)
+- [Filtering transactions](#filtering-transactions)
 - [Rules](#rules)
 - [Recurring series](#recurring-series)
 - [Import batches and profiles](#import-batches-and-profiles)
@@ -635,219 +636,136 @@ A live row always has NULL here, so a restore clears it.
 
 ## Categories
 
+A row of `category` is a **group** (no `parent_id`) or a **category** inside one (a *leaf*). A group is a
+reporting rollup; a leaf is what a transaction, a split part or a rule names. Backed up.
+
 ### Two levels
 
-Categories are **groups** (top level) and **leaf categories** (children), for example the group
-`Food & Drink` with leaves `Groceries` and `Dining Out`.
-
-- **A transaction is assigned only to a leaf.** The assignment endpoints reject a group id, imports
-  resolve a file label to a leaf (creating one under `Unassigned` if none matches), and seed rules look
-  up leaves only. A group is a reporting rollup.
-- **The two levels are enforced at the API.** A parent must be an active top-level group, a group that
-  holds categories cannot be placed inside another, and nothing can be placed inside itself. Requiring
-  every parent to be top-level rules out depth and cycles together. A move that would break the shape
-  is refused.
-- **Names are unique within a kind** after trimming and case-folding. A leaf and a group may share a
-  name, because the only path that resolves a bare name to an assignable category looks at leaves.
+- **Only a leaf is assigned.** A label in a file, and a starter rule's target, are looked up among leaves only.
+- **There are exactly two levels.** Reports roll a leaf up into its group and stop, so anything deeper would be
+  counted in neither. Every write refuses a parent that is not an active group, and a group that still holds
+  categories cannot be placed in another.
+- **Names are unique among groups and among leaves**, ignoring case and spacing. A leaf and a group may share a
+  name, because nothing looks a name up without knowing which it wants.
 
 ### What a group carries
 
-- **`category_type`**: `expense` or `income`. A leaf's type is its group's: moving a leaf rewrites its
-  type, retyping a group carries every leaf with it (inactive ones included), and a leaf cannot be given
-  its own. A leaf may hold NULL and inherit. This is what keeps a group's total equal to the sum of its
-  slices (see [Reporting assumptions](#reporting-assumptions)).
-- **`exclude_from_totals`**: removes the group and its leaves from charts and totals. It is `NOT NULL`,
-  so a parent always wins `COALESCE(parent.exclude_from_totals, leaf.exclude_from_totals, 0)`.
-- **`sort_order`**: the order shared by the Categories page and the pickers. A new group joins its
-  section alphabetically unless the user has reordered it.
-
-Colour is derived in the UI from stable ids and names; none is stored. Categories and groups have no
-`owner_id`. Dimensions such as personal/shared or essential/discretionary are tags, attached to a group,
-a leaf or a transaction through `category_tag` / `txn_tag`.
+- **A leaf's type is its group's** (`category_type`, `expense` or `income`). Moving the leaf or retyping the
+  group changes the leaf with it, a deleted one included. Otherwise a group's total would stop equaling the sum
+  of its categories (see [Reporting assumptions](#reporting-assumptions)). A NULL type inherits.
+- **The group's `exclude_from_totals` wins over the leaf's**, so a leaf cannot put itself back into totals its
+  group is left out of.
+- **A category has no owner.** Personal or shared, essential or discretionary, is a tag on the group, the
+  category or the transaction (see [Tags](#tags)).
 
 ### System groups
 
-- **`Unassigned`** holds categories an import created that the user has not yet placed. It takes part in
-  filters and reports, cannot be renamed or deleted, and may be hidden while empty.
-- **`Transfers`** (`system_key`, excluded) is where the app files money movement of its own: the Amazon
-  importer's matched card charge, wallet funding legs. Its `exclude_from_totals` is the user's to
-  clear, since nothing computes against it.
-- **`Reimbursable`** (`system_key = 'reimbursable'`, excluded) holds money owed back. Its exclusion is
-  locked (see [Reimbursable expenses](#reimbursable-expenses)).
+Luma files into three groups itself. Each is found by `system_key`, never by name, so a rename cannot lose it,
+and none can be deleted or moved into another group, which would leave the next write to create a second one.
 
-A keyed group is resolved by key before name, so a rename cannot lose it, and it cannot be deleted or
-moved inside another group. Every lookup requires `parent_id IS NULL`, so a reparented group would make
-the next write create a second one.
+- **`Unassigned`** holds the categories an import created that nobody has placed yet. It counts in reports like
+  any other group. It cannot be renamed.
+- **`Transfers`** holds money movement Luma recognizes itself, such as a card charge matched to its order. It
+  starts excluded from totals, and the user may change that, since nothing is computed from it.
+- **`Reimbursable`** holds money owed back. Its exclusion is locked, because the outstanding balance depends on
+  it (see [Reimbursable expenses](#reimbursable-expenses)).
 
 ### Seeding
 
-A new data database is seeded with the group skeleton only: the top-level groups with their type and
-exclusion, plus the system groups. It gets no leaves and no rules. Starter leaves and rules are added on
-request through `POST /categories/generate-starter`, which is idempotent, and by the demo dataset.
-
-Groups ship because the import's *Group Imported Categories* workspace needs buckets to drop labels
-into. Leaves and rules do not, so that a user bringing their own categories has no taxonomy and no
-data-mutating rules imposed. The built-in rules target leaves by name, so withholding the leaves
-withholds the rules.
+**A new database gets groups and nothing else.** The groups are there so that *Group Imported Categories* has
+somewhere to put labels. Starter categories and rules are added only on request, so someone bringing their own
+categories has none they did not choose and no rule that changes their data. A later start creates a missing
+system group and changes nothing the user has.
 
 ### Lifecycle flags
 
-A category carries `is_active` (default 1), `set_aside` (default 0) and `import_pending` (default 0).
+- **`import_pending`**: an import created the category and it is waiting in *Group Imported Categories*. Placing
+  or deleting it clears the flag for good, so a category made by hand or recovered never appears there.
+- **`set_aside`**: a waiting category the user chose not to place now. It is an ordinary category otherwise, and
+  imports keep using it.
+- **`is_active = 0`**: deleted. **Only deletion suppresses a label**: a later import leaves its rows
+  uncategorized instead of creating the category again. Removing the category permanently ends that.
 
-- **`import_pending = 1`** marks a label waiting in the *Group Imported Categories* workspace, which
-  shows only active `Unassigned` leaves with the flag. Import sets it when it creates a leaf for a
-  label. It is cleared when the category is placed in a group or deleted, and is never set again, so a
-  user-created or recovered category under `Unassigned` does not appear in the workspace.
-- **`set_aside = 1`** parks a pending label out of the "still needs sorting" pool. The category stays
-  active, keeps its transactions, and future imports of the label still categorize to it.
-- **`is_active = 0`** is a soft delete, and the only state that suppresses a label from future imports.
+`import_source_batch_id` names the import that created a category, so undoing that import can remove it. It is
+cleared once another import uses the label, and undo never removes a category that is placed or in use.
 
-Deleting a **leaf**:
+**Nothing that is live points at a deleted category.** A delete moves what pointed at it to the replacement, or
+clears it when there is none:
 
-- rewrites the branch's transactions first (`_rewrite_branch_categorizations`). With no replacement they
-  become uncategorized (`category_id`, `category_source` NULL, `category_overridden = 0`) and keep their
-  `imported_category` text; with a replacement they move to it. An inactive category is therefore
-  referenced by no live transaction
-- **rewrites the split allocations too, and they are the row's categorization.** A part filed in the
-  branch follows the replacement, or is left naming nothing, which the expansion seam already reads as
-  uncategorized; the row stays split, because its allocations exist nowhere else. A split row's own
-  `category_id` is the stashed prior rather than a categorization, so that value is repointed while
-  `category_source = 'split'` and its lock bit stay as they are
-- clears `import_pending` and keeps `parent_id`, which is how reactivation returns it to its group
-- moves every rule that targets it to the replacement, with the recurring series the rule defines, or deletes
-  the rules and their series when there is none; the categorizer also skips any rule whose target is inactive
-- removes it from `GET /categories` and `/categories/flat`; it appears in `GET /categories/inactive`
+- **Transactions** become uncategorized and keep their `imported_category`. They are unlocked either way, since
+  a delete is not a judgment about any one of them.
+- **A split's parts** follow in the same way and the transaction stays split, because its parts are recorded
+  nowhere else. The category from before the split is repointed too.
+- **Rules**, those in the trash included, move to the replacement with the recurring series they define, or are
+  deleted with them. A rule has to name an active category.
+- **Other recurring series** follow their charges to the replacement. With none they are no longer limited to a
+  category; left on the deleted one they would match nothing, and their charges would be proposed again as new.
+- **Category choices saved in a data source or an import card** are category ids inside JSON (`column_map`,
+  `config_snapshot`), which no foreign key reaches.
 
-**Whether a category is in use is one question** (`_categories_referenced_by_transactions`), asked by
-the delete preview, the usage summary and the empty sweep alike. It reads the expansion seam as well as
-`txn.category_id`, because a split's money is filed in `txn_split` and the column holds only the prior.
-Both columns are `ON DELETE SET NULL`, so a reader that misses the allocations reports a category as
-unused and the removal then moves that money to *Uncategorized* with nothing on screen saying so.
+**A deleted group is removed outright**, since it is not a label to suppress. Its categories are deleted as
+above and move to `Unassigned`: with no parent they would read as groups, and their labels would no longer be
+suppressed.
 
-Deleting a **group** removes the row outright, since a group is a container and not an import label.
-Its leaves are deactivated like any leaf and move to `Unassigned`, where they reactivate. A leaf left with
-no parent would read as a group, and its label would no longer be suppressed.
+**Recovering a category** returns it to its group, or to `Unassigned` if the group is gone. It does not take
+back the transactions the delete cleared.
 
-**Reactivation** sets `is_active = 1`, clears `set_aside`, leaves `import_pending = 0`, and restores the
-leaf to its former group when that group is still an active top-level group, else to `Unassigned`. It
-does not recategorize the transactions the deletion cleared.
+**Anything that removes a category for good has to count split parts as use.** The foreign keys clear a
+reference instead of refusing, so money filed in a missed one becomes uncategorized with nothing on screen
+saying so. The empty-category cleanup also counts the category a split had before it was split; the counts on
+the Categories page and in the delete confirmation do not, since they say what is filed there now.
 
-**Permanent delete** (`DELETE /categories/{id}/forever`) accepts only an inactive category, which is
-what makes it safe: nothing references one. It refuses anyway while a split allocation still names the
-branch — the state the delete above no longer produces, so reaching it means a backup predating that
-rewrite, and the foreign key would otherwise null the allocation. Afterwards the label is no longer
-suppressed, so a future import creates a fresh pending leaf.
+## Filtering transactions
 
-**Empty cleanup** (`POST /categories/empty-cleanup`) removes, outright, every active non-system leaf
-that is not import-pending and that no transaction (trashed or not, allocations included) and no rule
-references, then every non-system group left without children. The set is recomputed server-side. It
-removes rather than deactivates, so a leaf it misread as empty would be destroyed instead of parked.
-
-**Undo of an import** removes only still-pending leaves that import created.
+One set of filters narrows the transaction list, every summary and chart, the CSV export and "select all
+matching". A total and the list it opens have to hold the same rows, and a bulk action has to change exactly the
+rows that were counted.
 
 ### Filter exclusion ("is not")
 
-The shared transaction filter accepts each facet (account, group, category, owner, payee, tag,
-attribute) as an include set and an exclude set (`exclude_*` parameters). It feeds the list, the bulk
-"select all matching" resolver, every `/transactions/summary/*` endpoint and the CSV export.
+- **Within one filter the chosen values OR; across filters everything ANDs.** Exclusions each remove their own
+  rows.
+- **A row the include form would not match survives the exclude form.** "Not Groceries" keeps uncategorized
+  rows. SQL's `NOT IN` drops them, since a comparison with NULL is unknown, so exclusion is always built as the
+  negation of the include form (`negate_membership`).
+- **A bucket such as *Uncategorized* or *Unassigned* is a value like any other**, so excluding it removes the
+  rows it names.
+- **A tag filter reads effective tags** (see [Tags](#tags)), so "not Business" also drops a row that has the tag
+  only through its account.
 
-- **Combination.** Within a facet, include ids OR and exclude ids AND; across facets everything ANDs.
-  Groups and leaf categories are one facet (see *One facet registry, both halves*).
-- **Exclusion is the NULL-safe negation of the same membership expression the include path builds**:
-  `COALESCE((membership), 0) = 0`. A bare `NOT IN` is SQL-unknown for a NULL category and would drop
-  every uncategorized row from "not Groceries". The invariant is that a row the include set does not
-  match survives that facet's exclusion.
-- **Excluding a synthetic bucket is the inverse.** Excluding *Uncategorized* is `category IS NOT NULL`
-  (sign-scoped for the expense and income buckets); excluding the owner `unassigned` bucket removes the
-  rows of the account groups no one owns, since that is the set the user named.
-- **The tag facet's membership is an `EXISTS`** (`effective_tag_match_sql` in
-  `services/transaction_tags.py`): the tag is direct, or inherited from the leaf, its group or the
-  effective account, and is not blocked on the row. `EXISTS` is never NULL, so exclusion is a plain
-  `NOT`. A row tagged only through its account is therefore excluded by "not that tag".
-- **Untagged** (`UNTAGGED_FILTER_ID`) is the rows with no effective tag at all. Real ids and the bucket
-  OR within the facet (`tag_filter_membership_sql`).
-- **`require_all_tag_ids`** is a separate AND constraint ("has all of these",
-  `effective_tag_match_all_sql`) that applies alongside the OR `tag_ids`. The tag-report drill uses it
-  to scope rows to an exact signature. The app-wide filter bar does not offer it.
-- The frontend carries `mode: 'include' | 'exclude'` on each selection and splits selections by type and
-  mode (`ui-patterns.md` → *Pickers and filters*).
+### Filter facets
 
-### One facet registry, both halves
+A *facet* is one kind of filter: account, category, owner, payee, tag or attribute. Each is declared once in
+`services/transaction_facets.py` and once in `lib/filterParams.js`, and every endpoint takes the whole set.
+**An endpoint that does not know a filter does not fail; it answers unfiltered**, and its total stops matching
+the list it opens.
 
-`services/transaction_facets.py` declares each facet once: a `Facet` row (membership builder, the two
-parameter names, negation, separator), a `TransactionFacets` dependency carrying the query parameters,
-and `append_facets`, which walks the registry. `lib/filterParams.js` is the frontend counterpart.
-Adding an axis is a row in each.
+- **Only a bulk selection refuses a filter it does not know.** Every filter narrows, so dropping one there would
+  change more rows than were counted. Elsewhere an unknown parameter is ignored.
+- **Two ways of naming the same thing are one facet, and they OR.** Account by name or by type, category or
+  group, payee by name or by fragment. As two facets they would AND and match almost nothing. An account type
+  also covers an account added later.
+- **A payee fragment is compared with the name the row shows**, so every row returned shows why.
+- **The slice a drill opens is a scope, not a chosen value.** It ANDs with the page's filters
+  (`group_id`, `category_id`). As one more value it would OR, and the list would hold more than the figure that
+  opened it. The same holds for the tag report's exact set of tags and the Transactions toolbar's filter
+  (`require_all_tag_ids`, `require_all_attribute_ids`).
+- **A report compares the amount filter with each split part**, because parts are what it counts. The unscoped
+  list compares the whole transaction.
+- **The CSV export is the list**: the same filters, rows and order.
 
-The registry exists because an endpoint that has not learned a facet does not fail; it answers
-unfiltered, and a total stops matching the list it drills into.
+### Attributes
 
-- `_BULK_FILTER_KEYS` on the bulk endpoint is built from `FACET_PARAM_NAMES` and `AMOUNT_PARAM_NAMES`.
-  A key missing there would widen the set a bulk action resolves past the count on screen.
-- `tests/test_transaction_facets.py` asserts every faceted endpoint accepts every facet and the amount
-  filter.
-- **The amount filter travels with the facets but is not one.** The FilterBar's amount filter (a
-  debit/credit side and a magnitude range, `AmountFilter` / `append_amount_filter`) has no chip and no
-  include/exclude pair, so it is its own dependency, taken by every endpoint that takes the facets.
-  Reports compare each split part's amount, because that is what they count; the unscoped ledger
-  compares the whole transaction.
-- **A facet may be named in more than one way, and the ways OR.** The payee facet takes whole names
-  (`payees`) and fragments (`payee_contains`) as variants of one facet, because two facets would AND.
-  The fragment is compared against the name the row shows, so a row is never returned for a raw
-  descriptor it does not display. `GET /transactions/payee-names` lists the names a fragment selects.
-  The account facet likewise takes ids (`account_ids`) and types (`account_types`), so "credit cards
-  plus one checking account" is one selection, and an excluded account can be carved out of an included
-  type. A type covers an account added after the chip was picked. The category facet takes groups
-  (`group_ids`) and leaves (`category_ids`) the same way, because both are picked from one tree.
-- **A drill's slice is a scope, not a facet value.** A drill into one group or category of a breakdown
-  sends it as `group_id` or `category_id`, to the list feed and to the trend endpoints alike, which AND
-  with every facet, so the list and the trend bars are the rows behind the slice's figure under the
-  page's filter. `group_id` is a group's own leaves, as the group breakdown counts it: uncategorized rows
-  are their own slice there, even though the Categories page shows them under Unassigned. Folded into `group_ids` / `category_ids`
-  it would OR with the filter's own selection and widen the list past the slice.
-- **The CSV export takes the list feed's whole filter, row source and order**
-  (`transaction_list_filters`, `transaction_list_scope` in `routers/transactions.py`), so the file holds
-  the rows on screen. `tests/test_export_matches_ledger.py` asserts the dependency names every filter
-  the list accepts.
+An attribute is a yes-or-no property of a transaction, such as having an attachment, belonging to a recurring
+series or needing review. Most match a marker shown on the row and use the same name.
+`services/transaction_attributes.py` holds the list.
 
-### Attributes — filtering by what a row is
-
-The other facets ask what a transaction is filed under. The attribute facet
-(`services/transaction_attributes.py`, `attribute_ids` / `exclude_attribute_ids`) asks what it is:
-carries an attachment, belongs to a recurring series, has money owed back, needs review. The vocabulary
-is the row's own marker strip, so reading a row and filtering for it use the same words.
-
-- **A relationship is one attribute covering both sides.** `reimbursable` holds the expense and the
-  repayment; `refund` holds the payment and the money that came back.
-- **`purchase`** is labelled *Multi-payment purchase*, because splits and multi-payment purchases are
-  the pair `mechanism-index.md` records as confused, and "payments" is the word that separates them.
-- **`from-connection` and `from-file`** are provenance. The discriminator is
-  `external_transaction_id`: it is present on every synced row and never written by a file importer, so
-  both predicates stay on `txn` with no join. The file predicate excludes the provider id instead of
-  asking for a batch, because a synced row has an `import_batch_id` too. A hand-entered row matches
-  neither.
-- **Keys are plain words** (`attachment`, `needs-review`) and double as the `?only=<key>` deep link.
-- **Every predicate is NULL-free**, so "is not X" returns every row that is not X.
-- **An unknown key is ignored; an unknown parameter is a 400.** A stale key from an old link narrows to
-  what it can still express, as a deleted tag id does.
-- **`in_filter_bar`** marks `uncategorized` as absent from the filter bar, because the Categories tab
-  already offers that bucket. The ledger's quick filter and `?only=` links still use it.
-- **`rule-alert`** is not on the marker strip and not in the filter bar. It is the list a rule alert's
-  Task opens: every live row a live alert caught.
-- **`after-close`** is likewise the list the closed-account Task opens: rows dated after their account or
-  its group closed (see [Closing an account](#closing-an-account)).
-- **`excluded-from-totals`** is the rows a report marks ⊘: filed under a category or group with
-  `exclude_from_totals`, the parent's flag winning as it does in every summary. It is not in the filter
-  bar; the quick filter offers it. An account report's footer counts it over the whole window and opens
-  its list on it.
-- `GET /transactions/filter-attributes` serves the vocabulary with labels and descriptions, so the
-  frontend holds no copy.
-- **`require_all_attribute_ids`** is the AND counterpart, sent by the ledger's toolbar filter. Values
-  within a facet OR, so folding the toolbar's key into `attribute_ids` would widen the result. It is not
-  a facet and is named by hand in `_BULK_FILTER_KEYS`.
-
-Recurring is an attribute and not a tag, because facets AND with each other: "Business" and "Recurring"
-together must mean both.
+- **A relationship is one attribute covering both sides**: the expense and its repayment, the payment and its
+  refund.
+- **"Is not X" returns every row that is not X**, so no attribute may be unknown for a row.
+- **An unknown attribute is ignored**, so an old link still narrows by the rest.
+- **Recurring is an attribute, not a tag**, because values within a facet OR: "Business" and "Recurring" together
+  have to mean both.
 
 ## Rules
 
@@ -1309,8 +1227,8 @@ manually created series are always `variable`; for a rule-backed one the rule ow
 
 - **A transaction belongs to at most one series, and `occurrence_count` equals the linked-row count.**
   User-owned series claim in priority order (rule-backed first, then active before ended,
-  account-scoped before account-agnostic, then confidence), each taking only unclaimed rows, and stats
-  are written from exactly the rows owned.
+  account-scoped before account-agnostic, limited to a category before not, then confidence), each taking
+  only unclaimed rows, and stats are written from exactly the rows owned.
 - **An auto candidate is skipped when a user-owned series covers it**: same payee and category with an
   overlapping account scope, where NULL covers every account.
 - **A row a link set aside as a second record of counted money is not a member of anything**

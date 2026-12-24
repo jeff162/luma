@@ -24,6 +24,7 @@ from backend.services.excluded_categories import (
     find_reimbursable_group_id,
     reimbursable_leaf_ids,
 )
+from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
 from backend.services.reimbursements import links_claiming
 
 router = APIRouter()
@@ -313,6 +314,18 @@ def _rewrite_branch_rules(conn, affected_ids: list[str], replacement_category_id
         conn.execute("UPDATE recurring_series SET category_id = ? WHERE rule_id = ?", (replacement_category_id, rule_id))
 
 
+# The series no rule defines that are limited to a branch being removed. A series left on a removed category
+# matches none of its charges at the next scan, and they are proposed again as a new series, so it follows them
+# to the replacement. With no replacement it keeps no category limit: its charges are uncategorized now and may
+# be filed anywhere later.
+def _rewrite_branch_series(conn, affected_ids: list[str], replacement_category_id) -> None:
+    placeholders = ",".join("?" for _ in affected_ids)
+    conn.execute(
+        f"UPDATE recurring_series SET category_id = ? WHERE category_id IN ({placeholders})",
+        [replacement_category_id or None, *affected_ids],
+    )
+
+
 def _compute_empty_cleanup(conn) -> tuple[list[dict], list[dict]]:
     """Identify the removable "empty" groups and categories for the one-click cleanup.
 
@@ -561,9 +574,8 @@ def list_categories_flat():
 
 @router.get("/inactive")
 def list_inactive_categories():
-    # The recovery list is flat (no group nesting): set-aside and deleted categories are
-    # referentially empty leaves/branches the user may want to reactivate. Reactivation
-    # re-parents under Unassigned, so the original tree position is not meaningful here.
+    # The deleted categories, for recovery. Flat, because a category's group may be gone; `parent_id` still
+    # names the one it returns to (see `reactivate_category`). A set-aside category is active and not here.
     with get_db() as conn:
         rows = conn.execute(
             """
@@ -750,6 +762,8 @@ def delete_category(category_id: str, body: CategoryDelete | None = None):
         affected_ids = _get_affected_category_ids(conn, category_id)
         placeholders = ",".join("?" for _ in affected_ids)
         replacement_category_id = body.replacement_category_id if body else None
+        moved_txn_ids = [row["id"] for row in conn.execute(
+            f"SELECT id FROM txn WHERE category_id IN ({placeholders})", affected_ids)]
         # Replacing into another Reimbursable category keeps the claimed money inside the group, which is
         # the one delete that leaves every claim with something to stand on.
         reimbursable_leaves = set(reimbursable_leaf_ids(conn))
@@ -823,6 +837,7 @@ def delete_category(category_id: str, body: CategoryDelete | None = None):
             affected_ids,
         )
         _rewrite_branch_rules(conn, affected_ids, replacement_category_id)
+        _rewrite_branch_series(conn, affected_ids, replacement_category_id)
         # A group is an organizational container, not an import label: there is nothing to recover
         # and nothing to suppress from future imports, so a deleted group is removed outright rather
         # than parked in the Inactive list. Its child categories go inactive (deactivated above,
@@ -838,6 +853,8 @@ def delete_category(category_id: str, body: CategoryDelete | None = None):
             )
             conn.execute("DELETE FROM category_tag WHERE category_id = ?", (category_id,))
             conn.execute("DELETE FROM category WHERE id = ?", (category_id,))
+        owe_recurring_rescan(conn, moved_txn_ids)
+    settle_owed_rescans()
     return {"ok": True}
 
 
@@ -971,6 +988,7 @@ def hard_delete_category(category_id: str):
         # FK cascades would handle these, but delete explicitly so the result is correct regardless
         # of foreign-key enforcement on the connection.
         _rewrite_branch_rules(conn, affected_ids, None)
+        _rewrite_branch_series(conn, affected_ids, None)
         conn.execute(f"DELETE FROM category_tag WHERE category_id IN ({placeholders})", affected_ids)
         conn.execute(f"DELETE FROM category WHERE id IN ({placeholders})", affected_ids)
     return {"ok": True}

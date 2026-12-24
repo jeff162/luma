@@ -48,6 +48,7 @@ index in [`backlog/README.md`](backlog/README.md).
 - [Accounts](data-model.md#accounts)
 - [Transactions](data-model.md#transactions)
 - [Categories](data-model.md#categories)
+- [Filtering transactions](data-model.md#filtering-transactions)
 - [Rules](data-model.md#rules)
 - [Recurring series](data-model.md#recurring-series)
 - [Import batches and profiles](data-model.md#import-batches-and-profiles)
