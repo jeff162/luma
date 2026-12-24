@@ -32,6 +32,7 @@ import { RULE_PRIORITY_NORMAL } from '../lib/rulePriority.js'
 import RulePrioritySelect from './RulePrioritySelect.jsx'
 import { formatMoneyMagnitude } from '../lib/moneyDisplay.js'
 import { accountLabel } from '../lib/accountLabel.js'
+import { ruleOwnerChoices } from '../lib/owners.js'
 
 const sectionHeadStyle = {
   fontSize: 11, fontWeight: 700, color: 'var(--accent2)',
@@ -429,6 +430,7 @@ const RuleForm = forwardRef(function RuleForm({
 
   const [kwOpen, setKwOpen] = useState(initialAlternatives.length + initialFilters.length > 0)
   const [amtOpen, setAmtOpen] = useState(!!(initialAmount.amtLow != null || initialAmount.amtHigh != null || initialAmount.amtSide !== 'both'))
+  const ownerChoices = ruleOwnerChoices(owners, initialValues.ownerId ?? initialValues.owner_id)
   const [ownOpen, setOwnOpen] = useState(!!(initialValues.ownerId ?? initialValues.owner_id))
   const [accOpen, setAccOpen] = useState(!!(initialValues.accountId ?? initialValues.account_id))
   const [accTypeOpen, setAccTypeOpen] = useState(!!(initialValues.accountType ?? initialValues.account_type))
@@ -805,7 +807,7 @@ const RuleForm = forwardRef(function RuleForm({
             />
           </ConditionChip>
 
-          {owners.length > 0 && (
+          {ownerChoices.length > 0 && (
             <ConditionChip
               label="Owner"
               summary={ownOpen ? (owners.find(o => o.id === ownerId)?.name ?? null) : null}
@@ -815,7 +817,7 @@ const RuleForm = forwardRef(function RuleForm({
             >
               <select name="rule-owner" aria-label="Rule owner" value={ownerId} onChange={e => setOwnerId(e.target.value)} style={{ width: '100%', ...getFormControlStyle({ size: 'md', clickable: true }) }}>
                 <option value="">— Select owner —</option>
-                {owners.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
+                {ownerChoices.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
               </select>
               <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 5 }}>Restrict this rule to one owner&apos;s transactions</div>
             </ConditionChip>

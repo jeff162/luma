@@ -37,6 +37,7 @@ import { localStore, sessionStore } from '../lib/browserStorage.js'
 import { DRAG_SOURCE_STYLE, preventPressDefaults, startPointerDrag, useDropZone } from '../lib/pointerDrag.js'
 import { cssPoint, cssRect, cssViewport, toCssPx, uiScale } from '../lib/displaySize.js'
 import { useAnchoredPopup } from '../lib/anchoredPopup.js'
+import { isSharedOwner, ownerDeletionLines } from '../lib/owners.js'
 import { StatusPill } from '../components/connections/ConnectionStatus.jsx'
 
 const ACCOUNTS_SECTIONS_PREF_KEY = 'ui.accounts.sections'
@@ -107,11 +108,6 @@ const ACCOUNT_SORT_KEYS = ['name', 'type', 'owner', 'balance']
 const DEFAULT_ACCOUNT_SORT_DIRECTIONS = { name: 'asc', type: 'asc', owner: 'asc', balance: 'desc' }
 
 
-// "Shared" only becomes an assignable owner when there are multiple personal owners; otherwise it would just duplicate the sole-owner default.
-function isSharedOwner(owner) {
-  return !!owner?.is_shared || (owner?.name || '').trim().toLowerCase() === 'shared'
-}
-
 // Two accounts are owner-compatible if they share the same owner, or if either owner is the
 // shared owner — a shared account can be grouped with any personal account of the same type
 // since shared ownership often reflects a life-stage change, not a permanent categorization.
@@ -132,6 +128,7 @@ function getPersonalOwners(owners) {
   return owners.filter(owner => !isSharedOwner(owner))
 }
 
+// "Shared" only becomes an assignable owner when there are multiple personal owners; otherwise it would just duplicate the sole-owner default.
 function getAssignableOwners(owners) {
   const personalOwners = getPersonalOwners(owners)
   if (personalOwners.length <= 1) return personalOwners
@@ -1641,6 +1638,7 @@ export default function Accounts() {
   const [removalBusy, setRemovalBusy] = useState(false)
   const [noticeDialog, setNoticeDialog] = useState(null)
   const [promoteTagsDialog, setPromoteTagsDialog] = useState(null)
+  // `{ owner, preview }`: the owner whose deletion is being confirmed and what it would release.
   const [pendingOwnerDelete, setPendingOwnerDelete] = useState(null)
   const [ownerRenameDialog, setOwnerRenameDialog] = useState(null)
   // A wallet's match text being edited: { accountId, name, value }.
@@ -2518,7 +2516,7 @@ export default function Accounts() {
 
   async function confirmOwnerDelete() {
     if (!pendingOwnerDelete) return
-    const owner = pendingOwnerDelete
+    const { owner } = pendingOwnerDelete
     setPendingOwnerDelete(null)
     try {
       await deleteOwner(owner)
@@ -2597,15 +2595,18 @@ export default function Accounts() {
 
       {pendingOwnerDelete ? (
         <AppConfirmDialog
-          title="Delete owner?"
-          description={`Delete "${pendingOwnerDelete.name || 'owner'}"? Their accounts and categories will become unassigned.`}
+          title={`Delete owner "${pendingOwnerDelete.owner.name}"?`}
           confirmLabel="Delete"
           confirmVariant="danger"
           borderColor="color-mix(in srgb, var(--danger) 35%, var(--border))"
           onConfirm={confirmOwnerDelete}
           onCancel={() => setPendingOwnerDelete(null)}
           width="min(500px, 100%)"
-        />
+        >
+          {ownerDeletionLines(pendingOwnerDelete.owner.name, pendingOwnerDelete.preview).map(line => (
+            <div key={line} style={{ marginBottom: 6 }}>{line}</div>
+          ))}
+        </AppConfirmDialog>
       ) : null}
 
       {/* The row's actions, in one place. Rename and Edit tags are reachable inline too — by clicking
@@ -3176,7 +3177,7 @@ export default function Accounts() {
               owners={owners}
               onCreateOwner={createOwner}
               onSaveOwner={saveOwner}
-              onDeleteOwner={owner => setPendingOwnerDelete(owner)}
+              onDeleteOwner={async owner => setPendingOwnerDelete({ owner, preview: await api.getOwnerDeletionPreview(owner.id) })}
               onError={showAsyncNotice}
               disabled={showCreateAccount}
               width={OWNERS_PANEL_WIDTH}

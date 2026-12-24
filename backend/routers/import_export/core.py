@@ -51,7 +51,7 @@ from backend import app_config
 from backend.authorization import require_admin_or_local
 from backend.app_logging import log_warning
 from backend.db.database import (SHARED_OWNER_ID, compact_database, compact_if_worthwhile, get_db,
-                                 get_tenant_workflow_state, refresh_planner_statistics,
+                                 get_shared_owner_id, get_tenant_workflow_state, refresh_planner_statistics,
                                  set_tenant_workflow_state)
 from backend.services.demo_gate import require_no_demo_data
 from backend.services.restore_state import require_no_pending_restore
@@ -1747,10 +1747,15 @@ def _generate_rule_suggestions(conn, candidate_rows: list[dict]) -> tuple[list[d
     # so a keyword that two owners share would look single-owner and silently drop the owner filter from
     # the remaining owner's suggestion — broadening an owner-scoped set into a global rule that overlaps
     # the accepted one. So fold existing owner-scoped rules for the keyword back into the signal; the
-    # decision then no longer depends on accept order.
+    # decision then no longer depends on accept order. A rule limited to an account Shared holds counts as
+    # Shared's, because that is how Shared's own suggestions are limited (below).
+    shared_owner_id = get_shared_owner_id(conn)
     rule_owner_targets: dict[str, dict[str, set]] = {}
     for rule_row in conn.execute(
-        "SELECT keyword, owner_id, category_id FROM category_rule WHERE owner_id IS NOT NULL AND category_id IS NOT NULL"
+        f"""SELECT keyword, COALESCE(owner_id, :shared) AS owner_id, category_id FROM category_rule
+            WHERE  category_id IS NOT NULL
+              AND  (owner_id IS NOT NULL OR {group_owner_sql("category_rule.account_id")} = :shared)""",
+        {"shared": shared_owner_id},
     ).fetchall():
         rule_keyword = normalize_rule_keyword(rule_row["keyword"] or "")
         if not rule_keyword:
@@ -1805,11 +1810,17 @@ def _generate_rule_suggestions(conn, candidate_rows: list[dict]) -> tuple[list[d
         scopes = {}
         if needs_owner_scope:
             for row in keyword_rows:
-                scopes.setdefault(row["owner_id"] or "__none__", []).append(row)
+                scope_key = row["owner_id"] or "__none__"
+                # A rule cannot be limited to Shared (`_refuse_shared_owner`, `routers/rules.py`), so its rows
+                # are suggested one account at a time.
+                if scope_key == shared_owner_id:
+                    scope_key = f"{shared_owner_id}/{row['account_id']}"
+                scopes.setdefault(scope_key, []).append(row)
         else:
             scopes["__global__"] = keyword_rows
 
         for scope_key, scope_rows in scopes.items():
+            shared_scope = bool(needs_owner_scope and shared_owner_id and scope_rows[0]["owner_id"] == shared_owner_id)
             by_target = {}
             for row in scope_rows:
                 target_key = row["target_category_id"] or f"name:{row['target_category_name']}"
@@ -1873,10 +1884,10 @@ def _generate_rule_suggestions(conn, candidate_rows: list[dict]) -> tuple[list[d
                     "target_category_id": sample_row["target_category_id"],
                     "target_category_name": sample_row["target_category_name"],
                     "target_category_group_name": sample_row.get("target_category_group_name"),
-                    "owner_id": None if scope_key == "__global__" else sample_row["owner_id"],
-                    "owner_name": None if scope_key == "__global__" else sample_row["owner_name"],
-                    "account_id": next(iter(account_sets[target_key])) if account_scoped and account_sets[target_key] else None,
-                    "account_name": sample_row["account_name"] if account_scoped else None,
+                    "owner_id": None if scope_key == "__global__" or shared_scope else sample_row["owner_id"],
+                    "owner_name": None if scope_key == "__global__" or shared_scope else sample_row["owner_name"],
+                    "account_id": sample_row["account_id"] if shared_scope or account_scoped else None,
+                    "account_name": sample_row["account_name"] if shared_scope or account_scoped else None,
                     "amount_min": amount_min if amount_scoped else None,
                     "amount_max": amount_max if amount_scoped else None,
                     "txn_count": len(target_rows),

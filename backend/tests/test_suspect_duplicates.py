@@ -1241,6 +1241,27 @@ class SuspectDuplicateTests(unittest.TestCase):
             incoming_cat,
         )
 
+    def test_the_report_names_a_merged_account_by_its_own_name_and_gives_the_group(self):
+        # A merged account's `display_name` is the group's, so naming a side by it would show the group
+        # twice and hide which account to look in for the row.
+        group = self._insert_account("Rewards Card")
+        member = self._insert_account("CREDIT CARD")
+        other = self._insert_account("Everyday Checking")
+        existing = self._insert_txn(account_id=other, date="2025-10-30", amount=-68.00, merchant_name="X")
+        flagged = self._insert_txn(account_id=member, date="2025-10-30", amount=-68.00, merchant_name="X")
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE account SET display_name = 'Rewards Card', parent_account_id = ? WHERE id = ?",
+                         (group, member))
+            conn.execute("INSERT INTO import_batch (id, filename, status) VALUES ('b-merged', 'f.csv', 'completed')")
+            conn.execute(
+                "UPDATE txn SET import_batch_id = 'b-merged', suspect_duplicate_of = ?, "
+                "suspect_duplicate_reason = 'cross_account' WHERE id = ?", (existing, flagged))
+            entry = list_unified_batch_duplicates(conn, "b-merged")[0]
+        self.assertEqual((entry["incoming"]["account_name"], entry["incoming"]["account_merged_into"]),
+                         ("CREDIT CARD", "Rewards Card"))
+        self.assertEqual((entry["matched"]["account_name"], entry["matched"]["account_merged_into"]),
+                         ("Everyday Checking", None))
+
     def test_attach_promotes_in_group_suspects_to_confirmed(self):
         # A soft-flag existed between two accounts before they were merged into a single linked
         # group. After the merge, the flag's "cross-account" premise is invalidated — the user

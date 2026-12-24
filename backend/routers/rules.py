@@ -13,7 +13,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from fastapi import APIRouter, Query, HTTPException
 from pydantic import BaseModel
 from typing import Literal, Optional
-from backend.db.database import get_db
+from backend.db.database import get_db, get_shared_owner_id
 from backend.services.account_groups import joined_group_owner_sql
 from backend.services.connection_names import card_title_sql
 from backend.services.link_held_rows import held_txn_ids_sql
@@ -73,6 +73,14 @@ def _drop_recurring_series_for_rule(conn, rule_id: str) -> None:
         conn.execute("DELETE FROM recurring_series WHERE id = ?", (s["id"],))
     if dropped:
         relink_rule_series(conn)
+
+
+def delete_rules_permanently(conn, rule_ids) -> None:
+    """Remove rules for good, live or in the trash, with the recurring series they define. The transactions
+    they changed stay as they are."""
+    for rule_id in rule_ids:
+        _drop_recurring_series_for_rule(conn, rule_id)
+        conn.execute("DELETE FROM category_rule WHERE id = ?", (rule_id,))
 
 
 def _matcher_series_name(rule) -> str:
@@ -916,6 +924,15 @@ def _require_matcher_or_scope(keyword, owner_id, account_id, account_type) -> No
             detail="Rules need a merchant keyword, or an owner, account or account type to apply to")
 
 
+def _refuse_shared_owner(conn, owner_id: Optional[str], *, current: Optional[str] = None) -> None:
+    """A rule is limited to a person, never to Shared, which reads as "everyone" and would match only the
+    accounts Shared holds. `current` is the owner the rule already has: one limited to Shared before this
+    was refused can still be edited."""
+    if owner_id and owner_id != current and owner_id == get_shared_owner_id(conn):
+        raise HTTPException(
+            status_code=400, detail="A rule can't be limited to Shared. Limit it to the shared account instead.")
+
+
 def _check_priority_level(value: Optional[int]) -> None:
     if value is not None and value not in RULE_PRIORITY_LEVELS:
         raise HTTPException(status_code=400, detail="Unknown rule priority")
@@ -950,6 +967,7 @@ def create_rule_core(conn, body: "RuleCreate", on_existing: str = "reject", *,
             and not body.alert):
         raise HTTPException(status_code=400, detail=_NO_ACTION_DETAIL)
     alert_message = rule_alerts.normalize_alert_message(body.alert_message) if body.alert else None
+    _refuse_shared_owner(conn, body.owner_id)
     keyword, match_expr = _resolve_matcher(body.clauses, body.alternatives, body.keyword)
     _require_matcher_or_scope(keyword, body.owner_id, body.account_id, body.account_type)
     existing = _existing_rule_for_matcher(conn, keyword, match_expr, body)
@@ -1128,6 +1146,7 @@ def update_rule_core(conn, rule_id: str, body: RuleUpdate, *, on_existing: str =
     ).fetchone()
     if not current:
         raise HTTPException(status_code=404, detail="Rule not found")
+    _refuse_shared_owner(conn, body.owner_id, current=current["owner_id"])
 
     # Capture the rows the *old* rule owned before the edit changes its matcher, so a scoped reconcile
     # below can re-evaluate exactly the rows an edit drops from scope.
@@ -1624,8 +1643,7 @@ def purge_rule(rule_id: str):
         row = conn.execute("SELECT id FROM category_rule WHERE id = ? AND deleted_at IS NOT NULL", (rule_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Trashed rule not found")
-        _drop_recurring_series_for_rule(conn, rule_id)
-        conn.execute("DELETE FROM category_rule WHERE id = ?", (rule_id,))
+        delete_rules_permanently(conn, [rule_id])
     return {"ok": True}
 
 
@@ -1634,9 +1652,7 @@ def purge_all_trashed_rules():
     """Permanently delete every trashed rule."""
     with get_db() as conn:
         ids = [r["id"] for r in conn.execute("SELECT id FROM category_rule WHERE deleted_at IS NOT NULL").fetchall()]
-        for rid in ids:
-            _drop_recurring_series_for_rule(conn, rid)
-        conn.execute("DELETE FROM category_rule WHERE deleted_at IS NOT NULL")
+        delete_rules_permanently(conn, ids)
     return {"purged": len(ids)}
 
 

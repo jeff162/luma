@@ -224,11 +224,13 @@ def _placeholders(values) -> str:
 
 
 def _account_label_sql(alias: str) -> str:
-    """An account in the ledger as a duplicate report names it: the name the Accounts page shows, the
-    group's for a merged account, as everywhere else in the app. The hard-reject incoming side is not in
-    the ledger and keeps the source's own fuller label (`provider_account_label`, "Rewards Card ···4417").
+    """An account in the ledger as a duplicate report names it: its own name, even when it is merged, so
+    the row can be found at its source. The report gives the group's name beside it as
+    `account_merged_into`. `display_name` would name the group for every member (`data-model.md` → *Names
+    and labels*). The hard-reject incoming side is not in the ledger and keeps the source's own fuller
+    label (`provider_account_label`, "Rewards Card ···4417").
     """
-    return f"COALESCE(NULLIF({alias}.display_name, ''), {alias}.name)"
+    return f"COALESCE(NULLIF({alias}.name, ''), {alias}.display_name)"
 
 
 # A payment processor stamps its own tag on the front of the descriptor it forwards ("<tag> *MERCHANT"),
@@ -1046,8 +1048,8 @@ def _amount_window_rows(conn, receiving_account_id: str, on_date, window_days: i
     """
     low = (on_date - timedelta(days=window_days)).isoformat()
     high = (on_date + timedelta(days=window_days)).isoformat()
-    # `_account_label_sql`, so one report carries one label form: every other account in it is named
-    # through `account_labels`, which skips a candidate that already carries an `account_name` of its own.
+    # The name stored here is only a fallback: the report names the account from `account_id` when it is
+    # read (`with_account_name`), and uses this one if the account has since been deleted.
     return conn.execute(
         f"""SELECT t.id, t.date, t.amount, t.account_id,
                   COALESCE(NULLIF(t.display_name,''), NULLIF(t.merchant_name,''), t.raw_name) AS merchant_name,
@@ -4117,10 +4119,12 @@ def list_unified_batch_duplicates(conn: sqlite3.Connection, batch_id: str) -> li
     # across several accounts (a CSV with an account column, a connection feeding several) produces a
     # report whose rows sit on different accounts, and a header stating one of them would read as
     # authoritative while being wrong for the rest — worse than the omission this fixes.
-    account_labels: dict[str, str] = {
-        str(r["id"]): r["label"]
+    account_labels: dict[str, tuple[str, Optional[str]]] = {
+        str(r["id"]): (r["label"], r["merged_into"])
         for r in conn.execute(
-            f"SELECT id, {_account_label_sql('account')} AS label FROM account account"
+            f"""SELECT a.id, {_account_label_sql('a')} AS label,
+                       COALESCE(NULLIF(p.display_name, ''), p.name) AS merged_into
+                FROM   account a LEFT JOIN account p ON p.id = a.parent_account_id"""
         ).fetchall()
     }
 
@@ -4166,16 +4170,18 @@ def list_unified_batch_duplicates(conn: sqlite3.Connection, batch_id: str) -> li
             account_by_txn_id[str(r["id"])] = str(r["account_id"])
 
     def with_account_name(target: dict) -> dict:
-        """Name the account a matched record sits on, from whichever id the record kept."""
-        if not isinstance(target, dict) or target.get("account_name"):
+        """Name the account a matched record sits on, and the group it is merged into, from whichever id
+        the record kept. A name stored on the record is used only when the account cannot be found."""
+        if not isinstance(target, dict):
             return target
         account_id = target.get("account_id") or account_by_txn_id.get(str(target.get("id") or ""))
-        label = account_labels.get(str(account_id or ""))
+        label, merged_into = account_labels.get(str(account_id or ""), (None, None))
         if not label:
             return target
         out = dict(target)
         out["account_id"] = account_id
         out["account_name"] = label
+        out["account_merged_into"] = merged_into
         return out
 
     entries: list[dict] = []
@@ -4336,11 +4342,8 @@ def list_unified_batch_duplicates(conn: sqlite3.Connection, batch_id: str) -> li
         matched_side = "this account" if same_account_now else "a different account"
         rule_key = f"{base_rule_key}_confirmed" if is_confirmed else base_rule_key
         rule_label, rule_description = rule_label_for(rule_key)
-        # Account labels here are the as-imported account names (`account.name`), NOT the merged
-        # effective `display_name`. This report exists to explain what each *file* contained, so a
-        # source account later merged under a parent must still read as its own file label (e.g. a
-        # "Credit Card" account merged under a parent still shows "Credit Card", with the parent
-        # surfaced separately as `account_merged_into` so the UI can annotate the mapping).
+        # Each side is named by its own account (`_account_label_sql`), with the group it is merged into
+        # beside it as `account_merged_into`.
         incoming = {
             "txn_id": row["new_id"],
             "date": row["new_date"],

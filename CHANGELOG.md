@@ -23,6 +23,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - The vault now opens for the task at hand instead of for the day. A sync or a new connection asks for the
   passphrase or a passkey, and the vault locks again after five minutes without use. **Vault settings**
   replaces the separate unlock and lock buttons: opening it unlocks the vault and closing it locks it.
+- A rule can no longer be limited to the Shared owner, which matched only the shared accounts and not everyone's.
+  Limit it to the shared account instead. Rules already limited to Shared keep working.
 
 ### Fixed
 
@@ -37,6 +39,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Editing a recurring rule so that it merges into another rule no longer loses its recurring series.
 - Restoring a deleted rule from the trash, or undoing a change while reviewing rule suggestions, no longer
   resets its recurring series to monthly or loses the series' name and the transactions removed from it.
+- Deleting an owner deletes the rules limited to that owner. They used to stay and apply to everyone's
+  transactions. The confirmation now lists what will be deleted.
+- The Duplicate detection report names a merged account by its own name, followed by the group's, so a
+  transaction can be looked up at its source. It showed only the group's name for every account in the group.
 
 ## [0.3.3] - 2026-12-15
 

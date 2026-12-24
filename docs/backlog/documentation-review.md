@@ -27,7 +27,7 @@ caller, because the contract each one illustrated still held.
 **Where it stands:** `architecture.md` and `scale-and-limits.md` have been through all four steps of the
 method below: rewritten, with what they moved now in code comments and the citations to them repointed.
 `data-model.md` is being taken next, ahead of `security-model.md`, a section at a time: *Core hierarchy*,
-*Owners* and *Accounts* are done, and *Transactions* is next.
+*Owners*, *Accounts* and *Transactions* are done, and *Categories* is next.
 
 ## Scope
 

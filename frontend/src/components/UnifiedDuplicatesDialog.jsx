@@ -630,9 +630,10 @@ export default function UnifiedDuplicatesDialog({
                   ) : null}
                   {' · '}<span>{c.merchant_name || ''}</span>
                   {' · '}<span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{formatAmount(c.amount)}</span>
-                  {c.cross_account && c.account_name ? (
+                  {(c.cross_account || c.account_merged_into) && c.account_name ? (
                     <span style={{ marginLeft: 4, fontSize: 9.5, fontWeight: 600, color: 'var(--accent2)', whiteSpace: 'nowrap' }}>
                       on {c.account_name}
+                      {c.account_merged_into && c.account_merged_into !== c.account_name ? ` → ${c.account_merged_into}` : ''}
                     </span>
                   ) : null}
                   {/* How this row's wording agreed with the incoming one — the evidence that earned it a

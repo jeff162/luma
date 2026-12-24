@@ -968,6 +968,7 @@ export const api = {
   getOwners:   () => request('/owners'),
   createOwner: (data) => request('/owners', { method: 'POST', body: JSON.stringify(data) }),
   updateOwner: (id, data) => request(`/owners/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  getOwnerDeletionPreview: (id) => request(`/owners/${id}/deletion-preview`),
   deleteOwner: (id) => request(`/owners/${id}`, { method: 'DELETE' }),
   // Wrong data from a source, followed up until the source is right. Each write answers with the whole list.
   getDataProblems: () => request('/data-problems'),

@@ -1364,10 +1364,24 @@ class ImportDuplicateDetectionTests(unittest.IsolatedAsyncioTestCase):
         candidate = self._entry_for_row(batch, 1)["matched"]["candidates"][0]
         self.assertIsNone(candidate.get("account_name"))
 
-    def test_an_account_name_already_on_the_record_is_left_alone(self):
-        # A cross-account transfer candidate is labelled at import time with the account it was found on.
-        # Re-resolving would be harmless today and wrong the moment the two ever differ, so the stored
-        # answer wins.
+    def test_a_candidate_on_a_merged_account_names_the_account_and_its_group(self):
+        # The account's own name is what finds the row at its source. The name stored at import is the
+        # group's here, as reports written before this rule carry, and the account's own replaces it.
+        group = self._insert_account("Rewards Card", account_type="credit")
+        member = self._insert_account("CREDIT CARD", account_type="credit", parent_account_id=group)
+        batch = "batch-merged-account"
+        self._insert_coverage_reject(
+            batch_id=batch, filename="f.csv", row_number=1,
+            candidates=[{"id": "y", "date": "2023-08-12", "amount": 20.22, "account_id": member,
+                         "cross_account": True, "account_name": "Rewards Card"},
+                        {"id": "z", "date": "2023-08-12", "amount": 20.22, "account_id": group}],
+        )
+        on_member, on_group = self._entry_for_row(batch, 1)["matched"]["candidates"]
+        self.assertEqual((on_member["account_name"], on_member["account_merged_into"]),
+                         ("CREDIT CARD", "Rewards Card"))
+        self.assertEqual((on_group["account_name"], on_group["account_merged_into"]), ("Rewards Card", None))
+
+    def test_a_stored_account_name_is_kept_when_the_account_cannot_be_found(self):
         batch = "batch-preserve-account"
         self._insert_coverage_reject(
             batch_id=batch, filename="f.csv", row_number=1,

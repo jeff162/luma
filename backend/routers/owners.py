@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from typing import Optional
 import uuid
 from backend.db.database import SHARED_OWNER_NAME, ensure_shared_owner, get_db, get_shared_owner_id
+from backend.routers.rules import delete_rules_permanently
 from backend.services.account_settings_followups import settle_account_change
 
 router = APIRouter()
@@ -93,30 +94,57 @@ def update_owner(owner_id: str, body: OwnerUpdate):
     return {"ok": True}
 
 
+def _owners_released_by_deleting(conn, owner_id: str) -> list[str]:
+    """The owner ids nothing may name once `owner_id` is deleted: the owner, and Shared when at most one
+    person would remain, since Shared means something only between several."""
+    row = conn.execute("SELECT id, name FROM owner WHERE id = ?", (owner_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Owner not found")
+    if row["name"].strip().lower() == SHARED_OWNER_NAME.lower():
+        raise HTTPException(status_code=400, detail="Shared is a built-in owner")
+    remaining = conn.execute(
+        "SELECT COUNT(*) FROM owner WHERE id <> ? AND LOWER(name) <> LOWER(?)", (owner_id, SHARED_OWNER_NAME),
+    ).fetchone()[0]
+    shared_owner_id = get_shared_owner_id(conn)
+    return [owner_id, shared_owner_id] if shared_owner_id and remaining <= 1 else [owner_id]
+
+
+def _held_by(conn, owner_id: str) -> dict:
+    """What deleting the owner releases or removes. A merged account's own owner is dormant, so only the
+    accounts shown are counted."""
+    return dict(conn.execute(
+        """
+        SELECT (SELECT COUNT(*) FROM account WHERE owner_id = :o AND parent_account_id IS NULL) AS accounts,
+               (SELECT COUNT(*) FROM category_rule WHERE owner_id = :o) AS rules,
+               (SELECT COUNT(*) FROM category_rule WHERE owner_id = :o AND deleted_at IS NOT NULL) AS trashed_rules,
+               (SELECT COUNT(*) FROM recurring_series rs JOIN category_rule cr ON cr.id = rs.rule_id
+                WHERE cr.owner_id = :o) AS recurring_series
+        """,
+        {"o": owner_id},
+    ).fetchone())
+
+
+@router.get("/{owner_id}/deletion-preview")
+def owner_deletion_preview(owner_id: str):
+    """What deleting this owner would release and remove, for the confirmation. `shared` is null unless the
+    deletion clears Shared too."""
+    with get_db() as conn:
+        _, *shared = _owners_released_by_deleting(conn, owner_id)
+        return {**_held_by(conn, owner_id), "shared": _held_by(conn, shared[0]) if shared else None}
+
+
 @router.delete("/{owner_id}")
 def delete_owner(owner_id: str):
+    """Delete an owner. Their accounts are left with no owner. The rules limited to them are deleted, because
+    without the owner a rule would apply to everyone's transactions."""
     with get_db() as conn:
-        row = conn.execute("SELECT id, name FROM owner WHERE id = ?", (owner_id,)).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Owner not found")
-        if row["name"].strip().lower() == SHARED_OWNER_NAME.lower():
-            raise HTTPException(status_code=400, detail="Shared is a built-in owner")
-        # The owner's accounts are left with none (the foreign key clears it), which changes what their
-        # owner-scoped rules and PayPal pairings see.
-        orphaned = [r["id"] for r in conn.execute("SELECT id FROM account WHERE owner_id = ?", (owner_id,))]
+        orphaned: list[str] = []
+        for released in _owners_released_by_deleting(conn, owner_id):
+            orphaned += [r["id"] for r in conn.execute("SELECT id FROM account WHERE owner_id = ?", (released,))]
+            conn.execute("UPDATE account SET owner_id = NULL WHERE owner_id = ?", (released,))
+            delete_rules_permanently(
+                conn, [r["id"] for r in conn.execute("SELECT id FROM category_rule WHERE owner_id = ?", (released,))])
         conn.execute("DELETE FROM owner WHERE id = ?", (owner_id,))
-        shared_owner_id = get_shared_owner_id(conn)
-        remaining_personal_owner_count = conn.execute(
-            "SELECT COUNT(*) FROM owner WHERE LOWER(name) <> LOWER(?)",
-            (SHARED_OWNER_NAME,),
-        ).fetchone()[0]
-        if shared_owner_id and remaining_personal_owner_count <= 1:
-            # "Shared" only has meaning when more than one personal owner exists. Once
-            # the household collapses back to one person, shared assignments become noise.
-            orphaned += [r["id"] for r in conn.execute("SELECT id FROM account WHERE owner_id = ?", (shared_owner_id,))]
-            conn.execute("UPDATE account SET owner_id = NULL WHERE owner_id = ?", (shared_owner_id,))
-            # Categories no longer carry an owner (column dropped in m19_drop_category_owner_id);
-            # owner-style category attribution now lives in tags, so there is nothing to clear here.
-            conn.execute("UPDATE category_rule SET owner_id = NULL WHERE owner_id = ?", (shared_owner_id,))
+    # The accounts' owner changed, which changes what rules and PayPal pairings see.
     settle_account_change(orphaned)
     return {"ok": True}

@@ -41,8 +41,15 @@ A row of `owner` is a household member or the built-in **Shared** owner. An owne
 some rules and divides dashboard views. Backed up.
 
 - **Shared always exists**, is found by its name and cannot be renamed or deleted. It means something only
-  while there are at least two personal owners, so when deleting an owner leaves fewer, what Shared held is
-  left with no owner.
+  while there are at least two personal owners, so when deleting an owner leaves fewer, Shared's accounts are
+  left with no owner too.
+- **Deleting an owner deletes the rules limited to them**, those in the trash and the recurring series they
+  define included. Clearing the limit instead would apply the rules to everyone's transactions. Accounts are
+  left with no owner, and transactions keep their categories.
+- **A rule is limited to a person, never to Shared.** On a rule, Shared reads as "everyone", which is what no
+  owner already means, and it would match only the accounts Shared holds. A rule for a shared account is
+  limited to that account. A rule limited to Shared before this was refused still works and can be edited, and
+  is deleted when Shared's accounts are released.
 - **No owner means nobody has set one**, not that the account is shared.
 - **Matching across accounts tests whether two owners are compatible**, not equal (`owners_compatible`): the
   same owner, or either side Shared or with no owner. Merging accounts has its own, stricter rule.
@@ -190,12 +197,16 @@ account, and its later payment is an ordinary transfer.
 ### Names and labels
 
 `display_name` is the label used outside the Accounts page. A standalone account keeps it equal to
-`name`; a merged child inherits its parent's, so inside a group it names the group. A member is named by
-its own `name` where one has to be told from another, such as an account report's source column.
+`name`; a merged child inherits its parent's, so a merged account appears under the group's name.
 
-**An account is labelled by that name alone.** The mask is detail for the Accounts page, filter-list
+**Where the contributing accounts have to be told apart, each is labelled with its own `name`**, and with the
+group's where the group is not already plain: a duplicate report, an import's card, an account report's source
+column. The reader may be going to look for the row at the bank or in the file, where the group's name means
+nothing.
+
+**An account is labelled by a name alone.** The mask is detail for the Accounts page, filter-list
 hints, suggested names and last-four matching; it is never appended to a name. Users put digits in names
-when they want them, and a suffix would repeat them or, on a merged member, add a number the group's name
+when they want them, and a suffix would repeat them or, on a merged account, add a number the group's name
 does not carry. The one exception is a row a duplicate report shows that is not in the ledger: it carries the
 source's own label, digits included, since that is all there is to identify it by.
 
@@ -419,90 +430,93 @@ The balance total is the sum of the counted groups' balances on a date (`service
 
 ## Transactions
 
-`txn` is the central fact table.
+A row of `txn` is one movement of money on one account, as a source reported it or a person typed it. It is
+the table every total, list, rule and duplicate check reads. Backed up.
+
+- **What the source said is kept apart from what Luma or the user made of it.** `raw_name`,
+  `imported_category`, `import_evidence_json` and the source ids hold the source's own values, so a rename or
+  a new category never loses what arrived. `date`, `amount` and `merchant_name` are the values in use.
+- **`recurring_series_id` is derived.** A scan writes it and can write it again; what the user decided about
+  membership is in `recurring_membership_override`.
+- **`category_id` is not the category of a split row.** While `is_split = 1` it holds the category from before
+  the split, so a query about categories reads the allocations (see [Transaction splits](#transaction-splits)).
+
+### Where a row came from
+
+`import_batch_id` names the import card a row arrived on, for a file and for a sync.
+`external_transaction_id` is the provider's id and `source_transaction_id` a file's (see
+[external_transaction_id](#external_transaction_id) and [source_transaction_id](#source_transaction_id)).
+
+**A row with neither a batch nor a provider id was entered by hand.** It is treated like any other: the rules
+run on it when it has no category, and a later import or sync of the same charge recognizes it. It is not
+flagged for review, since the person who would review it just typed it.
+
+### content_hash
+
+`content_hash` is a digest of the date, the amount and the description as the source gave it (`make_hash`). It
+is how a charge is recognized when it arrives again, such as in a second import of a file.
+
+- **Every writer uses `make_hash`.** A second implementation would give the same charge a different digest,
+  and the match would silently never happen.
+- **A change of date or amount restamps it.** Otherwise the row can no longer be matched to a later copy of
+  itself. A rename does not, since the display name is not part of it.
+- **An order imported from a marketplace is never restamped.** Its digest uses the order id, which cannot be
+  rebuilt from the row, and the old one still matches its file.
 
 ### Amount and sign
 
-`amount > 0` is money out; `amount < 0` is money in.
+`amount > 0` is money out; `amount < 0` is money in. Every source is converted to this when it is read.
 
-`parse_amount` is the one parser behind both the import and the mapping preview (`architecture.md` →
-*Preview contract*). A cell carries at most one of two direction signals, and they point opposite ways:
+A file can give the direction in three ways, and they do not agree about which way is positive:
 
-- a **bare sign** is in the file's convention (positive is money in) and is inverted for storage, so
-  `-50.00` and `(50.00)` are debits
-- a **`DR` / `CR` suffix** names the direction outright and is read as written. It wins over a sign, and
-  in a two-column file it overrides the column it sits in
+- **A sign** follows the file's own convention, where positive is money in, so `-50.00` and `(50.00)` are
+  money out. In a two-column file the column gives the direction and a sign reverses it, so a negative
+  amount in the debit column is a refund.
+- **A `DR` or `CR` suffix** names the direction. It wins over a sign and over the column the amount is in.
+- **A direction column**, beside an unsigned amount, is the only one read when a file has it.
 
-Otherwise the column supplies the direction and the cell's own sign reverses it, so a negative
-debit-column cell is a refund. A two-column row blank on both sides is `0.0`, which is a real amount.
-
-A third shape states the direction in its own column (`column_map.direction`, with the amount unsigned).
-There the column is the only signal read: a `DR` / `CR` suffix in the amount cell does not override it,
-since a file carrying both has already said which way it means.
-
-The number is read in the source's **decimal separator** (`csv_import_profile.decimal_separator`, `point`
-for `1,234.56` or `comma` for `1.234,56`), by `services/amount_text.py`. The same characters are a
-different number in each, so the parse is strict: thousands groups of three, one decimal mark, and around
-them only a currency symbol, a sign or parentheses. A cell that is not well formed in the stated
-separator is refused, never guessed. The separator belongs to the source, not the ledger currency, since a
-ledger in one currency can receive files written either way. A config or snapshot without one means
-`point`. A data source does not adopt an earlier file imported with the other separator. The Amazon order
-export is always read `point`.
+**An amount that is not well formed is refused, never guessed.** `1.234` is a different number with a decimal
+point than with a decimal comma and nothing in the cell says which, so each data source states its separator
+(`decimal_separator`). The separator belongs to the source and not to the ledger's currency, since one ledger
+can receive files written both ways. A row blank in both amount columns is a real zero.
 
 ### Dates
 
-`date` is when the charge was made, the transaction date, wherever the source gives one, and the posted
-date otherwise. Every list, report and total uses it, because it is the day a charge is remembered by
-and the month it belongs in.
+`date` is when the charge was made, where the source says so, and the posted date otherwise. Every list,
+report and total uses it, because it is the day a charge is remembered by and the month it belongs in.
 
-`posted_date` is when the charge settled. It is nullable and set only where the source supplies a
-posting distinct from an undifferentiated date; a CSV with one date column leaves it NULL. It exists for
-duplicate detection: two sources routinely date one charge on different bases, so every date test in
-the ladder asks whether either date applies. A balance also counts a row by when it posted, and the
-account report offers a Posted column only for a group where some live row posted on a day other than
-its date, since elsewhere the column would repeat the date.
+`posted_date` is when the charge settled. NULL means the source gave one date without saying which it is, or
+the charge has not settled. It is there because two sources often date one charge differently, so duplicate
+detection accepts a match on either date. An account's balance also counts a row by when it posted.
 
-- A posted timestamp of `0` from a provider is read as absent. SimpleFIN's protocol makes the field
-  mandatory, so a pending row carries `0` there.
-- When a pending row settles, the sync fills `posted_date` and re-stamps the provider-owned fields.
-- A row with neither date is dropped at the adapter. Dating it from the import time or the window bound
-  would be indistinguishable from a real date.
+- **A row with neither date is dropped.** A date taken from the import or the end of the window could not be
+  told from a real one.
+- **A provider's placeholder is not a date.** SimpleFIN requires the posted field, so a pending row carries
+  `0` there, which would otherwise read as 1970.
 
-### Hand-entered rows
+### Finding rows by amount or month
 
-A transaction can be entered by hand (`POST /transactions`). What makes it behave like every other row
-is its provenance:
-
-- no `import_batch_id` and no `external_transaction_id`, since it belongs to no ingestion event
-- `content_hash` from the importers' own `make_hash`, which is how a later import or sync of the same
-  charge recognizes it. A second hash implementation would never match
-- an uncategorized entry is run through the rules, as an imported row is
-- `needs_review = 0`, since the person who would review it just typed it
+- **A lookup by amount compares `ROUND(amount, 2)` and includes `trashed_at IS NULL`.** Both are needed for
+  SQLite to use `idx_txn_amount_round`. Without it, a check run once per incoming row reads the whole ledger
+  each time: 109 seconds against 1 on a large import.
+- **A month is a range of dates** (`date >= first AND date < next`), so an index on `date` can be used. A
+  `LIKE` or a function around the column reads every row.
 
 ### Editing amount and date
 
-An amount is editable in place (`PATCH /transactions/{id}/amount`) only on a hand-entered row that is
-neither split nor part of a reimbursement.
+**Only a hand-entered row's amount can be edited.** A synced amount is written again whenever the provider
+revises it, and an imported one would stop matching its own file. A split or reimbursed row is refused as
+well: the parts and the claims were checked against the amount when they were saved and are not checked again,
+so they would silently stop adding up.
 
-- **Not a row from a source.** A synced row's amount is re-stamped whenever the provider revises it,
-  and `content_hash` digests the amount, so an edit would stop the row matching its own file.
-- **Not a split or a reimbursement.** A split's allocations are checked against the amount only when
-  the split is saved. A claim is checked against the receivable when it is made, and the edits that
-  could move the receivable afterwards are refused separately (see
-  [Reimbursement records](#reimbursement-records)); an amount is refused outright here, because unlike a
-  reallocation it is never legitimately corrected downward past a claim.
-
-The edit restamps the hash, re-runs the rules (a category set by hand stays), and triggers a recurring
-rescan.
-
-`date` is editable through the bulk editor, which restamps the hash too. A marketplace row is the
-exception: its hash is computed from the order id and cannot be rebuilt from the row's fields, so it
-keeps the stale one, which still matches its file.
+A date can be edited on any row. Both edits restamp `content_hash` and owe a recurring rescan (see
+[When a scan runs](#when-a-scan-runs)). An amount edit also runs the rules, since a rule can match on amount.
 
 ### Category provenance
 
-- `category_source` records where the current category came from: `manual`, `import` (a category
-  present in the file), `rule`, `cleared`, `enrichment`, `split`, `refund`, or NULL.
+- `category_source` records where the current category came from: `manual`, `import` (the file's own
+  category), `rule`, `cleared` (the user removed the file's category), `enrichment` (a feature moved the row
+  out of the totals), `split` or `refund`. NULL means nothing has set one.
 - `category_overridden = 1` means automatic categorization must leave the category alone. It is set for
   `manual` and `split` only.
 
@@ -511,143 +525,113 @@ What each source allows is in
 
 ### Name fields
 
-- `raw_name`: the literal imported or provider-supplied text
-- `merchant_name`: the cleaned name, when the source or a rule supplies one
-- `display_name`: the name the row shows
-- `display_name_source`: `manual` (a deliberate rename), `rule` (a rule's `clean_name`), `import`, or
-  `enrichment` (filled from a richer source by enrich-on-import). NULL is treated as not manual
+- `raw_name`: the text exactly as the source gave it
+- `merchant_name`: the cleaned name, where the source or the import supplies one. Rules match on it and
+  `raw_name` together
+- `display_name`: the name shown
+- `display_name_source`: `manual`, `rule`, `import` or `enrichment` (filled from a source with more detail).
+  NULL is treated as not manual
 
-Automatic name-setting never overwrites `manual`; only the explicit full-force rule apply may (see
-[Rules and hand edits](#rules-and-hand-edits)).
+**Rules and duplicate detection never read `display_name`**, so renaming a row changes neither which rules
+match it nor which rows it is compared with. Nothing automatic overwrites a `manual` name, except a rule the
+user applies to existing transactions (see [Rules and hand edits](#rules-and-hand-edits)).
 
-A paper-check row whose file carries a separate check-number column gets `"Check #<n>"` folded into
-`merchant_name` and `display_name`. `raw_name` and `content_hash` are untouched, so duplicate detection
-is unaffected.
+A file's separate check number is added to `merchant_name` and `display_name` and not to `raw_name`, so
+duplicate detection is unaffected.
 
 ### import_evidence_json
 
-A compact subset of the original source row. It feeds cross-source duplicate detection,
-`match_source_text` rules, the ledger search, and the transaction detail's Origin block. The ledger
-search's SQL reads `description.value` and `extra_text_fields[].value` directly, so a change of shape
-moves that query too.
+The descriptive part of the original source row: the source's name for the account, its description, and
+further text fields such as a memo or a reference. Duplicate detection, rules with `match_source_text`, the
+ledger search and the transaction's Origin block read it.
 
-- **CSV** keeps the source account and description labels plus up to `MAX_IMPORT_EVIDENCE_TEXT_FIELDS`
-  further columns whose headers match a keyword list of descriptive free text (memo, note, reference,
-  payee, counterparty and similar). Identifier and figure columns are left out because they would add
-  noise to the text matcher that reads the same fields. `column_map.evidence_columns`, when present, is
-  authoritative.
-- **A connection** writes the same shape but selects by declaration (`ProviderAdapter.capture_fields()`):
-  an adapter knows its fields by name, where a CSV header is a guess. The account slot carries the
-  provider account label and the description slot the provider's original description, which is what
-  lets a synced row be a terminal-window candidate.
-- Each `extra_text_fields` entry may carry `role: "categorical"`; see
+- **It is a selection, not the whole row.** Ids and figures would add noise to the text matching. A connection
+  names the fields it keeps; a file's are chosen by their headers, unless the user picked the columns.
+- **Its shape is read by SQL** in the ledger search, so a change of shape changes that query too.
+- A field can carry a role that keeps it out of duplicate matching; see
   [Evidence field roles](#evidence-field-roles).
 
 ### needs_review
 
-`needs_review = 1` marks a freshly imported or synced row nobody has looked over. It is workflow state,
-independent of categorization: a rule-categorized row can need review, and a reviewed row can be
-uncategorized.
+`needs_review = 1` marks a row that arrived and has not been looked at. It is independent of categorization: a
+row a rule categorized can need review, and a reviewed row can have no category.
 
-- **Set** on every import and sync insert unless the row's owner has flagging off. Hand-entered rows
-  start at `0`.
-- **Cleared** by a manual category edit (the actions that write `category_source = 'manual'`), by
-  saving a split or a reimbursement's allocations — the row has plainly been looked at — or by an
-  explicit mark-reviewed, per row or over a whole import card. Automatic categorization never clears it.
-- **Cleared on a row a pairing moves into the background**: an Amazon card charge linked to its order, and
-  whatever a wallet funding pair excludes. The row that counts carries the review, and there is nothing
-  left to decide about the excluded one. The pairing keeps the old value with the prior category it already
-  keeps, and undoing the pairing raises the flag again only if it was raised before
-  (`services/review_flagging.py`).
-- **Set back on by hand**, through the bulk editor's *Review status*, which is the one writer that
-  raises the flag after arrival apart from undoing a pairing.
-- **`owner.flag_new_for_review`** (default on, read through `services/review_flagging.py`) is per owner
-  because the flag is written at ingest, where a sync has no user to ask but every row has an owner. A
-  row with no owner is always flagged.
-- **It governs arrival only.** Each run reads the owners that have it off once, before its insert loop.
-  Changing the switch, or an account's owner, rewrites no stored row.
-- The merge-time duplicate scan keeps a reviewed row over an unreviewed one, and a row that arrived
-  unflagged counts as reviewed.
+- **Set on arrival**, by every import and sync, unless the row's owner has it switched off
+  (`owner.flag_new_for_review`). A row with no owner is always flagged. Changing the switch, or an account's
+  owner, changes no stored row.
+- **Cleared when someone has plainly looked at the row**: a category set by hand, a split or a reimbursement
+  saved, or a row marked reviewed. Automatic categorization never clears it.
+- **Cleared on a row a pairing takes out of the totals**, such as a card charge linked to its Amazon order.
+  The order carries the review. Undoing the pairing flags the row again only if it was flagged before.
+- **Only a person can flag a row later**, through the bulk editor.
+- A duplicate scan prefers to keep a reviewed row, and a row that arrived unflagged counts as reviewed.
 
 ### Pending rows
 
-A pending transaction appears in lists and is left out of summary totals. A list requested with `view`
-(spending, income, cash flow) is the set behind a figure, so it drops pending rows and
-excluded-from-totals categories too.
+A pending row is replaced when its charge posts, so it is shown in lists and left out of totals. A list opened
+from a figure leaves it out too, so that its rows add up to the figure.
 
-The import duplicate ladder never names a pending row as what an incoming row duplicates, the ledger
-probe for a covered payment included: a pending row is superseded when its charge posts, and naming it
-would set the posted copy aside. A posted copy from another source is imported and flagged against the
-pending row instead, and resolving that pair keeps the posted copy.
+**An import never sets a row aside as a copy of a pending one.** The pending row goes when the charge posts,
+which would leave neither copy. The posted copy is imported and flagged, and resolving the flag keeps it.
 
 ### Trash and duplicate resolution
 
-`trashed_at IS NOT NULL` soft-deletes a row. Every read path filters it out; the row stays in `txn`
-until the trash is emptied.
+`trashed_at` marks a row as removed. It stays in `txn` until the trash is emptied, and **every query for the
+ledger must leave it out**.
 
-Every move into or out of the trash goes through `trash_txns` / `restore_txns`
-(`services/txn_trash.py`), because a move changes what recurring detection reads and so owes a rescan
-(see *When a scan runs*). A flow that also records why a row left writes its dedupe provenance beside the
-move. A move skips rows already in the target state, so trashing again keeps the original `trashed_at`.
+**Trash and restore through `trash_txns` and `restore_txns`** (`services/txn_trash.py`), never with an
+`UPDATE`. A move changes what recurring detection reads, and these record the rescan it owes. Trashing a row
+that is already trashed keeps its original `trashed_at`.
 
-**`suspect_duplicate_of`, `suspect_duplicate_reason`, `suspect_resolved_at`** carry the soft-duplicate
-flag (see [Soft duplicates](#soft-duplicates)).
+#### A possible duplicate
 
-- The reason is `cross_account` (texts identical, punctuation aside), `cross_account_fuzzy` (a
-  near-miss) or `cross_account_weak` (shared distinctive tokens). The last two are
-  `REVIEW_ONLY_SOFT_FLAG_REASONS` and are never auto-confirmed.
-- The reason records the account relationship that created the flag. The relationship a report states
-  is derived at read time from the effective roots then in force (`_IN_ACCOUNT_RULE_KEYS`), so a merge
-  or a detach re-describes every flag with no backfill. The tier is not re-derived, since a merge does
-  not change the evidence about two rows.
-- A flag is resolved by **keep** (clears the flag on that row), **reject** (trashes the incoming row) or
-  **replace** (the incoming row survives and the matched row is removed). None of the three says
-  anything about the accounts.
-- A flag is also cleared with no decision (`clear_flag_between`) when its rows become a PayPal funding
-  pair, or when a matcher change means the rules would no longer raise it.
-- On **replace** the surviving row keeps its own category only when its file is the sole one with
-  `use_imported_categories` set. Otherwise it takes the existing row's category as a manual override,
-  and never copies a NULL.
-- Resolving a row that already carries `suspect_resolved_at` succeeds, because a bulk action issues one
-  request per row and asserting a pair distinct clears every flag between it. A row with neither field
-  was never a suspect, and an action on it is an error.
+`suspect_duplicate_of` names the row this one may be a copy of, and `suspect_duplicate_reason` says how closely
+their texts agree: `cross_account` (identical), `cross_account_fuzzy` or `cross_account_weak`. How a flag is
+raised is in [Soft duplicates](#soft-duplicates).
 
-**`rejection_reason`** says why a trashed row left the ledger. NULL is ordinary trash.
-`'duplicate_confirmed'` means a soft-flag suspect was accepted as a real duplicate. The pointer in
-`suspect_duplicate_of` is kept as the record of which row was canonical. `'provider_removed'` means a
-sync trashed the row because its provider stopped reporting it (a change feed's `removed`, or a pending
-row gone from a complete listing). It sits in the Trash's deleted section, labelled so it does not read
-as the user's delete, and Restore clears it, since live-row reads require the column to be NULL.
+- **Only an identical match is ever confirmed without the user**, when both rows are on one account or in one
+  group, and not among repeats of one purchase, where only the dates tell the visits apart
+  (`_ambiguous_among_repeats`). The other two always wait for a decision.
+- **The user decides about the pair**: *keep* both rows, *reject* the new one, or *replace* the existing one
+  with it. None of these says anything about the two accounts.
+- **After a replace, the surviving row takes the other row's category**, fixed as a manual one, unless its own
+  file is the only one of the two trusted for categories. A missing category is never copied.
+- **The reason says how the texts agreed when the flag was raised, not how the accounts are related now.** The
+  relationship is worked out from the current grouping whenever it is shown, so merging or detaching accounts
+  needs no backfill.
+- **`suspect_resolved_at` is set by every resolution.** Resolving a row that has it succeeds, because another
+  action may have cleared the flag first; resolving a row that was never flagged is an error.
 
-**`dedupe_resolved_by`** says who confirmed it:
+#### Why a row left
 
-| value | meaning | undone by |
+`rejection_reason` is NULL for an ordinary delete.
+
+- `duplicate_confirmed`: the row is a copy, and `suspect_duplicate_of` still names the one kept.
+- `provider_removed`: the provider stopped reporting it. The Trash labels it, so it does not look like
+  something the user deleted.
+
+A live row always has NULL here, so a restore clears it.
+
+`dedupe_resolved_by` records who confirmed a duplicate, which determines how it is undone:
+
+| value | confirmed by | undone by |
 | --- | --- | --- |
-| `user` | decided in the duplicate report (a Reject, or the row a Replace removed) | *Undo reject* in the report |
-| `auto_merge` | `promote_in_group_suspects_to_confirmed`, as a side effect of an account merge | detaching the accounts |
-| `auto_cross_source` | the same sweep, for an exact match between two sources on **one** account. Kept apart from `auto_merge` because no detach can separate rows that share an account | the duplicate report, as for `user` (`REPORT_RESTORABLE_RESOLUTIONS`) |
-| `amazon_merge` | Amazon reconciliation *Merge → keep one*; `suspect_duplicate_of` names the survivor | restoring from Trash |
-| `amazon_discard` | a per-copy *Discard* on the reconciliation report; no survivor pointer | restoring from Trash |
+| `user` | a decision in the duplicate report | *Undo reject* in the report |
+| `auto_merge` | an account merge | detaching the accounts |
+| `auto_cross_source` | an exact match between two sources on one account, which no detach can separate | the duplicate report |
+| `amazon_merge` | *Merge → keep one* in Amazon reconciliation | restoring from Trash |
+| `amazon_discard` | *Discard* in Amazon reconciliation, which names no row kept | restoring from Trash |
 
-- **Settings → Trash and empty-trash exclude confirmed duplicates**, except the two Amazon values. Those
-  rows belong to their file's duplicate report, and deleting them from Trash would remove the restore
-  path. The Amazon removals were deliberate deletions, so they stay in Trash and restore from there
-  (`POST /transactions/{id}/restore` clears the dedupe tags).
-- The row-level *Trash* on an unaccounted Amazon charge is not tagged: it means "not in my ledger at
-  all", which is an ordinary delete.
-- **Clearing a card's duplicate report hands its confirmed duplicates to the Trash.** `rejection_reason`
-  and `dedupe_resolved_by` are cleared in the same write, because the report was where those rows were
-  restorable from. `auto_merge` rows are not released; their undo is a detach.
-- **Deleting the canonical row restores every copy that deferred to it**, whatever the marker says. A
-  confirmed duplicate is a statement about a pair, and the deletion removes its referent. The copy
-  returns as an ordinary transaction with its dedupe tags cleared. `undo_batches`
-  (`import_export/core.py`) does this for a file's Undo, a re-import replace, and the removal of a
-  connection's synced data, and it reads `suspect_duplicate_of` before the sweep that clears dangling
-  pointers. A detach, by contrast, leaves the canonical row in place and restores `auto_merge` only.
-- A row hard-rejected at import (`import_batch_duplicate`) was never inserted, so no trash restore
-  reaches it. *Import anyway* on its card is the path, and when the import its verdict leaned on leaves
-  the ledger the row is judged again (`rejudge_orphaned_rejections`; `architecture.md` → *Duplicate
-  detection*).
+- **A confirmed duplicate is not in the Trash**, except the two Amazon values. Its report is where it is
+  restored from, and emptying the Trash would remove the only way back.
+- **Clearing a card's duplicate report moves its confirmed duplicates to the Trash**, since the report they
+  were restored from is gone. `auto_merge` rows stay, because a detach still restores them.
+- **Deleting the row that was kept restores every copy of it**, however the copy was confirmed: the charge
+  would otherwise be in the ledger nowhere. The copies are found through `suspect_duplicate_of`, so a deletion
+  reads it before clearing it.
+- **A row rejected at import is not a trashed row.** It was never in `txn`; its values are in
+  `import_batch_duplicate`, and *Import anyway* on its card adds it (see
+  [Duplicate detection at import](#duplicate-detection-at-import)).
 
 ## Categories
 
@@ -903,7 +887,7 @@ category, a rename (`clean_name`), tags, a recurring series, an alert, or any co
   pass the evidence at insert, so the rule applies the same way whichever route a row arrived by.
 - **Amount** conditions compare absolute values. **Direction** (debit or credit) is a separate scope
   applied through the sign.
-- **Owner** scope, **account** scope (one account, resolved through its group), and **account type**
+- **Owner** scope (a person, not [Shared](#owners)), **account** scope (one account, resolved through its group), and **account type**
   scope (`account_type`), which matches every account whose effective account
   (`COALESCE(parent, self)`) has that type.
 - **No merchant text** (an empty `keyword`, no `match_expr`) matches every transaction in the rule's scope,
@@ -2194,6 +2178,9 @@ are available on its rows:
   rewrites `imported_category`, so the row keeps feeding suggestions and a trust-flag re-derivation
   does not revert it.
 - **Preserve** writes `manual`, and the row leaves the suggestions.
+
+When owners file one merchant differently, each owner gets a suggestion limited to them. Shared's rows get one
+per account, limited to the account, since a rule cannot be limited to [Shared](#owners).
 
 Resolving a conflict set derives each member's disposition from its target category:
 

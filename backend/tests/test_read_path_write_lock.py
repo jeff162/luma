@@ -94,6 +94,7 @@ _PATH_VALUES = {
     "wallet_txn_id": "SELECT m.txn_id FROM txn_link_member m JOIN txn_link l ON l.id = m.link_id "
                      "WHERE l.kind = 'wallet_pair' LIMIT 1",
     "category_id": "SELECT id FROM category WHERE parent_id IS NOT NULL ORDER BY rowid LIMIT 1",
+    "owner_id": "SELECT id FROM owner WHERE LOWER(name) <> 'shared' ORDER BY rowid LIMIT 1",
     "rule_id": "SELECT id FROM category_rule ORDER BY rowid LIMIT 1",
     "document_id": "SELECT id FROM document ORDER BY rowid LIMIT 1",
     "link_id": "SELECT id FROM txn_link WHERE kind = 'reimbursement' LIMIT 1",

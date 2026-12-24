@@ -1070,6 +1070,28 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
         self.assertEqual(pending[0]["target_category_id"], garden)
         self.assertNotIn("__global__", pending[0]["conflict_group_id"] or "")
 
+    def test_a_merchant_shared_files_differently_is_suggested_for_the_shared_account(self):
+        # A rule cannot be limited to Shared, so accepting its suggestion has to make an account's rule, and
+        # that rule has to keep the other owner's suggestion limited to that owner.
+        hardware, garden = self._insert_expense_leaf("FixtureHardware"), self._insert_expense_leaf("FixtureGarden")
+        owner_a, owner_b = self._two_owners_with_rows("Larkspur Supply", hardware, garden)
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE account SET owner_id = ? WHERE owner_id = ?", (SHARED_OWNER_ID, owner_b))
+            joint = conn.execute("SELECT id FROM account WHERE owner_id = ?", (SHARED_OWNER_ID,)).fetchone()["id"]
+
+        with self._use_db_path():
+            before = [s for s in get_system_rule_suggestions("")["suggestions"] if s["keyword"] == "larkspur supply"]
+            shared = next(s for s in before if s["target_category_id"] == garden)
+            accept_system_rule_suggestions(RuleSuggestionAcceptRequest(items=[self._accept_item(
+                shared["id"], shared["source_row_ids"],
+                {"keyword": "larkspur supply", "category_id": garden, "owner_id": shared["owner_id"], "account_id": shared["account_id"]},
+            )]))
+            after = [s for s in get_system_rule_suggestions("")["suggestions"]
+                     if s["keyword"] == "larkspur supply" and s["review_status"] == "pending"]
+
+        self.assertEqual({(s["owner_id"], s["account_id"]) for s in before}, {(owner_a, None), (None, joint)})
+        self.assertEqual([(s["owner_id"], s["target_category_id"]) for s in after], [(owner_a, hardware)])
+
     def test_the_owner_filter_shows_the_decisions_made_on_owner_scoped_suggestions(self):
         # The reported case: both owners' suggestions deferred in the unfiltered view came back pending under
         # an owner filter, because one owner's rows alone made the merchant look single-owner.

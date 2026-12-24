@@ -154,9 +154,8 @@ class CandidateAccountLabelTests(_WalletLedgerFixture):
     """What the report calls the account a candidate sits on.
 
     Merging propagates the parent's display name onto every child, so inside a linked group the display
-    name names the *group*. A candidate on a sibling then carried the same account label as the row it
-    was offered as the duplicate of — and the whole point of a cross-account candidate is that it came
-    from somewhere else. These pin that the label separates group members.
+    name names the *group*. The report names the account's own name instead, so the row can be found at
+    its source and a member can be told from the group.
     """
 
     def _merged_child(self, child_id, own_name, display_name, mask):
@@ -168,15 +167,14 @@ class CandidateAccountLabelTests(_WalletLedgerFixture):
                 (child_id, f"p_{child_id}", own_name, display_name, mask, SHARED_OWNER_ID),
             )
 
-    def test_a_candidate_on_a_merged_sibling_is_labeled_by_the_group(self):
-        # An account is named as the Accounts page names it, the group's name for a merged member, with no
-        # mask added (`data-model.md` → *Names and labels*).
+    def test_a_candidate_on_a_merged_sibling_is_labeled_by_its_own_name(self):
+        # With no mask added (`data-model.md` → *Names and labels*).
         self._merged_child("card-child", "CREDIT CARD", "Rewards Card", "2741")
         self._txn("card-child", -95.00, "2026-07-01", "Annual Membership Fee")
         with self._use_db_path(), get_db() as conn:
             out = find_ledger_payment_match(conn, "paypal", "2026-07-01", -95.00, "Annual Membership Fee")
         self.assertIsNotNone(out)
-        self.assertEqual(out["account_name"], "Rewards Card")
+        self.assertEqual(out["account_name"], "CREDIT CARD")
 
     def test_an_unmerged_account_keeps_its_plain_name(self):
         # No mask, no suffix — the label must not grow noise for the ordinary case.
@@ -191,7 +189,7 @@ class CandidateAccountLabelTests(_WalletLedgerFixture):
         self._txn("bank-child", -120.00, "2026-05-02", "PayPal Transfer")
         with self._use_db_path(), get_db() as conn:
             out = find_cross_account_transfer_candidates(conn, "paypal", "2026-05-01", 120.00)
-        self.assertEqual([c["account_name"] for c in out], ["Everyday Checking"])
+        self.assertEqual([c["account_name"] for c in out], ["CHECKING"])
 
 
 class LedgerPaymentMatchTests(_WalletLedgerFixture):

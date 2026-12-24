@@ -2052,9 +2052,15 @@ export const HELP_TOPICS = [
         <p>
           <strong>Owners</strong> are assigned to accounts. When more
           than one owner exists, <em>shared</em> becomes available as a choice. Owner can be filtered
-          and reported on and used in the selection criteria for rules. Each owner also chooses whether its new
+          and reported on, and a rule can be limited to one person. A rule for a shared account is limited to the
+          account. Each owner also chooses whether its new
           transactions arrive flagged <HelpLink to="/help/reviewing-transactions">needs review</HelpLink>.
           Each user can also <HelpLink to="/help/owner-lens">show only their own owners</HelpLink>.
+        </p>
+        <p>*needs review*</p>
+        <p>
+          Deleting an owner leaves their accounts with no owner and permanently deletes the rules limited to
+          them. Transactions keep the categories they have.
         </p>
       </>
     ),
