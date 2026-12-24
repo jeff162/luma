@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useState } from 'react'
-import { Button, Input, SegmentedToggle, Tooltip, IconButton, PencilGlyph } from './ui.jsx'
+import { Button, Input, SegmentedToggle, Tooltip, IconButton, PencilGlyph, BusyLabel } from './ui.jsx'
 import { DIRECTIONS, round2, signedAmount } from '../lib/manualTransaction.js'
 import { formatCurrency } from '../lib/utils.js'
 import { formatTransactionAmount } from '../lib/moneyDisplay.js'
@@ -130,7 +130,7 @@ export default function TransactionAmountEditor({ txn, onSave }) {
         {next === null ? 'Enter an amount' : `Will be recorded as ${formatTransactionAmount(next)}`}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Button onClick={save} disabled={!canSave}>{saving ? 'Saving…' : 'Save'}</Button>
+        <Button onClick={save} disabled={!canSave}><BusyLabel busy={saving} busyLabel="Saving…">Save</BusyLabel></Button>
         <Button variant="secondary" onClick={cancel} disabled={saving}>Cancel</Button>
       </div>
       {error ? <div style={{ fontSize: 12, color: 'var(--danger)' }}>{error}</div> : null}

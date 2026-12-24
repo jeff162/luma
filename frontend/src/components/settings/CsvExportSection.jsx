@@ -6,7 +6,7 @@ import { api, downloadUrl } from '../../lib/api.js'
 import { amountFilterIsActive, amountFilterParams, selectionsToParams } from '../../lib/filterParams.js'
 import { FilterProvider, useFilters } from '../../lib/FilterContext.jsx'
 import FilterBar from '../FilterBar.jsx'
-import { Button, Card } from '../ui.jsx'
+import { Button, Card, BusyLabel } from '../ui.jsx'
 import { DEFAULT_EXPORT_COLS, EXPORT_COLUMNS } from '../../lib/importExport/constants.js'
 
 /*
@@ -88,7 +88,7 @@ function CsvExportForm() {
       {error ? <div style={{ fontSize: 13, color: 'var(--danger)' }}>{error}</div> : null}
       <div>
         <Button onClick={exportCsv} disabled={selectedCols.size === 0 || exporting}>
-          {exporting ? 'Exporting…' : 'Export'}
+          <BusyLabel busy={exporting} busyLabel="Exporting…">Export</BusyLabel>
         </Button>
       </div>
     </div>

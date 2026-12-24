@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { AppNoticeDialog, Button, IconButton, SegmentedToggle } from './ui.jsx'
+import { AppNoticeDialog, Button, IconButton, SegmentedToggle, BusyLabel } from './ui.jsx'
 import TransientTextInput from './TransientTextInput.jsx'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
 import { api } from '../lib/api.js'
@@ -1428,7 +1428,7 @@ export default function CategoryImportWorkspace({
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <div style={{ display: 'inline-flex', gap: 4, padding: 4, borderRadius: 999, background: 'color-mix(in srgb, var(--surface2) 60%, var(--surface))', border: '1px solid color-mix(in srgb, var(--border) 82%, transparent)' }}>
                   <Button size="compact" variant="secondary" onClick={async () => { setSaving(true); try { await onApply(buildDraftState()) } finally { setSaving(false) } }} disabled={saving || !hasWorkToApply}>
-                    {saving ? applyPendingLabel : applyLabel}
+                    <BusyLabel busy={saving} busyLabel={applyPendingLabel}>{applyLabel}</BusyLabel>
                   </Button>
                   {onMinimize ? <Button size="compact" variant="secondary" onClick={onMinimize}>Minimize</Button> : null}
                   <Button size="compact" variant="secondary" onClick={onClose}>Close</Button>
@@ -1834,7 +1834,7 @@ export default function CategoryImportWorkspace({
                   onClick={() => finishDeleteImportedChild()}
                   disabled={deleteImportedSaving}
                 >
-                  {deleteImportedSaving ? 'Deleting…' : 'Continue'}
+                  <BusyLabel busy={deleteImportedSaving} busyLabel="Deleting…">Continue</BusyLabel>
                 </Button>
               </div>
             </div>

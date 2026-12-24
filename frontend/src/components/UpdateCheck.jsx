@@ -14,9 +14,8 @@
  */
 
 import { RELEASES_URL } from '../lib/appConfig.js'
-import { useBusyIndicator } from '../lib/useBusyIndicator.js'
 import { useRelativeTimestamp } from '../lib/useRelativeTimestamp.js'
-import { Button, Toggle } from './ui.jsx'
+import { Button, Toggle, BusyLabel } from './ui.jsx'
 
 export function UpdateCheckStatus({ status }) {
   const checked = useRelativeTimestamp(status?.last_checked_at)
@@ -34,7 +33,6 @@ export function UpdateCheckStatus({ status }) {
 
 export function UpdateCheckControls({ check }) {
   const { status, checking, saving, notice, setEnabled, checkNow } = check
-  const announceChecking = useBusyIndicator(checking)
   if (!status) return null
   return (
     <div style={{ display: 'grid', gap: 8, paddingTop: 16, borderTop: '1px solid var(--border)' }}>
@@ -46,7 +44,7 @@ export function UpdateCheckControls({ check }) {
           label="Check for a new version automatically"
         />
         <Button variant="secondary" disabled={checking} onClick={checkNow}>
-          {announceChecking ? 'Checking…' : 'Check now'}
+          <BusyLabel busy={checking} busyLabel="Checking…">Check now</BusyLabel>
         </Button>
       </div>
       <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.55 }}>

@@ -11,7 +11,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import RuleForm from '../RuleForm.jsx'
-import { Button, DialogActions, DialogOutcome, IconButton } from '../ui.jsx'
+import { Button, DialogActions, DialogOutcome, IconButton, BusyLabel } from '../ui.jsx'
 import { useVisibleViewport, visibleHeightCss, visibleLayerBox } from '../../lib/visibleViewport.js'
 import { vw } from '../../lib/displaySize.js'
 
@@ -163,7 +163,7 @@ export function RuleEditorModal({
             disabled={working || !draftState.canSave}
             title="Create this rule now and move the suggestion to accepted"
           >
-            {working ? 'Saving…' : 'Save rule'}
+            <BusyLabel busy={working} busyLabel="Saving…">Save rule</BusyLabel>
           </Button>
         </>
       )
@@ -177,7 +177,7 @@ export function RuleEditorModal({
           Cancel
         </Button>
         <Button onClick={saveAction} disabled={working || !draftState.canSave}>
-          {working ? 'Saving…' : saveLabel}
+          <BusyLabel busy={working} busyLabel="Saving…">{saveLabel}</BusyLabel>
         </Button>
       </>
     )

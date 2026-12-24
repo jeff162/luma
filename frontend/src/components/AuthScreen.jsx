@@ -11,7 +11,7 @@ import {
 } from '../lib/passwordPolicy.js'
 import TransientTextInput from './TransientTextInput.jsx'
 import { ServerCertificateLink } from './ServerCertificate.jsx'
-import { FieldIssue, PasswordInput, PasswordManagerUsername, Tooltip, Button } from './ui.jsx'
+import { FieldIssue, PasswordInput, PasswordManagerUsername, Tooltip, Button, BusyLabel } from './ui.jsx'
 import { vh } from '../lib/displaySize.js'
 
 const s = {
@@ -203,9 +203,8 @@ export default function AuthScreen({ needsBootstrap, passwordPolicy = 'min_8', o
     }
   }
 
-  const buttonLabel = submitting
-    ? (awaitingPasswordChange ? 'Saving password...' : (awaiting2fa ? 'Verifying code...' : (needsBootstrap ? 'Creating account...' : 'Signing in...')))
-    : (awaitingPasswordChange ? 'Set password' : (awaiting2fa ? 'Verify code' : (needsBootstrap ? 'Create first account' : 'Sign in')))
+  const busyButtonLabel = awaitingPasswordChange ? 'Saving password…' : (awaiting2fa ? 'Verifying code…' : (needsBootstrap ? 'Creating account…' : 'Signing in…'))
+  const buttonLabel = awaitingPasswordChange ? 'Set password' : (awaiting2fa ? 'Verify code' : (needsBootstrap ? 'Create first account' : 'Sign in'))
   // Only on the first step. Once a sign-in is part-way through a forced password change or a second
   // factor, a passkey is not an alternative route — it is a different sign-in, and offering it there
   // would abandon the one in progress.
@@ -342,7 +341,7 @@ export default function AuthScreen({ needsBootstrap, passwordPolicy = 'min_8', o
             default inline wrapper would shrink this full-width button exactly when it greys out. */}
         <Tooltip describeTrigger content={passwordStepIssue && !submitting ? passwordStepIssue : ''} triggerStyle={{ display: 'flex', width: '100%' }}>
           <Button type="submit" disabled={submitting || !!passwordStepIssue} style={{ width: '100%', marginTop: 18 }}>
-            {buttonLabel}
+            <BusyLabel busy={submitting} busyLabel={busyButtonLabel}>{buttonLabel}</BusyLabel>
           </Button>
         </Tooltip>
         {passkeyOffered && (
@@ -358,7 +357,7 @@ export default function AuthScreen({ needsBootstrap, passwordPolicy = 'min_8', o
               disabled={passkeyBusy}
               style={{ width: '100%', marginTop: 10 }}
             >
-              {passkeyBusy ? 'Waiting for the passkey...' : 'Sign in with a passkey'}
+              <BusyLabel busy={passkeyBusy} busyLabel="Waiting for the passkey…">Sign in with a passkey</BusyLabel>
             </Button>
           </>
         )}

@@ -10,7 +10,7 @@ import {
   purchaseDisplayLabel,
   signedExpectedTotal,
 } from '../lib/purchaseLinks.js'
-import { AppConfirmDialog, Button, Input, Spinner, IconButton } from './ui.jsx'
+import { AppConfirmDialog, Button, Input, Spinner, IconButton, BusyLabel } from './ui.jsx'
 import FloatingDialog from './FloatingDialog.jsx'
 import { formatDate } from '../lib/utils.js'
 
@@ -146,7 +146,7 @@ export default function PurchaseEditorDialog({ txnId, onClose, onSaved }) {
         <>
           <Button variant="secondary" onClick={onClose} disabled={saving}>{purchase ? 'Cancel' : 'Close'}</Button>
           {purchase ? (
-            <Button onClick={saveFields} disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button>
+            <Button onClick={saveFields} disabled={saving}><BusyLabel busy={saving} busyLabel="Saving…">Save</BusyLabel></Button>
           ) : null}
         </>
       }

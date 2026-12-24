@@ -22,7 +22,7 @@
  * to go at all. It is the quiet option because it is the rarer one, not because it is invalid.
  */
 
-import { Button } from './ui.jsx'
+import { Button, BusyLabel } from './ui.jsx'
 import { formatMoneyMagnitude } from '../lib/moneyDisplay.js'
 import {
   matchAloneHint,
@@ -106,7 +106,7 @@ export default function ReimbursementMatchPicker({
             onClick={() => onTrackAlone?.()}
             disabled={busy}
           >
-            {busy ? 'Working…' : (trackAloneLabel || 'Record on its own')}
+            <BusyLabel busy={busy} busyLabel="Working…">{trackAloneLabel || 'Record on its own'}</BusyLabel>
           </Button>
         </span>
       </div>

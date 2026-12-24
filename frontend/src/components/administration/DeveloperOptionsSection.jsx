@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { api } from '../../lib/api.js'
 import { useAppSession } from '../../lib/AppSessionContext.jsx'
 import { localStore, sessionStore } from '../../lib/browserStorage.js'
-import { Card, Button, AppConfirmDialog } from '../ui.jsx'
+import { Card, Button, AppConfirmDialog, BusyLabel } from '../ui.jsx'
 import { cornerTabStyle } from '../../lib/cornerTab.js'
 
 // Resets for development, shown only with `LUMA_DEVELOPER_OPTIONS`. Each clears one layer (browser-local
@@ -173,7 +173,7 @@ export default function DeveloperOptionsSection({ authEnabled }) {
           onClick={() => requestActionConfirm('all')}
           disabled={!!workingAction}
         >
-          {workingAction === 'all' ? 'Resetting…' : 'Clear all'}
+          <BusyLabel busy={workingAction === 'all'} busyLabel="Resetting…">Clear all</BusyLabel>
         </Button>
         <div style={{ paddingRight: 146 }}>
           <div style={{ fontSize: 13, color: 'var(--muted)', lineHeight: 1.6, maxWidth: 560 }}>
@@ -194,7 +194,7 @@ export default function DeveloperOptionsSection({ authEnabled }) {
               onClick={() => requestActionConfirm('browser')}
               disabled={!!workingAction}
             >
-              {workingAction === 'browser' ? 'Clearing…' : 'Clear browser state'}
+              <BusyLabel busy={workingAction === 'browser'} busyLabel="Clearing…">Clear browser state</BusyLabel>
             </Button>
           </div>
           <div style={{ height: 1, background: 'var(--border)' }} />
@@ -211,7 +211,7 @@ export default function DeveloperOptionsSection({ authEnabled }) {
               onClick={() => requestActionConfirm('preferences')}
               disabled={!!workingAction}
             >
-              {workingAction === 'preferences' ? 'Clearing…' : 'Clear preferences'}
+              <BusyLabel busy={workingAction === 'preferences'} busyLabel="Clearing…">Clear preferences</BusyLabel>
             </Button>
           </div>
           <div style={{ height: 1, background: 'var(--border)' }} />
@@ -228,7 +228,7 @@ export default function DeveloperOptionsSection({ authEnabled }) {
               onClick={() => requestActionConfirm('importMemory')}
               disabled={!!workingAction}
             >
-              {workingAction === 'importMemory' ? 'Clearing…' : 'Clear import memory'}
+              <BusyLabel busy={workingAction === 'importMemory'} busyLabel="Clearing…">Clear import memory</BusyLabel>
             </Button>
           </div>
           <div style={{ height: 1, background: 'var(--border)' }} />
@@ -247,7 +247,7 @@ export default function DeveloperOptionsSection({ authEnabled }) {
               onClick={() => requestActionConfirm('profiles')}
               disabled={!!workingAction}
             >
-              {workingAction === 'profiles' ? 'Resetting…' : 'Reset to first-run'}
+              <BusyLabel busy={workingAction === 'profiles'} busyLabel="Resetting…">Reset to first-run</BusyLabel>
             </Button>
           </div>
         </div>
@@ -276,7 +276,7 @@ export default function DeveloperOptionsSection({ authEnabled }) {
             disabled={!!workingAction}
             style={{ flexShrink: 0 }}
           >
-            {workingAction === 'passphrases' ? 'Marking…' : 'Mark as unchecked'}
+            <BusyLabel busy={workingAction === 'passphrases'} busyLabel="Marking…">Mark as unchecked</BusyLabel>
           </Button>
         </div>
         {message && messageFor === 'testing' ? (

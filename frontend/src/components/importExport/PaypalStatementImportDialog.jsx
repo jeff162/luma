@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api.js'
 import { formatDateRange, monthLabel } from '../../lib/utils.js'
-import { AppDialog, AppNoticeDialog, Button, FieldIssue, Input, Select, Spinner } from '../ui.jsx'
+import { AppDialog, AppNoticeDialog, Button, FieldIssue, Input, Select, Spinner, BusyLabel } from '../ui.jsx'
 
 // PayPal monthly statements dropped on the importer: which PayPal account each belongs to, and the account
 // in the ledger its statements go into, then the import — one card per statement under the PayPal data
@@ -183,7 +183,7 @@ export function PaypalStatementImportDialog({ files, accounts, onClose, onImport
       ) : (
         <>
           <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button onClick={runImport} disabled={!canImport}>{busy ? 'Importing…' : 'Import statements'}</Button>
+          <Button onClick={runImport} disabled={!canImport}><BusyLabel busy={busy} busyLabel="Importing…">Import statements</BusyLabel></Button>
         </>
       )}
     >

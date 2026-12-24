@@ -10,7 +10,7 @@
 // alongside its actions the way `useBatchDetailPanels` hands back `panelsNode`: the caller renders one
 // value and gets both halves, instead of wiring a component and its seven props by hand at every host.
 
-import { AppConfirmDialog, AppNoticeDialog, Spinner } from '../ui.jsx'
+import { AppConfirmDialog, AppNoticeDialog, Spinner, BusyLabel } from '../ui.jsx'
 import { EditedTransactionsWarning } from '../EditedTransactionsWarning.jsx'
 import { formatRelativeTimestamp, formatTimestamp } from '../../lib/utils.js'
 
@@ -29,10 +29,9 @@ export function connectionOperationDialogs({
           title={`Remove synced transactions from ${removeSyncTarget.connection.name || 'this bank'}?`}
           // The label states the size of what is about to happen, which is the number the preflight went
           // and fetched. Until it lands there is nothing honest to promise, so the button waits.
-          confirmLabel={removingSync ? 'Removing…'
-            : edited.length ? 'Remove all anyway'
+          confirmLabel={<BusyLabel busy={removingSync} busyLabel="Removing…">{edited.length ? 'Remove all anyway'
               : count ? `Remove ${count} transaction${count === 1 ? '' : 's'}`
-                : 'Reset sync history'}
+                : 'Reset sync history'}</BusyLabel>}
           confirmVariant="danger"
           confirmDisabled={!summary || removingSync}
           cancelDisabled={removingSync}

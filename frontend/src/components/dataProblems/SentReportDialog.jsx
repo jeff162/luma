@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { api } from '../../lib/api.js'
 import { reportedDay } from '../../lib/dataProblems.js'
 import { localIsoDate } from '../../lib/utils.js'
-import { AppDialog, Button, FormLabel, Input, getFormControlStyle } from '../ui.jsx'
+import { AppDialog, Button, FormLabel, Input, getFormControlStyle, BusyLabel } from '../ui.jsx'
 import TransactionChoice from './TransactionChoice.jsx'
 
 /*
@@ -53,7 +53,7 @@ export default function SentReportDialog({ problem, onSaved, onClose }) {
       actions={
         <>
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button onClick={save} disabled={saving || !day || chosen.size === 0}>{saving ? 'Saving…' : recorded ? 'Save' : 'Mark as reported'}</Button>
+          <Button onClick={save} disabled={saving || !day || chosen.size === 0}><BusyLabel busy={saving} busyLabel="Saving…">{recorded ? 'Save' : 'Mark as reported'}</BusyLabel></Button>
         </>
       }
     >

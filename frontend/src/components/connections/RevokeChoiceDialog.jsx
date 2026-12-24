@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jeffrey Orlin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { AppDialog, Button } from '../ui.jsx'
+import { AppDialog, Button, BusyLabel } from '../ui.jsx'
 
 // The confirmation for taking connections away: one connection's Disconnect, or removing a provider with
 // its connections. Both ask the same question, so they share the wording of its answers.
@@ -25,14 +25,14 @@ export default function RevokeChoiceDialog({
           {offersRevoke ? (
             <>
               <Button variant="secondary" onClick={onRemove} disabled={!!busy}>
-                {busy === 'remove' ? 'Removing…' : 'Remove from this install only'}
+                <BusyLabel busy={busy === 'remove'} busyLabel="Removing…">Remove from this install only</BusyLabel>
               </Button>
               <Button variant="danger" onClick={onRevoke} disabled={!!busy}>
-                {busy === 'revoke' ? 'Revoking…' : 'Revoke and remove'}
+                <BusyLabel busy={busy === 'revoke'} busyLabel="Revoking…">Revoke and remove</BusyLabel>
               </Button>
             </>
           ) : (
-            <Button onClick={onRemove} disabled={!!busy}>{busy ? 'Removing…' : removeLabel}</Button>
+            <Button onClick={onRemove} disabled={!!busy}><BusyLabel busy={busy} busyLabel="Removing…">{removeLabel}</BusyLabel></Button>
           )}
         </>
       )}

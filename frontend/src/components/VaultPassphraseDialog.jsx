@@ -16,7 +16,7 @@
 // a component module was the wrong home for it in both directions.
 
 import { useEffect, useRef, useState } from 'react'
-import { Button, PasswordInput, PasswordManagerUsername, AppDialog, Tooltip } from './ui.jsx'
+import { Button, PasswordInput, PasswordManagerUsername, AppDialog, Tooltip, BusyLabel } from './ui.jsx'
 import { useAppSession } from '../lib/AppSessionContext.jsx'
 import { passphraseLimits, passphraseMeetsFloor, usePassphraseStrength } from '../lib/vaultPassphrase.js'
 import { EXISTING_SECRET_PROPS, NEW_SECRET_PROPS, VAULT_PASSWORD_MANAGER_USERNAME } from '../lib/sensitiveFields.js'
@@ -237,12 +237,11 @@ export function VaultPassphraseDialog({ mode, onSubmit, onClose, onUnlockedByPas
           <Tooltip describeTrigger content={blocked && !busy ? newPassphraseIssue : ''} align="right">
             <Button variant={passkeyLeads ? 'secondary' : 'primary'}
               onClick={submit} disabled={blocked || passkeyBusy}>
-              {busy ? 'Working…'
-                : changing ? 'Change passphrase'
+              <BusyLabel busy={busy} busyLabel="Working…">{changing ? 'Change passphrase'
                   : requesting ? 'Request access'
                     : confirming ? 'Confirm'
                       : checking ? 'Validate'
-                        : setting ? 'Set passphrase' : 'Unlock'}
+                        : setting ? 'Set passphrase' : 'Unlock'}</BusyLabel>
             </Button>
           </Tooltip>
         </>

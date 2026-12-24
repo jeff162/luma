@@ -10,7 +10,7 @@ import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
 import { useViewLoad } from '../lib/useViewLoad.js'
 import { ownerKey, ownerLensAdmits } from '../lib/ownerLens.js'
 import { notifyAccountsChanged } from '../App.jsx'
-import { Button, LinkButton, LoadFailed, SegmentedToggle, Spinner, Toggle, AppConfirmDialog, AppNoticeDialog, AppTextEntryDialog, FilterChip, IconButton, PencilGlyph, Tooltip, getTooltipSurfaceStyle } from '../components/ui.jsx'
+import { Button, LinkButton, LoadFailed, SegmentedToggle, Spinner, Toggle, AppConfirmDialog, AppNoticeDialog, AppTextEntryDialog, FilterChip, IconButton, PencilGlyph, Tooltip, getTooltipSurfaceStyle, BusyLabel } from '../components/ui.jsx'
 import { useAccountDetailPanels } from '../components/accounts/useAccountDetailPanels.jsx'
 import SectionCard from '../components/SectionCard.jsx'
 import ConnectionsTab from '../components/connections/ConnectionsTab.jsx'
@@ -533,7 +533,7 @@ function DraftAccountRow({ owners, onCreate, onCancel, creating, gridTemplateCol
             disabled={creating}
             style={{ gridColumn: 'span 2', justifySelf: 'end', height: ACCOUNT_CONTROL_HEIGHT, padding: '0 12px' }}
           >
-            {creating ? 'Adding…' : 'Add'}
+            <BusyLabel busy={creating} busyLabel="Adding…">Add</BusyLabel>
           </Button>
 
           <IconButton onClick={onCancel} aria-label="Cancel new account" style={{ width: 28, height: ACCOUNT_CONTROL_HEIGHT }}>
@@ -1522,7 +1522,7 @@ function AccountRow({
                 disabled={!ownerDraft.trim() || creatingOwner}
                 style={{ height: 22, padding: '0 9px', borderRadius: 999, fontSize: 11 }}
               >
-                {creatingOwner ? 'Adding...' : 'Add'}
+                <BusyLabel busy={creatingOwner} busyLabel="Adding…">Add</BusyLabel>
               </Button>
               <Button
                 variant="secondary"

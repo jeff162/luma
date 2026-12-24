@@ -22,7 +22,7 @@
  */
 
 import { useState } from 'react'
-import { Button } from './ui.jsx'
+import { Button, BusyLabel } from './ui.jsx'
 import { formatMoneyMagnitude } from '../lib/moneyDisplay.js'
 import { portionSelectionLabel, portionSelectionProblem, round2 } from '../lib/reimbursements.js'
 
@@ -129,7 +129,7 @@ export default function ClaimPortionPicker({
             <Button variant="secondary" onClick={onCancel} disabled={busy}>Cancel</Button>
           ) : null}
           <Button onClick={confirm} disabled={busy || Boolean(problem)}>
-            {busy ? 'Working…' : confirmLabel}
+            <BusyLabel busy={busy} busyLabel="Working…">{confirmLabel}</BusyLabel>
           </Button>
         </span>
       </div>

@@ -5,7 +5,7 @@ import { useState, useEffect, useId, useRef } from 'react'
 import { useFlash } from '../../lib/useFlash.js'
 import { api } from '../../lib/api.js'
 import { EXISTING_SECRET_PROPS, NEW_SECRET_PROPS, ONE_TIME_CODE_PROPS } from '../../lib/sensitiveFields.js'
-import { AppNoticeDialog, Card, Button, FieldIssue, InsetPanel, PasswordInput, PasswordManagerUsername, Tooltip, getFormControlStyle } from '../ui.jsx'
+import { AppNoticeDialog, Card, Button, FieldIssue, InsetPanel, PasswordInput, PasswordManagerUsername, Tooltip, getFormControlStyle, BusyLabel } from '../ui.jsx'
 import { PASSWORD_MISMATCH, passwordIssue, passwordMismatchShown, passwordPolicyHelpText, usePasswordChecks } from '../../lib/passwordPolicy.js'
 import { PASSKEY_SIGN_IN_UNAVAILABLE, ceremonyAvailability, registerSignInPasskey } from '../../lib/appPasskey.js'
 import { formatDate } from '../../lib/utils.js'
@@ -92,7 +92,7 @@ function OwnPasswordPanel({ user, passwordPolicy }) {
           <div style={{ display: 'flex', gap: 8 }}>
             <Tooltip describeTrigger content={blockingIssue && !saving ? blockingIssue : ''}>
               <Button type="submit" disabled={saving || !!blockingIssue}>
-                {saving ? 'Changing...' : 'Change password'}
+                <BusyLabel busy={saving} busyLabel="Changing…">Change password</BusyLabel>
               </Button>
             </Tooltip>
             <Button variant="secondary" type="button" onClick={close} disabled={saving}>Cancel</Button>
@@ -211,7 +211,7 @@ function SignInPasskeysPanel({ user, onUserChange }) {
             style={inputStyle}
           />
           <Button onClick={addPasskey} disabled={busy}>
-            {busy ? 'Waiting for the passkey...' : 'Add a passkey'}
+            <BusyLabel busy={busy} busyLabel="Waiting for the passkey…">Add a passkey</BusyLabel>
           </Button>
         </div>
       ) : (
@@ -401,7 +401,7 @@ export default function SignInFactorsSection({ passwordPolicy }) {
           />
           <div style={{ display: 'flex', gap: 8 }}>
             <Button type="submit" disabled={saving || setupCode.trim().length < 6}>
-              {saving ? 'Enabling...' : 'Confirm setup'}
+              <BusyLabel busy={saving} busyLabel="Enabling…">Confirm setup</BusyLabel>
             </Button>
             <Button variant="secondary" type="button" onClick={() => { setSetup(null); setSetupCode(''); setError('') }}>
               Cancel
@@ -428,7 +428,7 @@ export default function SignInFactorsSection({ passwordPolicy }) {
             />
             <div>
               <Button type="submit" disabled={saving || disableCode.trim().length < 6}>
-                {saving ? 'Disabling...' : 'Disable 2FA'}
+                <BusyLabel busy={saving} busyLabel="Disabling…">Disable 2FA</BusyLabel>
               </Button>
             </div>
           </InsetPanel>
@@ -449,7 +449,7 @@ export default function SignInFactorsSection({ passwordPolicy }) {
             />
             <div>
               <Button type="submit" disabled={saving || regenCode.trim().length < 6}>
-                {saving ? 'Regenerating...' : 'Regenerate recovery codes'}
+                <BusyLabel busy={saving} busyLabel="Regenerating…">Regenerate recovery codes</BusyLabel>
               </Button>
             </div>
           </InsetPanel>

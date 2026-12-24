@@ -44,7 +44,7 @@
  */
 
 import { useState } from 'react'
-import { AppDialog, Button, EmptyState, LoadFailed, Spinner, FilterChip, IconButton, LinkButton, Tooltip } from './ui.jsx'
+import { AppDialog, Button, EmptyState, LoadFailed, Spinner, FilterChip, IconButton, LinkButton, Tooltip, BusyLabel } from './ui.jsx'
 import { formatCurrency, formatDate } from '../lib/utils.js'
 import { getTransactionAmountColor } from '../lib/moneyDisplay.js'
 import { priceChangeBand, signalTarget } from '../lib/recurringSignals.js'
@@ -306,7 +306,7 @@ function TransferTieRow({ tie, busy, onPair, onDismiss, onOpenTxn }) {
             disabled button is inert to pointer events. */}
         <Tooltip describeTrigger content={picked ? 'Record this as the other half, so the transfer can count towards a series' : 'Choose the matching transaction first'}>
           <Button size="compact" disabled={busy || !picked} onClick={() => onPair(tie, picked)}>
-            {busy ? 'Working…' : 'Accept'}
+            <BusyLabel busy={busy} busyLabel="Working…">Accept</BusyLabel>
           </Button>
         </Tooltip>
         <Button size="compact" variant="quiet" disabled={busy} onClick={() => onDismiss(tie)} title="Leave these transactions matched by merchant name">

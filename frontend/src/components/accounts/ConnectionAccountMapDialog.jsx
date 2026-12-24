@@ -12,7 +12,7 @@
 // metered provider, re-linking to "start over" may not be available.
 
 import { useEffect, useMemo, useState } from 'react'
-import { AppDialog, Button, DialogActions, Spinner } from '../ui.jsx'
+import { AppDialog, Button, DialogActions, Spinner, BusyLabel } from '../ui.jsx'
 import AccountMappingGrid from '../importExport/AccountMappingGrid.jsx'
 import { isMarketplaceAccountType } from '../../lib/accountTypes.js'
 import { MONEY_DISPLAY_CONFIG } from '../../lib/moneyDisplay.js'
@@ -114,7 +114,7 @@ export default function ConnectionAccountMapDialog({
             <span style={{ display: 'flex', gap: 8 }}>
               <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
               <Button onClick={save} disabled={saving || blocked || loading}>
-                {saving ? 'Saving…' : requireAll ? 'Continue' : 'Save mapping'}
+                <BusyLabel busy={saving} busyLabel="Saving…">{requireAll ? 'Continue' : 'Save mapping'}</BusyLabel>
               </Button>
             </span>
           </DialogActions>

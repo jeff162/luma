@@ -27,7 +27,7 @@ import { formatBytes } from '../../lib/storageFormat.js'
 import { formatTimestamp } from '../../lib/utils.js'
 import { StatusPill } from '../connections/ConnectionStatus.jsx'
 import { Subsection } from '../SectionListPage.jsx'
-import { AppNoticeDialog, Button, Card, LinkButton } from '../ui.jsx'
+import { AppNoticeDialog, Button, Card, LinkButton, BusyLabel } from '../ui.jsx'
 import ImportStorageSection from '../settings/ImportStorageSection.jsx'
 
 const DATABASES = [
@@ -97,7 +97,7 @@ function NextStep({ onlyIndexes, anyRepairable, backups, repairing, onRepair }) 
       {anyRepairable ? (
         <div>
           <Button variant="secondary" onClick={onRepair} disabled={repairing}>
-            {repairing ? 'Rebuilding indexes…' : 'Rebuild indexes'}
+            <BusyLabel busy={repairing} busyLabel="Rebuilding indexes…">Rebuild indexes</BusyLabel>
           </Button>
         </div>
       ) : null}
@@ -170,7 +170,7 @@ function SpaceUsed({ label, usage, first, compacting, freedMessage, onCompact })
         {onCompact && !usage.error ? (
           <Button variant="secondary" size="compact" onClick={onCompact} disabled={compacting || !usage.free_bytes}
             title={usage.free_bytes ? undefined : 'Nothing to give back'}>
-            {compacting ? 'Compacting…' : 'Compact now'}
+            <BusyLabel busy={compacting} busyLabel="Compacting…">Compact now</BusyLabel>
           </Button>
         ) : null}
         {freedMessage ? <span style={MUTED}>{freedMessage}</span> : null}

@@ -12,7 +12,7 @@ import {
   suggestPurchaseLabel,
 } from '../lib/purchaseLinks.js'
 import { getTxnMerchantLabel } from './TransactionRow.jsx'
-import { Button, Input } from './ui.jsx'
+import { Button, Input, BusyLabel } from './ui.jsx'
 import FloatingDialog from './FloatingDialog.jsx'
 import { formatDate } from '../lib/utils.js'
 
@@ -89,7 +89,7 @@ export default function LinkPurchaseDialog({ rows, onClose, onLinked }) {
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
           {plan.mode === 'blocked' ? null : (
             <Button onClick={save} disabled={saving}>
-              {saving ? 'Linking…' : (adding ? 'Add payments' : 'Link purchase')}
+              <BusyLabel busy={saving} busyLabel="Linking…">{adding ? 'Add payments' : 'Link purchase'}</BusyLabel>
             </Button>
           )}
         </>

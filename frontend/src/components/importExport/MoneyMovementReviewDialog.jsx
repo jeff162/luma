@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useState } from 'react'
-import { Button } from '../ui.jsx'
+import { Button, BusyLabel } from '../ui.jsx'
 import FloatingDialog from '../FloatingDialog.jsx'
 import { StatusPill } from '../connections/ConnectionStatus.jsx'
 import { vh } from '../../lib/displaySize.js'
@@ -63,7 +63,7 @@ export function MoneyMovementReviewDialog({ proposals = [], onApply, onClose, on
         <>
           <Button variant="secondary" onClick={onClose} disabled={applying}>{editing ? 'Cancel' : 'Not now'}</Button>
           <Button onClick={() => onApply?.({ add, remove })} disabled={applying || changeCount === 0}>
-            {applying ? 'Applying…' : (changeCount === 0 ? 'No changes' : `Apply (${changeCount} change${changeCount === 1 ? '' : 's'})`)}
+            <BusyLabel busy={applying} busyLabel="Applying…">{changeCount === 0 ? 'No changes' : `Apply (${changeCount} change${changeCount === 1 ? '' : 's'})`}</BusyLabel>
           </Button>
         </>
       )}

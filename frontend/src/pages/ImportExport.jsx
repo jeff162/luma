@@ -19,8 +19,14 @@ import {
   AppConfirmDialog,
   AppNoticeDialog,
   AppTextEntryDialog,
-  OverlayBackdrop, LinkButton,
-  FloatingPanelHeader, IconButton, DialogActions, LoadFailed, Spinner,
+  OverlayBackdrop,
+  LinkButton,
+  FloatingPanelHeader,
+  IconButton,
+  DialogActions,
+  LoadFailed,
+  Spinner,
+  BusyLabel,
 } from '../components/ui.jsx'
 import { useImportedCategoryWorkspace } from '../contexts/ImportedCategoryWorkspaceContext.jsx'
 import { getImportedCategoryWorkCounts } from '../lib/importExport/importedCategoryWork.js'
@@ -3026,7 +3032,7 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
                   await reloadCategories().catch(() => {})
                 }}
               >
-                {addingStarterCats ? 'Adding…' : 'Add starter categories'}
+                <BusyLabel busy={addingStarterCats} busyLabel="Adding…">Add starter categories</BusyLabel>
               </Button>
               <Button variant="secondary" onClick={() => setShowStarterRules(true)}>
                 Add starter rules…
@@ -3105,7 +3111,7 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
           value={manualDraftSaveName}
           onChange={setManualDraftSaveName}
           placeholder="Data source name"
-          confirmLabel={savingManualDraftSource ? 'Creating…' : 'Create data source'}
+          confirmLabel={<BusyLabel busy={savingManualDraftSource} busyLabel="Creating…">Create data source</BusyLabel>}
           confirmDisabled={
             !manualDraftSaveName.trim()
             || savingManualDraftSource
@@ -3186,7 +3192,7 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
               place; the gate is here for the case where it does not (a small dataset, a warm machine),
               where the flash would be all the user saw. `disabled` stays on the raw flag. */}
           <Button onClick={loadDemoFromImport} disabled={loadingDemo}>
-            {busyDemo ? 'Loading…' : 'Load demo data'}
+            <BusyLabel busy={busyDemo} busyLabel="Loading…">Load demo data</BusyLabel>
           </Button>
         </Card>
       ) : null}
@@ -3835,11 +3841,11 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
                     ? importRowProgress.done / Math.max(importRowProgress.total, 1)
                     : undefined}
                 >
-                  {loading
-                    ? formatImportingLabel(multiImportProgress, importRowProgress)
-                    : (importFiles.length > 1
+                  <BusyLabel busy={loading} busyLabel={formatImportingLabel(multiImportProgress, importRowProgress)}>
+                    {importFiles.length > 1
                       ? `Import ${importFiles.length} files`
-                      : `Import ${importableRowCount} rows`)}
+                      : `Import ${importableRowCount} rows`}
+                  </BusyLabel>
                 </Button>
               </span>
             </DialogActions>

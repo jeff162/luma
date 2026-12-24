@@ -9,6 +9,7 @@ import DocumentViewerDialog from './DocumentViewerDialog.jsx'
 import TransientTextInput from './TransientTextInput.jsx'
 import { AppConfirmDialog, IconButton, LinkButton, PencilGlyph } from './ui.jsx'
 import { formatDecimal } from '../lib/displayFormat.js'
+import { formatTimestamp } from '../lib/utils.js'
 
 /*
  * A list of documents and everything done to one in place: view, rename, edit its text, and take it away.
@@ -26,8 +27,11 @@ import { formatDecimal } from '../lib/displayFormat.js'
  *
  * `renameId` opens that document's name for editing as it arrives — a document added to the store was
  * dropped or pasted without a chance to name it, and a name is what it will be found by later.
+ *
+ * `showAdded` gives each row the moment it was added. The stored documents want it, since a receipt waiting
+ * for its charge is matched to it by when it came in; on a transaction the transaction's own date says that.
  */
-export default function DocumentList({ documents, onChange, detachable = false, renameId = null }) {
+export default function DocumentList({ documents, onChange, detachable = false, renameId = null, showAdded = false }) {
   const [viewing, setViewing] = useState(null)
   const [pendingDelete, setPendingDelete] = useState(null)
   const [error, setError] = useState(null)
@@ -55,6 +59,7 @@ export default function DocumentList({ documents, onChange, detachable = false, 
           key={doc.id}
           doc={doc}
           startRenaming={doc.id === renameId}
+          showAdded={showAdded}
           onView={() => setViewing({ doc, openInEdit: false })}
           onEdit={doc.mime_type === 'text/plain' ? () => setViewing({ doc, openInEdit: true }) : null}
           onRename={filename => act(() => api.renameDocument(doc.id, filename))}
@@ -95,7 +100,7 @@ export default function DocumentList({ documents, onChange, detachable = false, 
   )
 }
 
-function DocumentRow({ doc, startRenaming, onView, onEdit, onRename, onDetach, onDelete }) {
+function DocumentRow({ doc, startRenaming, showAdded, onView, onEdit, onRename, onDetach, onDelete }) {
   const name = useTransientTextEdit(doc.filename, { onCommit: onRename })
 
   useEffect(() => {
@@ -150,6 +155,9 @@ function DocumentRow({ doc, startRenaming, onView, onEdit, onRename, onDetach, o
         >
           searchable
         </span>
+      ) : null}
+      {showAdded && doc.created_at ? (
+        <span style={{ fontSize: 11, color: 'var(--muted)', whiteSpace: 'nowrap' }}>{formatTimestamp(doc.created_at)}</span>
       ) : null}
       <span style={{ fontSize: 11, color: 'var(--muted)' }}>{formatSize(doc.byte_size)}</span>
       <IconButton size="compact" onClick={() => name.beginEdit()} title="Rename" aria-label={`Rename ${doc.filename}`}>

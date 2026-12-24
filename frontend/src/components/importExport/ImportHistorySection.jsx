@@ -228,7 +228,7 @@ export function ImportHistorySection({
                     const focused = focusedBatchIds.has(b.id)
                     return (
                       <div key={b.id} data-focused-card={focused ? 'true' : undefined} style={focused ? FOCUSED_CARD_STYLE : undefined}>
-                        <div style={{ padding: '10px 16px 10px 46px', fontSize: 13, borderBottom: (b.accounts?.length || summary.rejectedCount > 0 || duplicateTotal > 0) ? 'none' : '1px solid color-mix(in srgb, var(--border) 80%, transparent)' }}>
+                        <div style={{ padding: '10px 16px 10px 46px', fontSize: 13, borderBottom: (b.accounts?.length || summary.notImportedCount > 0 || duplicateTotal > 0) ? 'none' : '1px solid color-mix(in srgb, var(--border) 80%, transparent)' }}>
                           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 160px 90px', gap: 12, alignItems: 'start' }}>
                             <div style={{ minWidth: 0 }}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
@@ -434,7 +434,7 @@ export function ImportHistorySection({
                             ) : null}
                           </div>
                         </div>
-                        {(b.accounts?.length > 0 || hasWalletRecon || summary.rejectedCount > 0 || duplicateTotal > 0 || Number(b.needs_review_count || 0) > 0) && (
+                        {(b.accounts?.length > 0 || hasWalletRecon || summary.notImportedCount > 0 || duplicateTotal > 0 || Number(b.needs_review_count || 0) > 0) && (
                           <div style={{ padding: '4px 16px 10px 58px', borderBottom: '1px solid color-mix(in srgb, var(--border) 80%, transparent)' }}>
                             {/* Descriptive account chips (how many rows came from each account) wrap on
                                 their own row; the clickable action pills are split out into the labeled
@@ -453,7 +453,7 @@ export function ImportHistorySection({
                             ))}
                               </div>
                             ) : null}
-                            {(hasWalletRecon || summary.rejectedCount > 0 || duplicateTotal > 0 || Number(b.needs_review_count || 0) > 0) ? (
+                            {(hasWalletRecon || summary.notImportedCount > 0 || duplicateTotal > 0 || Number(b.needs_review_count || 0) > 0) ? (
                               <div style={{
                                 marginTop: b.accounts?.length > 0 ? 8 : 0,
                                 display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
@@ -472,7 +472,7 @@ export function ImportHistorySection({
                                 {walletAttention > 0 ? `⚠ ${walletAttention} to resolve` : 'Reconciliation'}
                               </StatusPill>
                             ) : null}
-                            {summary.rejectedCount > 0 ? (
+                            {summary.notImportedCount > 0 ? (
                               <StatusPill
                                 mark="report"
                                 tone="muted"
@@ -482,7 +482,7 @@ export function ImportHistorySection({
                                 onClick={() => openBatchDetail({ ...b, _view: 'not-imported' })}
                                 title="Rows omitted from the import"
                               >
-                                {summary.rejectedCount} not imported
+                                {summary.notImportedCount} not imported
                               </StatusPill>
                             ) : null}
                             {(() => {

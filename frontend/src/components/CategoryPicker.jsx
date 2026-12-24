@@ -4,7 +4,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '../lib/api.js'
-import { Badge, Button, CategoryMarker, SectionEyebrow, getFormControlStyle, SegmentedToggle } from './ui.jsx'
+import { Badge, Button, CategoryMarker, SectionEyebrow, getFormControlStyle, SegmentedToggle, BusyLabel } from './ui.jsx'
 import { useDismissibleLayer } from '../lib/uiInteractions.js'
 import { useAnchoredPopup } from '../lib/anchoredPopup.js'
 import { toCssPx } from '../lib/displaySize.js'
@@ -253,7 +253,7 @@ function NewCategoryForm({ groups, mode, defaultGroupId, defaultName = '', onSav
           disabled={saving || (!creatingNewGroup && !name.trim()) || (creatingNewGroup && !newGroupName.trim())}
           style={{ flex: 1, justifyContent: 'center' }}
         >
-          {saving ? 'Saving…' : 'Create'}
+          <BusyLabel busy={saving} busyLabel="Saving…">Create</BusyLabel>
         </Button>
         <Button variant="secondary" onClick={onCancel}>Cancel</Button>
       </div>

@@ -33,7 +33,7 @@ import { useTags } from './useTags.js'
 import { useTransactionSelection } from './useTransactionSelection.js'
 import { categoryReconcilePatch, reconcileRowsAfterRuleApply, txnMutations } from './txnMutations.js'
 import BulkEditPanel from '../components/BulkEditPanel.jsx'
-import { AppConfirmDialog, AppNoticeDialog, Button } from '../components/ui.jsx'
+import { AppConfirmDialog, AppNoticeDialog, Button, BusyLabel } from '../components/ui.jsx'
 
 // Above this many rows, an apply is confirmed first. Chosen to sit above ordinary work and below a
 // runaway: recategorizing a merchant or tagging a trip is tens of rows, and marking a freshly imported
@@ -289,7 +289,7 @@ export function BulkEditChrome({ controller, barStyle, actions = null }) {
         <AppConfirmDialog
           title={`Move ${selectedCount} transaction${selectedCount === 1 ? '' : 's'} to trash?`}
           description="They are removed from all views but recoverable from Settings → Trash."
-          confirmLabel={applying ? 'Moving…' : 'Move to trash'}
+          confirmLabel={<BusyLabel busy={applying} busyLabel="Moving…">Move to trash</BusyLabel>}
           confirmVariant="danger"
           confirmDisabled={applying}
           borderColor="color-mix(in srgb, var(--danger) 35%, var(--border))"
@@ -305,7 +305,7 @@ export function BulkEditChrome({ controller, barStyle, actions = null }) {
           description={`${describeBulkActions(pendingConfirm)} — ${selection.allMatching
             ? 'this runs on every row matching the current filter, not only the rows loaded on screen.'
             : 'this runs on every selected row.'} A bulk edit cannot be undone in one step.`}
-          confirmLabel={applying ? 'Applying…' : `Apply to ${selectedCount}`}
+          confirmLabel={<BusyLabel busy={applying} busyLabel="Applying…">{`Apply to ${selectedCount}`}</BusyLabel>}
           confirmDisabled={applying}
           onConfirm={async () => {
             const actions = pendingConfirm

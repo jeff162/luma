@@ -76,7 +76,7 @@ import { PanelStackProvider } from './contexts/PanelStackContext.jsx'
 import { TransactionShareProvider } from './contexts/TransactionShareContext.jsx'
 import { useDismissibleLayer } from './lib/uiInteractions.js'
 import { ActionMenu } from './components/ActionMenu.jsx'
-import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, PillMark, Spinner, Toggle, Tooltip, TOUCH_GRIP_WIDTH, TouchResizeMark } from './components/ui.jsx'
+import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, PillMark, Spinner, Toggle, Tooltip, TOUCH_GRIP_WIDTH, TouchResizeMark, BusyLabel } from './components/ui.jsx'
 import { NavPaneHint } from './components/NavPaneHint.jsx'
 import TransientTextInput from './components/TransientTextInput.jsx'
 import {
@@ -140,7 +140,7 @@ function BackendStoppedNotice() {
           fontWeight: 600,
         }}
       >
-        {checking ? 'Checking…' : 'Check again'}
+        <BusyLabel busy={checking} busyLabel="Checking…">Check again</BusyLabel>
       </button>
     </div>
   )
@@ -159,7 +159,7 @@ function BackendStoppedDialog() {
       width="min(460px, 100%)"
       actions={
         <Button onClick={check} disabled={checking}>
-          {checking ? 'Checking…' : 'Check again'}
+          <BusyLabel busy={checking} busyLabel="Checking…">Check again</BusyLabel>
         </Button>
       }
     />
@@ -913,7 +913,7 @@ function LocalPreferenceProfileScreen({
                 onClick={() => name.trim() && onCreate(name.trim(), () => setName(''))}
                 disabled={!name.trim() || creating}
               >
-                {creating ? 'Creating…' : 'Create user'}
+                <BusyLabel busy={creating} busyLabel="Creating…">Create user</BusyLabel>
               </Button>
               {showCancel ? (
                 <Button variant="secondary" onClick={onCancel} style={{ marginLeft: 'auto' }}>
@@ -1115,7 +1115,7 @@ function LocalPreferenceProfileScreen({
         <AppConfirmDialog
           title="Delete user?"
           description={`Delete user "${pendingDelete.name}"? This removes their saved preferences.`}
-          confirmLabel={deleting ? 'Deleting…' : 'Delete'}
+          confirmLabel={<BusyLabel busy={deleting} busyLabel="Deleting…">Delete</BusyLabel>}
           confirmVariant="danger"
           confirmDisabled={deleting}
           cancelDisabled={deleting}
@@ -2085,7 +2085,7 @@ export default function App() {
                                   description={shutdownError
                                     ? shutdownError
                                     : 'This stops Luma on this computer, not just this session — the page stops working until it is started again. Nothing is lost: data is already saved.'}
-                                  confirmLabel={shuttingDown ? 'Shutting down…' : 'Shut down Luma'}
+                                  confirmLabel={<BusyLabel busy={shuttingDown} busyLabel="Shutting down…">Shut down Luma</BusyLabel>}
                                   confirmVariant="danger"
                                   confirmDisabled={shuttingDown}
                                   cancelDisabled={shuttingDown}
@@ -2102,7 +2102,7 @@ export default function App() {
                                   description={demoClearError
                                     ? demoClearError
                                     : 'This removes the demo dataset and returns the app to a clean slate so you can bring in your own data. As long as no new data is loaded, the demo data can be reloaded from the Import page.'}
-                                  confirmLabel={clearingDemo ? 'Clearing…' : 'Clear demo data'}
+                                  confirmLabel={<BusyLabel busy={clearingDemo} busyLabel="Clearing…">Clear demo data</BusyLabel>}
                                   confirmVariant="danger"
                                   confirmDisabled={clearingDemo}
                                   cancelDisabled={clearingDemo}

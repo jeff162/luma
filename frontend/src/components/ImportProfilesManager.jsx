@@ -42,7 +42,7 @@ import {
   SOURCE_ROW_GRID_COLUMNS,
   TRUNCATED_CELL_STYLE,
 } from '../lib/importExport/constants.js'
-import { Card, Button, Spinner, getFloatingPanelSurfaceStyle, getFloatingPanelHeaderBackground, OverlayBackdrop, FloatingPanel, AppNoticeDialog, IconButton, LinkButton } from './ui.jsx'
+import { Card, Button, Spinner, getFloatingPanelSurfaceStyle, getFloatingPanelHeaderBackground, OverlayBackdrop, FloatingPanel, AppNoticeDialog, IconButton, LinkButton, BusyLabel } from './ui.jsx'
 import ImportColumnMappingSection from './ImportColumnMappingSection.jsx'
 import ImportEvidenceColumnsSection from './ImportEvidenceColumnsSection.jsx'
 import AccountMappingGrid from './importExport/AccountMappingGrid.jsx'
@@ -1563,7 +1563,7 @@ export default function ImportProfilesManager({
                 Cancel
               </Button>
               <Button variant="danger" onClick={() => handleDelete(pendingDeleteProfile.id)} disabled={!!deletingProfileId}>
-                {deletingProfileId ? 'Deleting...' : 'Delete'}
+                <BusyLabel busy={deletingProfileId} busyLabel="Deleting…">Delete</BusyLabel>
               </Button>
             </div>
           </FloatingPanel>

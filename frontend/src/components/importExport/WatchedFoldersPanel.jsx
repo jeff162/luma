@@ -4,7 +4,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api.js'
 import { formatTimestamp } from '../../lib/utils.js'
-import { AppNoticeDialog, Button, Card } from '../ui.jsx'
+import { AppNoticeDialog, Button, Card, BusyLabel } from '../ui.jsx'
 import FeatureExplainer from '../../help/FeatureExplainer.jsx'
 import WatchPausedPill from './WatchPausedPill.jsx'
 import RestoredFolderDecision from './RestoredFolderDecision.jsx'
@@ -180,7 +180,7 @@ export default function WatchedFoldersPanel({ onOpenFile, onImported, onSourcesC
           <FeatureExplainer topic="watched-folders" placement="bottom-left" />
         </span>
         <Button size="compact" variant="secondary" onClick={checkNow} disabled={scanning}>
-          {scanning ? 'Checking…' : 'Check now'}
+          <BusyLabel busy={scanning} busyLabel="Checking…">Check now</BusyLabel>
         </Button>
         <span style={{ fontSize: 12, color: 'var(--muted)', marginLeft: 'auto' }}>
           {status?.last_scan_at ? `Last checked ${formatTimestamp(status.last_scan_at)}` : 'Not checked yet'}
@@ -260,7 +260,7 @@ export default function WatchedFoldersPanel({ onOpenFile, onImported, onSourcesC
                   <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
                     {file.state === 'purge_failed' || file.reason_code === 'unreadable' ? null : (
                       <Button onClick={() => openInImportFlow(file)} disabled={opening === file.id}>
-                        {opening === file.id ? 'Opening…' : 'Import…'}
+                        <BusyLabel busy={opening === file.id} busyLabel="Opening…">Import…</BusyLabel>
                       </Button>
                     )}
                     <Button variant="secondary" onClick={() => dismiss(file)}>Dismiss</Button>

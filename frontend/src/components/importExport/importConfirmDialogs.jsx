@@ -22,6 +22,7 @@ import {
   FloatingPanelHeader,
   OverlayBackdrop,
   Tooltip,
+  BusyLabel,
 } from '../ui.jsx'
 import { DataSourcePill } from './importPresentational.jsx'
 import { formatTimestamp } from '../../lib/utils.js'
@@ -271,7 +272,7 @@ export function CompatibleBatchAttachDialog({ prompt, onConfirm, onCancel, attac
             Leave separate
           </Button>
           <Button onClick={onConfirm} disabled={attaching}>
-            {attaching ? 'Attaching…' : `Attach ${batches.length} import${batches.length === 1 ? '' : 's'}`}
+            <BusyLabel busy={attaching} busyLabel="Attaching…">{`Attach ${batches.length} import${batches.length === 1 ? '' : 's'}`}</BusyLabel>
           </Button>
         </DialogActions>
       </FloatingPanel>

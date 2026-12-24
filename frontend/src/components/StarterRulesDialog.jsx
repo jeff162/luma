@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api.js'
-import { AppDialog, Button } from './ui.jsx'
+import { AppDialog, Button, BusyLabel } from './ui.jsx'
 
 // Opt-in starter rules shown as a transparent select-before-add list (all checked by default) so the
 // user sees exactly which keyword → category rules they are adding before any transaction data is
@@ -75,7 +75,7 @@ export default function StarterRulesDialog({ onClose, onAdded }) {
         <>
           <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
           <Button onClick={addSelected} disabled={noneChecked || busy || total === 0}>
-            {busy ? 'Adding…' : `Add ${selected.size} rule${selected.size === 1 ? '' : 's'}`}
+            <BusyLabel busy={busy} busyLabel="Adding…">{`Add ${selected.size} rule${selected.size === 1 ? '' : 's'}`}</BusyLabel>
           </Button>
         </>
       )}

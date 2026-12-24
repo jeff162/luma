@@ -3,7 +3,7 @@
 
 import { useState, useEffect } from 'react'
 import { api } from '../../lib/api.js'
-import { Button, Spinner, getFormControlStyle, AppConfirmDialog } from '../ui.jsx'
+import { Button, Spinner, getFormControlStyle, AppConfirmDialog, BusyLabel } from '../ui.jsx'
 import { DEFAULT_LEDGER_CURRENCY, applyLedgerCurrency, formatMoneyInCurrency } from '../../lib/moneyDisplay.js'
 
 export default function CurrencySection() {
@@ -88,7 +88,7 @@ export default function CurrencySection() {
           disabled={saving || selected === state.code}
           onClick={() => save(selected)}
         >
-          {saving ? 'Saving…' : 'Save'}
+          <BusyLabel busy={saving} busyLabel="Saving…">Save</BusyLabel>
         </Button>
       </div>
       <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.55 }}>

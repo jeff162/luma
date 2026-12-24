@@ -7,7 +7,7 @@ import { useBusyIndicator, PAINT_GATE_DELAY_MS } from '../lib/useBusyIndicator.j
 import { api } from '../lib/api.js'
 import { loadCategories, useCategories } from '../lib/useCategories.js'
 import { RULE_NOT_APPLIED_TITLE, txnMutations } from '../lib/txnMutations.js'
-import { AppNoticeDialog, Badge, Button } from './ui.jsx'
+import { AppNoticeDialog, Badge, Button, BusyLabel } from './ui.jsx'
 import RuleForm, { ruleFormInitialValues } from './RuleForm.jsx'
 import FloatingDialog from './FloatingDialog.jsx'
 
@@ -185,7 +185,7 @@ function RuleModal({ prompt, onSave, onCancel }) {
         <>
           <Button variant="secondary" onClick={onCancel} disabled={saving}>Cancel</Button>
           <Button onClick={submit} disabled={saving || !draftState.canSave}>
-            {saving ? 'Saving…' : (existingRule ? 'Save changes' : 'Save rule')}
+            <BusyLabel busy={saving} busyLabel="Saving…">{existingRule ? 'Save changes' : 'Save rule'}</BusyLabel>
           </Button>
         </>
       )}

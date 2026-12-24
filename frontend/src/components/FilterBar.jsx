@@ -17,8 +17,16 @@ import { useCategories } from '../lib/useCategories.js'
 import { useTags } from '../lib/useTags.js'
 import { EMPTY_AMOUNT_FILTER, amountFilterIsActive } from '../lib/filterParams.js'
 import {
-  AppConfirmDialog, AppNoticeDialog, AppTextEntryDialog, Button, CategoryMarker, FilterChip as ToggleChip, IconButton, LinkButton,
+  AppConfirmDialog,
+  AppNoticeDialog,
+  AppTextEntryDialog,
+  Button,
+  CategoryMarker,
+  FilterChip as ToggleChip,
+  IconButton,
+  LinkButton,
   LoadFailed,
+  BusyLabel,
 } from './ui.jsx'
 import { ActionMenu, ActionMenuButton } from './ActionMenu.jsx'
 import { useUserPreference } from '../lib/UserPreferencesContext.jsx'
@@ -785,7 +793,7 @@ function SavedFilterNameDialog({ title, initialName = '', confirmLabel, otherNam
       value={name}
       onChange={value => { setName(value); setError(null) }}
       placeholder="Saved filter name"
-      confirmLabel={saving ? 'Saving…' : confirmLabel}
+      confirmLabel={<BusyLabel busy={saving} busyLabel="Saving…">{confirmLabel}</BusyLabel>}
       confirmDisabled={!trimmed || taken || unchanged || saving}
       onConfirm={confirm}
       onCancel={onCancel}

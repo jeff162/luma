@@ -277,9 +277,9 @@ scroll behavior and first-paint placement belong to the shared control, not to p
   wrap it in `StaleWhileRefreshing`.
 - **A failed load says so and offers Retry** (`useViewLoad`, `LoadFailed`), after one quiet retry.
   Settling on an empty state hides the failure, and a spinner nothing clears never ends.
-- **A busy indicator is delayed, then held** (`useBusyIndicator`). Most requests are local and return in
-  milliseconds, so an indicator bound straight to `loading` only flickers. `disabled` still follows the
-  raw flag.
+- **A busy indicator is delayed, then held** (`useBusyIndicator`; `BusyLabel` for a control's label).
+  Most requests are local and return in milliseconds, so an indicator bound straight to `loading` only
+  flickers. `disabled` still follows the raw flag.
 - **A surface that fetches on open paints once, fully formed.** It renders nothing until its content is
   ready, bounded by `PAINT_GATE_DELAY_MS` so a stalled load still appears.
 - **A press looks pressed.** The shared buttons push in while held and `RefreshButton` always turns.

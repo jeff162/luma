@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api.js'
-import { Button, Input } from '../ui.jsx'
+import { Button, Input, BusyLabel } from '../ui.jsx'
 import AccountPicker from '../AccountPicker.jsx'
 import { selectableAccountOptions } from '../../lib/importExport/importAccountMatching.js'
 
@@ -83,7 +83,7 @@ export default function AmazonAccountPicker({
           <Input value={name} onChange={setName} placeholder="Account name"
             aria-label="New account name" style={{ flex: 1 }} />
           <Button onClick={create} disabled={saving || !name.trim()}>
-            {saving ? 'Creating…' : 'Create'}
+            <BusyLabel busy={saving} busyLabel="Creating…">Create</BusyLabel>
           </Button>
           <Button variant="secondary" onClick={() => { setCreating(false); setName(defaultName) }}>
             Cancel

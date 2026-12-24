@@ -6,7 +6,7 @@ import { api, saveBlob } from '../../lib/api.js'
 import { problemFilename } from '../../lib/dataProblems.js'
 import { useFlash } from '../../lib/useFlash.js'
 import { localIsoDate } from '../../lib/utils.js'
-import { Button, getFormControlStyle } from '../ui.jsx'
+import { Button, getFormControlStyle, BusyLabel } from '../ui.jsx'
 import FloatingDialog from '../FloatingDialog.jsx'
 
 // The text of a report to a source, edited before it is sent. Luma does not send it; *Mark as reported*
@@ -56,7 +56,7 @@ export default function ProblemReportDialog({ problem, entryIds, initialText, on
             variant="secondary"
             onClick={() => saveBlob(new Blob([text], { type: 'text/plain' }), problemFilename('data-problem-report', problem, localIsoDate()))}
           >Download</Button>
-          <Button onClick={markReported} disabled={saving}>{saving ? 'Saving…' : 'Mark as reported'}</Button>
+          <Button onClick={markReported} disabled={saving}><BusyLabel busy={saving} busyLabel="Saving…">Mark as reported</BusyLabel></Button>
         </>
       }
     >

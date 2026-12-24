@@ -35,7 +35,7 @@
 import { useEffect, useState } from 'react'
 import { api, downloadUrl, holdSessionLost, saveUrlToFile } from '../../lib/api.js'
 import { useAppSession } from '../../lib/AppSessionContext.jsx'
-import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, FieldIssue, Card, Input, PasswordInput, PasswordManagerUsername } from '../ui.jsx'
+import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, FieldIssue, Card, Input, PasswordInput, PasswordManagerUsername, BusyLabel } from '../ui.jsx'
 import { Subsection } from '../SectionListPage.jsx'
 import { BackupRecipients } from './BackupRecipients.jsx'
 import { BackupHistoryList } from './BackupHistoryList.jsx'
@@ -1051,7 +1051,7 @@ export default function BackupRestoreSection() {
                 disabled={restoreBlocked}
                 onClick={requestRestore}
               >
-                {restoring ? 'Restoring…' : restoreButtonLabel}
+                <BusyLabel busy={restoring} busyLabel="Restoring…">{restoreButtonLabel}</BusyLabel>
               </Button>
             </div>
           </div>

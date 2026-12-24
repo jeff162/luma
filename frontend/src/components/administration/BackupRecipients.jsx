@@ -24,8 +24,19 @@ import { useState, useEffect, useRef, useId } from 'react'
 import { useFlash } from '../../lib/useFlash.js'
 import { api, saveBlob } from '../../lib/api.js'
 import {
-  Card, Button, Spinner, Input, PasswordInput, AppDialog, AppConfirmDialog, AppNoticeDialog,
-  PasswordManagerUsername, Tooltip, getFormControlStyle, IconButton
+  Card,
+  Button,
+  Spinner,
+  Input,
+  PasswordInput,
+  AppDialog,
+  AppConfirmDialog,
+  AppNoticeDialog,
+  PasswordManagerUsername,
+  Tooltip,
+  getFormControlStyle,
+  IconButton,
+  BusyLabel,
 } from '../ui.jsx'
 import { useTransientTextEdit } from '../../lib/uiInteractions.js'
 import TransientTextInput from '../TransientTextInput.jsx'
@@ -294,7 +305,7 @@ function AddRecipientDialog({ existingNames, onAdded, onClose }) {
       actions={<>
         <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
         <Button onClick={submit} disabled={saving || nameTaken || !label.trim() || !publicKey.trim()}>
-          {saving ? 'Saving…' : 'Add key'}
+          <BusyLabel busy={saving} busyLabel="Saving…">Add key</BusyLabel>
         </Button>
       </>}
     >
@@ -446,7 +457,7 @@ function GenerateKeypairDialog({ existingNames, onAdded, onClose }) {
     if (!generated) {
       primary = (
         <Button onClick={generate} disabled={generating || nameTaken || !label.trim() || !passphraseReady}>
-          {generating ? 'Generating…' : 'Generate'}
+          <BusyLabel busy={generating} busyLabel="Generating…">Generate</BusyLabel>
         </Button>
       )
     } else if (addState === 'failed') {
@@ -454,7 +465,7 @@ function GenerateKeypairDialog({ existingNames, onAdded, onClose }) {
     } else {
       primary = (
         <Tooltip describeTrigger content={addState === 'adding' ? '' : 'Download or copy the private key first'}>
-          <Button disabled>{addState === 'adding' ? 'Adding…' : 'Done'}</Button>
+          <Button disabled><BusyLabel busy={addState === 'adding'} busyLabel="Adding…">Done</BusyLabel></Button>
         </Tooltip>
       )
     }

@@ -13,7 +13,7 @@
 // a file.
 
 import { useEffect, useState } from 'react'
-import { AppDialog, Button } from './ui.jsx'
+import { AppDialog, Button, BusyLabel } from './ui.jsx'
 import { useBusyIndicator } from '../lib/useBusyIndicator.js'
 import {
   getTransactionShareFields,
@@ -108,7 +108,6 @@ export default function TransactionShareDialog({ mode, txn, rows, loadRows = nul
   if (!loadRows && firstRowsOnly) listRows = rows.slice(0, TRANSACTION_COPY_ROW_LIMIT)
   const waiting = isList && !refusing && listRows == null
   const showLoading = useBusyIndicator(waiting && !loaded.failed)
-  const showDownloading = useBusyIndicator(download.busy)
   const count = isList ? (listRows?.length || 0) : 1
 
   async function copy(list) {
@@ -192,7 +191,7 @@ export default function TransactionShareDialog({ mode, txn, rows, loadRows = nul
           </Button>
           {onDownload ? (
             <Button onClick={handleDownload} disabled={download.busy}>
-              {showDownloading ? 'Downloading…' : 'Download CSV'}
+              <BusyLabel busy={download.busy} busyLabel="Downloading…">Download CSV</BusyLabel>
             </Button>
           ) : null}
         </>

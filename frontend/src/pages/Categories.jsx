@@ -7,7 +7,7 @@ import { api } from '../lib/api.js'
 import { reloadCategories } from '../lib/useCategories.js'
 import { summarizeBulkOutcome } from '../lib/bulkRequestOutcome.js'
 import { useTags } from '../lib/useTags.js'
-import { PageHeader, Spinner, EmptyState, LoadFailed, CategoryMarker, Button, AppConfirmDialog, AppNoticeDialog, Tooltip, RefreshButton, SearchInput, FilterChip, IconButton, TOUCH_GRIP_WIDTH, TouchResizeMark } from '../components/ui.jsx'
+import { PageHeader, Spinner, EmptyState, LoadFailed, CategoryMarker, Button, AppConfirmDialog, AppNoticeDialog, Tooltip, RefreshButton, SearchInput, FilterChip, IconButton, TOUCH_GRIP_WIDTH, TouchResizeMark, BusyLabel } from '../components/ui.jsx'
 import { useCoarsePointer } from '../lib/deviceLayout.js'
 import { useBulkTransactionEditing, BulkEditChrome } from '../lib/useBulkTransactionEditing.jsx'
 import { useBusyIndicator, PAINT_GATE_DELAY_MS } from '../lib/useBusyIndicator.js'
@@ -142,7 +142,7 @@ function DeleteCategoryDialog({ category, preview, categories, replacementId, on
       description={isGroup
         ? <>&quot;{category?.name}&quot; and its categories are assigned to {preview?.txn_count} transaction{preview?.txn_count === 1 ? '' : 's'}.</>
         : <>&quot;{category?.name}&quot; is assigned to {preview?.txn_count} transaction{preview?.txn_count === 1 ? '' : 's'}.</>}
-      confirmLabel={saving ? 'Deleting…' : (isGroup ? 'Delete group' : 'Delete category')}
+      confirmLabel={<BusyLabel busy={saving} busyLabel="Deleting…">{isGroup ? 'Delete group' : 'Delete category'}</BusyLabel>}
       confirmDisabled={!canConfirm || saving}
       cancelDisabled={saving}
       error={error}
@@ -1588,7 +1588,7 @@ export default function Categories() {
             }}
             title="Add a set of common categories to get started"
           >
-            {addingStarter ? 'Adding…' : 'Add starter categories'}
+            <BusyLabel busy={addingStarter} busyLabel="Adding…">Add starter categories</BusyLabel>
           </Button>
         ) : null}
         <Tooltip describeTrigger content={importedCategoryWork.total === 0
@@ -2319,7 +2319,7 @@ export default function Categories() {
         <AppConfirmDialog
           title="Delete empty groups and categories?"
           description={`This permanently removes ${emptyCleanupCount} empty item${emptyCleanupCount === 1 ? '' : 's'} — categories not used in transactions or rules, and groups left with no categories.`}
-          confirmLabel={emptyCleanupSaving ? 'Deleting…' : 'Delete empty'}
+          confirmLabel={<BusyLabel busy={emptyCleanupSaving} busyLabel="Deleting…">Delete empty</BusyLabel>}
           confirmVariant="danger"
           confirmDisabled={emptyCleanupSaving}
           borderColor="color-mix(in srgb, var(--danger) 35%, var(--border))"

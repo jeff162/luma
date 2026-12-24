@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useState } from 'react'
 import { api } from '../../lib/api.js'
 import { useAppSession } from '../../lib/AppSessionContext.jsx'
 import { formatTimestamp } from '../../lib/utils.js'
-import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, Input, Toggle, IconButton } from '../ui.jsx'
+import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, Input, Toggle, IconButton, BusyLabel } from '../ui.jsx'
 import { SOURCE_ROW_GRID_COLUMNS, TRUNCATED_CELL_STYLE } from '../../lib/importExport/constants.js'
 import FeatureExplainer from '../../help/FeatureExplainer.jsx'
 import WatchedFolderDialog from './WatchedFolderDialog.jsx'
@@ -72,7 +72,7 @@ function AmazonSourceEditor({ profile, accounts, onClose, onSaved, onAccountCrea
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
           {/* The account is required, not optional: a source saved without one takes no file — its
               watched folder parks every export it finds, with no sign here that it would. */}
-          <Button onClick={save} disabled={saving || !name.trim() || !accountId}>{saving ? 'Saving…' : 'Save'}</Button>
+          <Button onClick={save} disabled={saving || !name.trim() || !accountId}><BusyLabel busy={saving} busyLabel="Saving…">Save</BusyLabel></Button>
         </>
       )}
     >

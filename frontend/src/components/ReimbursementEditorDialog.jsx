@@ -30,7 +30,7 @@ import {
 } from '../lib/reimbursements.js'
 import { localIsoDate, formatDate } from '../lib/utils.js'
 import CategoryPicker from './CategoryPicker.jsx'
-import { AppConfirmDialog, AppDialog, Button, Input, Spinner, IconButton } from './ui.jsx'
+import { AppConfirmDialog, AppDialog, Button, Input, Spinner, IconButton, BusyLabel } from './ui.jsx'
 import FloatingDialog from './FloatingDialog.jsx'
 
 /*
@@ -396,7 +396,7 @@ export default function ReimbursementEditorDialog({
               variant={completeIsPrimary ? 'secondary' : 'primary'}
               onClick={saveFields}
               disabled={saving}
-            >{saving ? 'Saving…' : 'Save'}</Button>
+            ><BusyLabel busy={saving} busyLabel="Saving…">Save</BusyLabel></Button>
           ) : null}
           </div>
         </>

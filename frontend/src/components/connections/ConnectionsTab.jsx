@@ -6,7 +6,7 @@ import { api } from '../../lib/api.js'
 import { useCategories } from '../../lib/useCategories.js'
 import { useSyncStatus } from '../../contexts/SyncStatusContext.jsx'
 import { rosterCardIds } from '../../lib/syncRoster.js'
-import { Card, Button, Spinner, Select, Input, PasswordInput, Tooltip, AppDialog, AppConfirmDialog, AppNoticeDialog, OverlayBackdrop, IconButton, LinkButton } from '../ui.jsx'
+import { Card, Button, Spinner, Select, Input, PasswordInput, Tooltip, AppDialog, AppConfirmDialog, AppNoticeDialog, OverlayBackdrop, IconButton, LinkButton, BusyLabel } from '../ui.jsx'
 import SectionCard from '../SectionCard.jsx'
 import InlineRename from '../InlineRename.jsx'
 import { HoverLines, LastSyncSummary, LastSyncedLine, StatusPill } from './ConnectionStatus.jsx'
@@ -152,7 +152,7 @@ function ProviderConfigDialog({ provider, initial, onSave, onRemove, onClose, en
             </Button>
           ) : null}
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button>
+          <Button onClick={submit} disabled={saving}><BusyLabel busy={saving} busyLabel="Saving…">Save</BusyLabel></Button>
         </>
       }
     >
@@ -253,7 +253,7 @@ function TokenConnectDialog({ provider, spec, historyDays, onConnect, onClose,
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
           <Button onClick={submit} disabled={connecting || !token.trim()}>
-            {connecting ? 'Connecting…' : 'Connect'}
+            <BusyLabel busy={connecting} busyLabel="Connecting…">Connect</BusyLabel>
           </Button>
         </>
       }
@@ -1177,7 +1177,7 @@ export default function ConnectionsTab({ onShowHistory }) {
               ? 'A sync is already running'
               : `Pull new and changed transactions for all ${connectionCount} connection${connectionCount === 1 ? '' : 's'}`}>
               <Button onClick={syncAll} disabled={syncingAny}>
-                {syncingAny ? 'Syncing…' : '↻ Sync now'}
+                <BusyLabel busy={syncingAny} busyLabel="Syncing…">↻ Sync now</BusyLabel>
               </Button>
             </Tooltip>
           </div>
@@ -1419,11 +1419,10 @@ export default function ConnectionsTab({ onShowHistory }) {
                               shows beside the trigger, since the menu it lives in is closed while the
                               work runs. */}
                             <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginLeft: 'auto' }}>
-                              {fetchingHistoryConnId === c.id || refreshingConnId === c.id ? (
-                                <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-                                  {fetchingHistoryConnId === c.id ? 'Fetching…' : 'Refreshing…'}
-                                </span>
-                              ) : null}
+                              <BusyLabel
+                                busy={fetchingHistoryConnId === c.id || refreshingConnId === c.id}
+                                busyLabel={<span style={{ fontSize: 12, color: 'var(--muted)' }}>{fetchingHistoryConnId === c.id ? 'Fetching…' : 'Refreshing…'}</span>}
+                              />
                               {/* Small and quiet on purpose, and *not* a second home for the routine pull —
                                 that is Sync now at the top of the tab. This one exists because the changes made
                                 on this card (a mapping, a reconnect, a fresh connection) are only really
@@ -1436,7 +1435,7 @@ export default function ConnectionsTab({ onShowHistory }) {
                                 <Button variant="secondary"
                                   onClick={() => sync(p.provider, { connectionId: c.id })}
                                   disabled={c.has_credential === false || ss.syncing || serverSyncing || !!refreshingConnId || !!fetchingHistoryConnId}>
-                                  {c.syncing ? 'Syncing…' : '↻ Sync'}
+                                  <BusyLabel busy={c.syncing} busyLabel="Syncing…">↻ Sync</BusyLabel>
                                 </Button>
                               </Tooltip>
                               <ActionMenuButton
@@ -1752,7 +1751,7 @@ export default function ConnectionsTab({ onShowHistory }) {
               ? `${revokeRefused.message} Account connections revoked before it are removed. Removing the rest anyway leaves them in place at ${providerLabel(revokeRefused.provider)}.`
               : `${revokeRefused.message} Removing it anyway leaves it in place at ${providerLabel(revokeRefused.provider)}. Accounts and transactions are kept.`}
             borderColor="var(--warning)"
-            confirmLabel={disconnectBusy ? 'Removing…' : 'Remove anyway'}
+            confirmLabel={<BusyLabel busy={disconnectBusy} busyLabel="Removing…">Remove anyway</BusyLabel>}
             confirmDisabled={!!disconnectBusy}
             cancelDisabled={!!disconnectBusy}
             onConfirm={removeAfterRefusal}

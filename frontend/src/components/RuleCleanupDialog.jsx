@@ -12,7 +12,7 @@
 import { useCallback, useState } from 'react'
 import { api } from '../lib/api.js'
 import { useViewLoad } from '../lib/useViewLoad.js'
-import { Button, LoadFailed, Spinner } from './ui.jsx'
+import { Button, LoadFailed, Spinner, BusyLabel } from './ui.jsx'
 import FloatingDialog from './FloatingDialog.jsx'
 import RuleSummary from './RuleSummary.jsx'
 import { formatDate } from '../lib/utils.js'
@@ -83,7 +83,7 @@ export default function RuleCleanupDialog({ before, windowLabel, onClose, onDone
                 onClick={run}
                 disabled={working || selected.size === 0}
               >
-                {working ? 'Trashing…' : `Trash ${selected.size} rule${selected.size !== 1 ? 's' : ''}`}
+                <BusyLabel busy={working} busyLabel="Trashing…">{`Trash ${selected.size} rule${selected.size !== 1 ? 's' : ''}`}</BusyLabel>
               </Button>
             ) : null}
           </div>

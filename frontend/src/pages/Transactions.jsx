@@ -15,7 +15,7 @@ import PillGridTable from '../components/PillGridTable.jsx'
 import { formatTransactionAmount } from '../lib/moneyDisplay.js'
 import { tableShareText } from '../lib/transactionShare.js'
 import { useAppSession } from '../lib/AppSessionContext.jsx'
-import { Button, Card, PageHeader, Spinner, EmptyState, FilterConflictNote, SearchInput, SelectAllCheckbox, Tooltip, RefreshButton, IconButton } from '../components/ui.jsx'
+import { Button, Card, PageHeader, Spinner, EmptyState, FilterConflictNote, SearchInput, SelectAllCheckbox, Tooltip, RefreshButton, IconButton, BusyLabel } from '../components/ui.jsx'
 import { planHidingProbes, hidingNoteText, hidingActionLabel } from '../lib/searchHidingProbe.js'
 import TransactionDetail from '../components/TransactionDetail.jsx'
 import CategoryDetail from '../components/CategoryDetail.jsx'
@@ -799,7 +799,7 @@ export default function Transactions() {
                 disabled={bulkSelectedCount === 0 || copying}
                 title="Copy the selected transactions as CSV"
               >
-                {copying ? 'Copying…' : 'Copy as CSV'}
+                <BusyLabel busy={copying} busyLabel="Copying…">Copy as CSV</BusyLabel>
               </Button>
               <Tooltip describeTrigger content={
                 selection.allMatching

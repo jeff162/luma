@@ -4,7 +4,7 @@
 import { useState, useEffect, useId, useRef } from 'react'
 import { api } from '../lib/api.js'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
-import { AppDialog, AppNoticeDialog, Button, Spinner, getFormControlStyle, AppConfirmDialog, IconButton } from './ui.jsx'
+import { AppDialog, AppNoticeDialog, Button, Spinner, getFormControlStyle, AppConfirmDialog, IconButton, BusyLabel } from './ui.jsx'
 import { useTransientTextEdit } from '../lib/uiInteractions.js'
 import TransientTextInput from './TransientTextInput.jsx'
 import { TagGlyph, TAG_COLOR_PALETTE } from './TagUi.jsx'
@@ -225,7 +225,7 @@ export default function TagsDialog({ onClose }) {
           </div>
           <div>
             <Button type="submit" disabled={creating || !form.name.trim()}>
-              {creating ? 'Saving...' : 'Add tag'}
+              <BusyLabel busy={creating} busyLabel="Saving…">Add tag</BusyLabel>
             </Button>
           </div>
         </form>

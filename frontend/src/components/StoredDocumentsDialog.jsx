@@ -36,7 +36,7 @@ export default function StoredDocumentsDialog({ documents, reload, onClose }) {
       width={640}
       actions={<Button onClick={onClose}>Close</Button>}
     >
-      <DocumentList documents={documents || []} onChange={reload} renameId={renameId} />
+      <DocumentList documents={documents || []} onChange={reload} renameId={renameId} showAdded />
       {documents?.length === 0 ? (
         <div style={{ fontSize: 13, color: 'var(--muted)' }}>No stored documents.</div>
       ) : null}

@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api.js'
 import { useCategories } from '../../lib/useCategories.js'
-import { AppDialog, AppNoticeDialog, Badge, Button, IconButton, Input, InsetPanel, LoadFailed, Spinner, Toggle, Tooltip } from '../ui.jsx'
+import { AppDialog, AppNoticeDialog, Badge, Button, IconButton, Input, InsetPanel, LoadFailed, Spinner, Toggle, Tooltip, BusyLabel } from '../ui.jsx'
 import { useViewLoad } from '../../lib/useViewLoad.js'
 import CategoryPicker from '../CategoryPicker.jsx'
 import AmazonAccountPicker from './AmazonAccountPicker.jsx'
@@ -321,7 +321,7 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
           <Button variant="secondary" onClick={onClose} disabled={loading}>Cancel</Button>
           <Tooltip describeTrigger content={importHint}>
             <Button onClick={run} disabled={!canImport}>
-              {loading ? 'Importing…' : `Import ${files.length} file${files.length === 1 ? '' : 's'}`}
+              <BusyLabel busy={loading} busyLabel="Importing…">{`Import ${files.length} file${files.length === 1 ? '' : 's'}`}</BusyLabel>
             </Button>
           </Tooltip>
         </>

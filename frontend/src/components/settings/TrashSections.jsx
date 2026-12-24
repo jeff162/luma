@@ -4,7 +4,7 @@
 import { useCallback, useState } from 'react'
 import { api } from '../../lib/api.js'
 import { txnMutations } from '../../lib/txnMutations.js'
-import { Button } from '../ui.jsx'
+import { Button, BusyLabel } from '../ui.jsx'
 import { SettingsListFrame, SettingsListRow, SettingsListSection } from './SettingsListSection.jsx'
 import { LIST_EMPTYING, useSettingsList } from '../../lib/useSettingsList.js'
 import { RuleMatcherText } from '../RuleSummary.jsx'
@@ -145,7 +145,7 @@ function TrashedTxnRow({ item, first = false, list, onRestore }) {
         {formatSignedMoneyAmount(getTransactionDisplayAmount(amount), { positiveSign: 'plus', negativeSign: 'none' })}
       </div>
       <Button onClick={() => onRestore(item.id)} disabled={list.busy}>
-        {list.working === item.id ? 'Restoring…' : 'Restore'}
+        <BusyLabel busy={list.working === item.id} busyLabel="Restoring…">Restore</BusyLabel>
       </Button>
     </SettingsListRow>
   )
@@ -337,7 +337,7 @@ export function BackupHistoryTrashSection({ onChanged }) {
                 onClick={() => run(row.id, () => api.restoreBackupHistoryEntry(row.id), 'Failed to restore the backup history entry')}
                 disabled={list.busy}
               >
-                {list.working === row.id ? 'Restoring…' : 'Restore'}
+                <BusyLabel busy={list.working === row.id} busyLabel="Restoring…">Restore</BusyLabel>
               </Button>
             )}
           />

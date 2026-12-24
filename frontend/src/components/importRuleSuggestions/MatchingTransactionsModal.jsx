@@ -14,7 +14,7 @@ import CategoryPicker from '../CategoryPicker.jsx'
 import CategoryDisplay from '../CategoryDisplay.jsx'
 import PillGridTable from '../PillGridTable.jsx'
 import WindowedRows from '../WindowedRows.jsx'
-import { Spinner, Tooltip, Button, IconButton } from '../ui.jsx'
+import { Spinner, Tooltip, Button, IconButton, BusyLabel } from '../ui.jsx'
 import { useVisibleViewport, visibleHeightCss, visibleLayerBox } from '../../lib/visibleViewport.js'
 import { MerchantOriginHoverCard, OriginFieldList } from '../OriginFields.jsx'
 import { getTxnMerchantOriginRows, hasMerchantOriginDetail } from '../../lib/importSourceFields.js'
@@ -285,7 +285,7 @@ export function MatchingTransactionsReport({ state, categories, onClose, onKeepC
               ) : null}
               {showCategoryActions && row.target_category_id && row.category_source !== 'manual' && row.conflicts_with_reference ? (
                 <Button size="compact" variant="secondary" onClick={() => onKeepCategory?.(row)} disabled={row.keeping} style={{ whiteSpace: 'nowrap' }}>
-                  {row.keeping ? 'Keeping…' : 'Preserve This Categorization'}
+                  <BusyLabel busy={row.keeping} busyLabel="Keeping…">Preserve This Categorization</BusyLabel>
                 </Button>
               ) : null}
               {showCategoryActions
@@ -434,9 +434,7 @@ export function MatchingTransactionsReport({ state, categories, onClose, onKeepC
                     disabled={applyingAll}
                     style={{ whiteSpace: 'nowrap' }}
                   >
-                    {applyingAll
-                      ? 'Applying…'
-                      : `Set all ${state.count || state.rows.length} rows to a category…`}
+                    <BusyLabel busy={applyingAll} busyLabel="Applying…">{`Set all ${state.count || state.rows.length} rows to a category…`}</BusyLabel>
                   </Button>
                 )}
               </div>

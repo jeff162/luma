@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from 'react'
 import TransientTextInput from './TransientTextInput.jsx'
-import { Button, LinkButton } from './ui.jsx'
+import { Button, LinkButton, BusyLabel } from './ui.jsx'
 
 /*
  * Shared transaction-note editor. Both surfaces that edit a note — the right-click note popover
@@ -91,7 +91,7 @@ export default function NoteEditor({ value, onSave, onCancel, autoFocus = false 
       />
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <Button onClick={() => save(draft.trim() || null)} disabled={saving || !dirty}>
-          {saving ? 'Saving…' : 'Save note'}
+          <BusyLabel busy={saving} busyLabel="Saving…">Save note</BusyLabel>
         </Button>
         {onCancel ? (
           <Button variant="secondary" onClick={cancel}>

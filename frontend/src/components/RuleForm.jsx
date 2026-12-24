@@ -10,7 +10,12 @@ import {
   Button,
   DialogActions,
   SectionEyebrow,
-  getFormControlStyle, FilterChip, IconButton, LinkButton, SegmentedToggle
+  getFormControlStyle,
+  FilterChip,
+  IconButton,
+  LinkButton,
+  SegmentedToggle,
+  BusyLabel,
 } from './ui.jsx'
 import TagPickerWithCreate from './TagPickerWithCreate.jsx'
 import TransientTextInput from './TransientTextInput.jsx'
@@ -1105,7 +1110,7 @@ const RuleForm = forwardRef(function RuleForm({
                 {onCancel && (
                   <Button variant="secondary" onClick={onCancel}>Cancel</Button>
                 )}
-                <Button onClick={handleSave} disabled={saving || !canSave}>{saving ? 'Saving…' : saveLabel}</Button>
+                <Button onClick={handleSave} disabled={saving || !canSave}><BusyLabel busy={saving} busyLabel="Saving…">{saveLabel}</BusyLabel></Button>
               </div>
             </DialogActions>
           )}

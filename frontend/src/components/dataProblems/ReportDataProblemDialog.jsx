@@ -10,7 +10,7 @@ import { DIRECTIONS, signedAmount } from '../../lib/manualTransaction.js'
 import { formatTransactionAmount } from '../../lib/moneyDisplay.js'
 import { formatDate } from '../../lib/utils.js'
 import { getTxnMerchantLabel } from '../TransactionRow.jsx'
-import { AppDialog, Button, FormLabel, Input, SegmentedToggle, getFormControlStyle } from '../ui.jsx'
+import { AppDialog, Button, FormLabel, Input, SegmentedToggle, getFormControlStyle, BusyLabel } from '../ui.jsx'
 
 const ID_LINES = {
   extra: { label: 'The provider’s transaction ids, one a line', example: 'TRN-1234' },
@@ -87,7 +87,7 @@ export default function ReportDataProblemDialog({ txn = null, onListed, onClose 
       actions={
         <>
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button onClick={submit} disabled={!ready || saving}>{saving ? 'Adding…' : 'Add'}</Button>
+          <Button onClick={submit} disabled={!ready || saving}><BusyLabel busy={saving} busyLabel="Adding…">Add</BusyLabel></Button>
         </>
       }
     >

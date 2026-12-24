@@ -3,7 +3,7 @@
 
 import React, { useCallback, useState } from 'react'
 import { api } from '../../lib/api.js'
-import { AppDialog, Button, Spinner } from '../ui.jsx'
+import { AppDialog, Button, Spinner, BusyLabel } from '../ui.jsx'
 import { EditedTransactionsWarning } from '../EditedTransactionsWarning.jsx'
 
 // The shared "undo an import batch" flow: a confirm dialog that first surfaces any transactions the user
@@ -72,11 +72,11 @@ export function useBatchUndo(onAfterUndo) {
           <Button variant="secondary" onClick={cancel} disabled={undoSaving}>Cancel</Button>
           {undoLoading ? null : undoEdited.length > 0 ? (
             <Button variant="danger" onClick={() => confirmUndo(true)} disabled={undoSaving}>
-              {undoSaving ? 'Deleting…' : 'Delete all anyway'}
+              <BusyLabel busy={undoSaving} busyLabel="Deleting…">Delete all anyway</BusyLabel>
             </Button>
           ) : (
             <Button variant="danger" onClick={() => confirmUndo(false)} disabled={undoSaving}>
-              {undoSaving ? 'Deleting…' : `Delete ${netCount} transactions`}
+              <BusyLabel busy={undoSaving} busyLabel="Deleting…">{`Delete ${netCount} transactions`}</BusyLabel>
             </Button>
           )}
         </>

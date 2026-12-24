@@ -24,7 +24,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { format, subYears } from 'date-fns'
 import { api } from '../../lib/api.js'
-import { AppConfirmDialog, AppDialog, Button, EmptyState, SelectAllCheckbox } from '../ui.jsx'
+import { AppConfirmDialog, AppDialog, Button, EmptyState, SelectAllCheckbox, BusyLabel } from '../ui.jsx'
 import { HistoryAttentionPill } from './importPresentational.jsx'
 import { buildDataSourceRows } from '../../lib/importExport/dataSourceRows.js'
 import { describeDataSourceRow, formatCoverageRange } from '../../lib/importExport/importHistoryWindow.js'
@@ -400,7 +400,7 @@ function ClearConfirm({ preview, busy, error, onConfirm, onCancel }) {
   return (
     <AppConfirmDialog
       title="Clear stored detail?"
-      confirmLabel={busy ? 'Clearing…' : 'Clear detail'}
+      confirmLabel={<BusyLabel busy={busy} busyLabel="Clearing…">Clear detail</BusyLabel>}
       confirmVariant="danger"
       confirmDisabled={busy}
       cancelDisabled={busy}

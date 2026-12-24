@@ -6,7 +6,7 @@ import { api } from '../../lib/api.js'
 import { NEW_SECRET_PROPS } from '../../lib/sensitiveFields.js'
 import SoleVaultMemberWarning from '../SoleVaultMemberWarning.jsx'
 import { useSoleVaultMember } from '../../lib/useSoleVaultMember.js'
-import { Card, Button, Spinner, FieldIssue, FormLabel, SectionEyebrow, getFormControlStyle, PasswordInput, AppConfirmDialog, AppNoticeDialog, Tooltip } from '../ui.jsx'
+import { Card, Button, Spinner, FieldIssue, FormLabel, SectionEyebrow, getFormControlStyle, PasswordInput, AppConfirmDialog, AppNoticeDialog, Tooltip, BusyLabel } from '../ui.jsx'
 import { passwordIssue, passwordPolicyHelpText, usePasswordChecks } from '../../lib/passwordPolicy.js'
 import { formatTimestamp } from '../../lib/utils.js'
 
@@ -224,7 +224,7 @@ export default function UserAdminSection({ passwordPolicy }) {
           </div>
           <Tooltip describeTrigger content={createIssue && !creating ? createIssue : ''} align="right">
             <Button type="submit" disabled={creating || !!createIssue}>
-              {creating ? 'Creating...' : 'Add user'}
+              <BusyLabel busy={creating} busyLabel="Creating…">Add user</BusyLabel>
             </Button>
           </Tooltip>
         </form>
@@ -305,13 +305,13 @@ export default function UserAdminSection({ passwordPolicy }) {
                     onClick={() => handleSaveUser(user.id)}
                     disabled={savingUserId === user.id || !!editIssue}
                   >
-                    {savingUserId === user.id ? 'Saving...' : 'Save changes'}
+                    <BusyLabel busy={savingUserId === user.id} busyLabel="Saving…">Save changes</BusyLabel>
                   </Button>
                 </Tooltip>
                 <Button variant="secondary" onClick={cancelEditing}>Cancel</Button>
                 {viewer?.id !== user.id && (
                   <Button variant="secondary" onClick={() => setPendingDeleteUser(user)} disabled={deletingUserId === user.id}>
-                    {deletingUserId === user.id ? 'Deleting...' : 'Delete user'}
+                    <BusyLabel busy={deletingUserId === user.id} busyLabel="Deleting…">Delete user</BusyLabel>
                   </Button>
                 )}
               </div>

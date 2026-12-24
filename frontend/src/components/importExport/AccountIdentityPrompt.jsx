@@ -21,7 +21,7 @@
 // resolved forty-two.
 
 import { useState } from 'react'
-import { Button, Tooltip } from '../ui.jsx'
+import { Button, Tooltip, BusyLabel } from '../ui.jsx'
 import { accountLabel } from '../../lib/accountLabel.js'
 
 function accountName(account) {
@@ -72,7 +72,7 @@ export function AccountIdentityPrompt({ pair, onMerge, onMarkDistinct, onDismiss
             disabled={disabled || !pair.can_merge}
             onClick={() => run('merge', onMerge)}
           >
-            {pending === 'merge' ? 'Merging…' : 'Same account — merge them'}
+            <BusyLabel busy={pending === 'merge'} busyLabel="Merging…">Same account — merge them</BusyLabel>
           </Button>
         </Tooltip>
         <Button
@@ -81,7 +81,7 @@ export function AccountIdentityPrompt({ pair, onMerge, onMarkDistinct, onDismiss
           onClick={() => run('distinct', onMarkDistinct)}
           title={`Record that these are different accounts. Clears all ${n} flagged ${n === 1 ? 'row' : 'rows'} between them and stops future imports checking this pair.`}
         >
-          {pending === 'distinct' ? 'Saving…' : 'Different accounts — keep both'}
+          <BusyLabel busy={pending === 'distinct'} busyLabel="Saving…">Different accounts — keep both</BusyLabel>
         </Button>
         <Button variant="quiet" disabled={disabled} onClick={onDismiss}
           style={{ marginLeft: 'auto' }}

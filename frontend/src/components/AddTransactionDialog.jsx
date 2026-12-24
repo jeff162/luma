@@ -14,7 +14,7 @@ import {
 import { localIsoDate } from '../lib/utils.js'
 import CategoryPicker from './CategoryPicker.jsx'
 import SplitEditorDialog from './SplitEditorDialog.jsx'
-import { Button, Input, SegmentedToggle, Spinner, Tooltip } from './ui.jsx'
+import { Button, Input, SegmentedToggle, Spinner, Tooltip, BusyLabel } from './ui.jsx'
 import FloatingDialog from './FloatingDialog.jsx'
 
 /*
@@ -125,7 +125,7 @@ export default function AddTransactionDialog({ categories, onAddCategory, onClos
         actions={
           <>
             <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-            <Button onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Add transaction'}</Button>
+            <Button onClick={save} disabled={saving}><BusyLabel busy={saving} busyLabel="Saving…">Add transaction</BusyLabel></Button>
           </>
         }
       >

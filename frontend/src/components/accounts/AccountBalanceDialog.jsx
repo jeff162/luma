@@ -9,7 +9,7 @@ import { onEnter } from '../../lib/formKeys.js'
 import { BALANCE_SIDES, buildBalancePayload, defaultBalanceSide } from '../../lib/manualBalance.js'
 import { formatSignedMoneyAmount } from '../../lib/moneyDisplay.js'
 import { formatDate, localIsoDate } from '../../lib/utils.js'
-import { AppDialog, Button, IconButton, Input, SegmentedToggle } from '../ui.jsx'
+import { AppDialog, Button, IconButton, Input, SegmentedToggle, BusyLabel } from '../ui.jsx'
 
 /*
  * Entering an account's balance by hand: for an account nothing reports one for, or to set one right.
@@ -98,7 +98,7 @@ export default function AccountBalanceDialog({ account, initialDate = null, onCl
           ) : null}
           <div style={{ display: 'flex', gap: 8 }}>
             <Button variant="secondary" onClick={onClose} disabled={busy}>Cancel</Button>
-            <Button onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
+            <Button onClick={save} disabled={busy}><BusyLabel busy={busy} busyLabel="Saving…">Save</BusyLabel></Button>
           </div>
         </>
       }

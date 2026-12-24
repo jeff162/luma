@@ -36,7 +36,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFlash } from '../lib/useFlash.js'
-import { AppDialog, AppNoticeDialog, Button, Input, InsetPanel, PasswordInput, PasswordManagerUsername, SectionEyebrow, Spinner } from './ui.jsx'
+import { AppDialog, AppNoticeDialog, Button, Input, InsetPanel, PasswordInput, PasswordManagerUsername, SectionEyebrow, Spinner, BusyLabel } from './ui.jsx'
 import { NEW_SECRET_PROPS, NO_AUTOFILL_PROPS, VAULT_PASSWORD_MANAGER_USERNAME } from '../lib/sensitiveFields.js'
 import { passphraseLimits, passphraseMeetsFloor, usePassphraseStrength } from '../lib/vaultPassphrase.js'
 import { useAppSession } from '../lib/AppSessionContext.jsx'
@@ -400,7 +400,7 @@ export function VaultRecoveryDialog({ onClose, onRecovered, onReset }) {
                   />
                   <div>
                     <Button disabled={reenrolBlocked} onClick={reenrol}>
-                      {busy === 'reenrol' ? 'Asking…' : 'Ask to be let back in'}
+                      <BusyLabel busy={busy === 'reenrol'} busyLabel="Asking…">Ask to be let back in</BusyLabel>
                     </Button>
                   </div>
                 </>
@@ -444,7 +444,7 @@ export function VaultRecoveryDialog({ onClose, onRecovered, onReset }) {
               ) : null}
               <div>
                 <Button disabled={recoverBlocked} onClick={recover}>
-                  {busy === 'recover' ? 'Opening…' : 'Open the vault'}
+                  <BusyLabel busy={busy === 'recover'} busyLabel="Opening…">Open the vault</BusyLabel>
                 </Button>
               </div>
             </Rung>
@@ -553,7 +553,7 @@ export function VaultRecoveryDialog({ onClose, onRecovered, onReset }) {
                   disabled={busy === 'reset' || confirmPhrase.trim().toUpperCase() !== phrase}
                   onClick={reset}
                 >
-                  {busy === 'reset' ? 'Rebuilding…' : 'Rebuild the vault'}
+                  <BusyLabel busy={busy === 'reset'} busyLabel="Rebuilding…">Rebuild the vault</BusyLabel>
                 </Button>
                 <Button variant="secondary" disabled={busy === 'reset'} onClick={() => setShowReset(false)}>
                   Cancel

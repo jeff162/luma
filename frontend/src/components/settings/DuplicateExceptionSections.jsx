@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { api } from '../../lib/api.js'
-import { Button } from '../ui.jsx'
+import { Button, BusyLabel } from '../ui.jsx'
 import { SettingsListFrame, SettingsListRow, SettingsListSection } from './SettingsListSection.jsx'
 import { useSettingsList } from '../../lib/useSettingsList.js'
 import { formatCurrency, formatDate } from '../../lib/utils.js'
@@ -62,7 +62,7 @@ export function DismissedDuplicatePairsSection() {
                 disabled={list.busy}
                 onClick={() => list.act(key, async () => { await api.reopenDuplicatePairs([[pair.txn_id_low, pair.txn_id_high]]) }, 'Failed to reopen the pair')}
               >
-                {list.working === key ? 'Reopening…' : 'Reopen'}
+                <BusyLabel busy={list.working === key} busyLabel="Reopening…">Reopen</BusyLabel>
               </Button>
             </SettingsListRow>
           )
@@ -125,7 +125,7 @@ export function DistinctAccountPairsSection() {
                 </div>
               </div>
               <Button variant="secondary" disabled={list.busy} onClick={() => forget(pair, key)}>
-                {list.working === key ? 'Forgetting…' : 'Forget'}
+                <BusyLabel busy={list.working === key} busyLabel="Forgetting…">Forget</BusyLabel>
               </Button>
             </SettingsListRow>
           )

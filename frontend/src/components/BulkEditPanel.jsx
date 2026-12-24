@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useState } from 'react'
-import { Button, FilterChip, SegmentedToggle, getFormControlStyle } from './ui.jsx'
+import { Button, FilterChip, SegmentedToggle, getFormControlStyle, BusyLabel } from './ui.jsx'
 import FloatingDialog from './FloatingDialog.jsx'
 import CategoryPicker from './CategoryPicker.jsx'
 import TagPickerWithCreate from './TagPickerWithCreate.jsx'
@@ -103,7 +103,7 @@ export default function BulkEditPanel({ count, categories = [], onApply, onCance
         <>
           <Button variant="secondary" onClick={onCancel}>Cancel</Button>
           <Button onClick={() => onApply(actions)} disabled={!canApply}>
-            {applying ? 'Applying…' : `Apply to ${count}`}
+            <BusyLabel busy={applying} busyLabel="Applying…">{`Apply to ${count}`}</BusyLabel>
           </Button>
         </>
       )}

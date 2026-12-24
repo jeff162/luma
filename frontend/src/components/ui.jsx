@@ -1017,6 +1017,18 @@ export function Button({ children, onClick, onMouseDown, onPointerDown, variant 
   )
 }
 
+// What a control reads while the action it started runs: `busyLabel` ("Saving…") in place of its own label,
+// gated by `useBusyIndicator` so an action that answers in a few milliseconds leaves the label alone rather
+// than flashing it. A component rather than the hook so it can sit anywhere a label is rendered — a button's
+// children, a confirm dialog's `confirmLabel`, a row of a list — each with its own timer. The control's
+// `disabled` stays on the raw flag, so a second press is refused from the first instant.
+//
+// Only for a label whose idle text stays true while the work runs. A placeholder for content still loading
+// ("Loading…" where a count will go) has no true idle text, and answers to the paint-gate rule instead.
+export function BusyLabel({ busy, busyLabel, children = null }) {
+  return useBusyIndicator(!!busy) ? busyLabel : children
+}
+
 // How long a finished refresh may wait for its turn to end before the icon is stopped anyway. A turn is
 // 0.6s; this only matters where no animation events arrive at all (animations switched off outright).
 export const REFRESH_TURN_FALLBACK_MS = 1200

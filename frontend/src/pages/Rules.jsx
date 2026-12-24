@@ -9,7 +9,7 @@ import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
 import { useViewLoad } from '../lib/useViewLoad.js'
 import { ownerLensAdmits } from '../lib/ownerLens.js'
 import { RULE_NOT_APPLIED_TITLE, txnMutations } from '../lib/txnMutations.js'
-import { Card, PageHeader, Button, IconButton, SearchInput, Badge, Spinner, EmptyState, LoadFailed, AppDialog, AppNoticeDialog, Tooltip, ROW_HOVER_OPEN_DELAY_MS, VISUALLY_HIDDEN_STYLE, getFormControlStyle, SegmentedToggle, PencilGlyph } from '../components/ui.jsx'
+import { Card, PageHeader, Button, IconButton, SearchInput, Badge, Spinner, EmptyState, LoadFailed, AppDialog, AppNoticeDialog, Tooltip, ROW_HOVER_OPEN_DELAY_MS, VISUALLY_HIDDEN_STYLE, getFormControlStyle, SegmentedToggle, PencilGlyph, BusyLabel } from '../components/ui.jsx'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
 import WindowedRows from '../components/WindowedRows.jsx'
 import StarterRulesDialog from '../components/StarterRulesDialog.jsx'
@@ -330,7 +330,7 @@ export function EditRuleOverlay({ rule, categories, owners, accounts, onSave, on
               Cancel
             </Button>
             <Button onClick={handleSave} disabled={working || !draftState.canSave}>
-              {working ? 'Saving…' : 'Save changes'}
+              <BusyLabel busy={working} busyLabel="Saving…">Save changes</BusyLabel>
             </Button>
           </div>
         </>

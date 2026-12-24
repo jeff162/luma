@@ -17,7 +17,7 @@ import {
   reimbursementCardSummary,
 } from '../lib/reimbursements.js'
 import ReimbursementEditorDialog from './ReimbursementEditorDialog.jsx'
-import { Button } from './ui.jsx'
+import { Button, BusyLabel } from './ui.jsx'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
 
 /*
@@ -275,9 +275,9 @@ export default function ReimbursementPanel({ txnId, categories, onAddCategory, o
                 onClick={() => (portions.length > 1 ? setChoosing(true) : choosePortion(portions[0]))}
                 disabled={starting || !portions.length}
               >
-                {starting ? 'Starting…' : receivableActionLabel({
+                <BusyLabel busy={starting} busyLabel="Starting…">{receivableActionLabel({
                   unclaimed: state.unclaimed, receivable: state.receivable, portionCount: portions.length,
-                })}
+                })}</BusyLabel>
               </Button>
             </div>
           )}

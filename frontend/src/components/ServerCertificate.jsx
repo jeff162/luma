@@ -18,7 +18,7 @@
 import { useState } from 'react'
 import { api } from '../lib/api.js'
 import { fingerprintMatches, useServerCertificate } from '../lib/serverCertificate.js'
-import { AppDialog, Button, Input, Select, LinkButton } from './ui.jsx'
+import { AppDialog, Button, Input, Select, LinkButton, BusyLabel } from './ui.jsx'
 
 const DOWNLOAD_URL = '/api/app/proxy-certificate/download'
 
@@ -141,7 +141,7 @@ export function ServerCertificatePanel({ certificate, onAccept, checkable = fals
             happened, do not install it.
           </div>
           {onAccept ? (
-            <div><Button onClick={accept} disabled={accepting}>{accepting ? 'Accepting…' : 'Accept the new certificate'}</Button></div>
+            <div><Button onClick={accept} disabled={accepting}><BusyLabel busy={accepting} busyLabel="Accepting…">Accept the new certificate</BusyLabel></Button></div>
           ) : null}
           {error ? <div style={{ color: '#dc2626' }}>{error}</div> : null}
         </div>

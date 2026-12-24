@@ -20,7 +20,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useFlash } from '../../lib/useFlash.js'
 import { api } from '../../lib/api.js'
-import { Button, RefreshButton, FilterChip, LinkButton } from '../ui.jsx'
+import { Button, RefreshButton, FilterChip, LinkButton, BusyLabel } from '../ui.jsx'
 import FloatingDialog from '../FloatingDialog.jsx'
 import { OutcomeChip } from '../importExport/SourceAccountChip.jsx'
 import {
@@ -499,7 +499,7 @@ function ConnectionSyncLogBody({ initialConnectionIds = EMPTY_IDS, initialProvid
               title="Copy this log as text, to paste into a bug report. Contains no transaction data and no credentials.">
               {copied ? 'Copied' : 'Copy to clipboard'}
             </Button>
-            <Button variant="secondary" onClick={clearLog} disabled={clearing || !(entries && entries.length)}>{clearing ? 'Clearing…' : 'Clear log'}</Button>
+            <Button variant="secondary" onClick={clearLog} disabled={clearing || !(entries && entries.length)}><BusyLabel busy={clearing} busyLabel="Clearing…">Clear log</BusyLabel></Button>
           </div>
         </div>
         {/* One pill per subject that has rows here, replacing the old "Showing only X" banner rather than

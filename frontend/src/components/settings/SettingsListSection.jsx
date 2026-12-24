@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useState } from 'react'
-import { AppConfirmDialog, Button, Card, EmptyState, Spinner } from '../ui.jsx'
+import { AppConfirmDialog, Button, Card, EmptyState, Spinner, BusyLabel } from '../ui.jsx'
 import { LIST_EMPTYING } from '../../lib/useSettingsList.js'
 
 /*
@@ -46,7 +46,7 @@ export function SettingsListSection({ list, description, emptyMessage, action = 
               onClick={() => { action.onOpen?.(); setConfirming(true) }}
               disabled={busy || loading || items.length === 0}
             >
-              {working === LIST_EMPTYING ? action.busyLabel : action.label}
+              <BusyLabel busy={working === LIST_EMPTYING} busyLabel={action.busyLabel}>{action.label}</BusyLabel>
             </Button>
           ) : null}
         </div>

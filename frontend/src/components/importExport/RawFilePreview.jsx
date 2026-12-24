@@ -11,9 +11,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { preventPressDefaults } from '../../lib/pointerDrag.js'
 
-import { useBusyIndicator } from '../../lib/useBusyIndicator.js'
 import { cssViewport, toCssPx } from '../../lib/displaySize.js'
-import { Button, IconButton } from '../ui.jsx'
+import { Button, IconButton, BusyLabel } from '../ui.jsx'
 
 export function RawFilePreview({
   rawLines,
@@ -28,7 +27,6 @@ export function RawFilePreview({
   canLoadMore = false,
   loadingMore = false,
 }) {
-  const busyMore = useBusyIndicator(loadingMore)
   const [pos, setPos] = useState(() => ({ x: Math.max(0, cssViewport().width - 560), y: 80 }))
   const [size, setSize] = useState({ w: 520, h: 320 })
   const [dragState, setDragState] = useState(null)
@@ -238,10 +236,7 @@ export function RawFilePreview({
               onMouseDown={e => e.stopPropagation()}
               onClick={onLoadMore}
               disabled={loadingMore}
-              /* `disabled` on the raw flag so a second press can't queue another page; the label waits for
-                 `useBusyIndicator`, since reading the next slice of an already-open file is usually quick
-                 enough that "Loading…" would land and leave before it could be read. */
-            >{busyMore ? 'Loading…' : 'Load more'}</Button>
+            ><BusyLabel busy={loadingMore} busyLabel="Loading…">Load more</BusyLabel></Button>
           ) : (
             <span style={{ fontSize: 11, color: 'var(--muted)' }}>Entire file loaded</span>
           )}

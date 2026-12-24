@@ -24,7 +24,7 @@
 
 import { useCallback, useMemo, useState } from 'react'
 import { api } from '../../lib/api.js'
-import { Button, Card, Tooltip } from '../ui.jsx'
+import { Button, Card, Tooltip, BusyLabel } from '../ui.jsx'
 import FeatureExplainer from '../../help/FeatureExplainer.jsx'
 import InlineRename from '../InlineRename.jsx'
 import { ActionMenu, ActionMenuButton } from '../ActionMenu.jsx'
@@ -113,7 +113,7 @@ export function DataConnectionsPanel({ style, batches, onShowHistory, onShowConn
             ? 'A sync is already running'
             : `Pull new and changed transactions for all ${allConnections.length} connection${allConnections.length === 1 ? '' : 's'}`}>
             <Button onClick={syncAll} disabled={syncing}>
-              {syncing ? 'Syncing…' : '↻ Sync now'}
+              <BusyLabel busy={syncing} busyLabel="Syncing…">↻ Sync now</BusyLabel>
             </Button>
           </Tooltip>
           <Button variant="secondary" onClick={() => setSyncLogOpen(true)}
@@ -206,11 +206,10 @@ export function DataConnectionsPanel({ style, batches, onShowHistory, onShowConn
                       </StatusPill>
                     ) : null}
                     <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginLeft: 'auto' }}>
-                      {busyHere ? (
-                        <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-                          {fetchingHistoryConnId === c.id ? 'Fetching…' : 'Refreshing…'}
-                        </span>
-                      ) : null}
+                      <BusyLabel
+                        busy={busyHere}
+                        busyLabel={<span style={{ fontSize: 12, color: 'var(--muted)' }}>{fetchingHistoryConnId === c.id ? 'Fetching…' : 'Refreshing…'}</span>}
+                      />
                       <ActionMenuButton
                         open={cardMenu?.connection.id === c.id}
                         title={`Actions for ${c.name || 'this connection'}`}

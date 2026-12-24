@@ -21,6 +21,7 @@ export function summarizeImportOutcome(source) {
       validationErrorCount: 0,
       rejectedCount: 0,
       trailingNonTransactionCount: 0,
+      notImportedCount: 0,
       otherSkippedCount: 0,
       rejectedHeaders: [],
       rejectedRows: [],
@@ -60,6 +61,10 @@ export function summarizeImportOutcome(source) {
     ?? (source.trailing_non_transaction_suspected ? source.trailing_error_count : 0),
   ) || 0
   const rejectedCount = Number(rawSummary?.rejected_count ?? (zeroAmountCount + currencyRejectedCount + validationErrorCount)) || 0
+  // Every row the file's *Not imported* report accounts for: the refused rows, the rows of a skipped account
+  // and the trailing text — the same kinds the report lists and totals, so a count shown before opening it
+  // is the one it opens on. Duplicates are not among them; they have their own report.
+  const notImportedCount = rejectedCount + accountSkippedCount + trailingNonTransactionCount
   const totalRows = Number(
     rawSummary?.total_rows
     ?? source.row_count
@@ -108,6 +113,7 @@ export function summarizeImportOutcome(source) {
     validationErrorCount,
     rejectedCount,
     trailingNonTransactionCount,
+    notImportedCount,
     otherSkippedCount,
     rejectedHeaders,
     rejectedRows,

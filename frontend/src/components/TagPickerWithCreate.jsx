@@ -6,7 +6,7 @@ import { api } from '../lib/api.js'
 import { useDismissibleLayer } from '../lib/uiInteractions.js'
 import { TagGlyph, TAG_COLOR_PALETTE } from './TagUi.jsx'
 import { addTagToCache } from '../lib/useTags.js'
-import { Button, FieldIssue, LinkButton } from './ui.jsx'
+import { Button, FieldIssue, LinkButton, BusyLabel } from './ui.jsx'
 
 /*
  * Shared tag picker used wherever the user can attach tags — transaction rows,
@@ -247,7 +247,7 @@ export default function TagPickerWithCreate({
                 Cancel
               </Button>
               <Button size="compact" onClick={submitCreate} disabled={!trimmedName || creating || nameAlreadyTaken}>
-                {creating ? 'Creating…' : 'Create & add'}
+                <BusyLabel busy={creating} busyLabel="Creating…">{'Create & add'}</BusyLabel>
               </Button>
             </div>
           </div>

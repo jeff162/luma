@@ -5,9 +5,8 @@ import { useState } from 'react'
 import { api } from '../../lib/api.js'
 import { likelyLines } from '../../lib/dataProblems.js'
 import { formatMoneyMagnitude } from '../../lib/moneyDisplay.js'
-import { useBusyIndicator } from '../../lib/useBusyIndicator.js'
 import DropZone from '../DropZone.jsx'
-import { AppDialog, Button, LinkButton } from '../ui.jsx'
+import { AppDialog, Button, LinkButton, BusyLabel } from '../ui.jsx'
 
 /*
  * Lines of the account's own statement, as independent proof in a report. The server reads the file, offers
@@ -19,7 +18,6 @@ export default function StatementEvidenceDialog({ problem, onSaved, onClose }) {
   const [chosen, setChosen] = useState(() => new Set(kept ? kept.lines.map((_, index) => index) : []))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
-  const showReading = useBusyIndicator(busy)
 
   async function readFile([file]) {
     setBusy(true)
@@ -72,7 +70,7 @@ export default function StatementEvidenceDialog({ problem, onSaved, onClose }) {
     >
       {!read ? (
         <DropZone onFiles={readFile} pickerId="statement-evidence" accept=".pdf,.csv,.txt,.ofx,.qfx" disabled={busy}>
-          {showReading ? 'Reading…' : 'Choose or drop a statement (PDF, CSV, OFX or text)'}
+          <BusyLabel busy={busy} busyLabel="Reading…">Choose or drop a statement (PDF, CSV, OFX or text)</BusyLabel>
         </DropZone>
       ) : (
         <div style={{ display: 'grid', gap: 10, fontSize: 13 }}>

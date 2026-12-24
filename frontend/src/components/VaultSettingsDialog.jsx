@@ -12,7 +12,7 @@
 // chosen is never lost to it.
 
 import { useCallback, useEffect, useState } from 'react'
-import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, Input, SectionEyebrow, Spinner } from './ui.jsx'
+import { AppConfirmDialog, AppDialog, AppNoticeDialog, Button, Input, SectionEyebrow, Spinner, BusyLabel } from './ui.jsx'
 import { NO_AUTOFILL_PROPS } from '../lib/sensitiveFields.js'
 import { PASSKEY_UNAVAILABLE, passkeyAvailability, registerPasskey } from '../lib/vaultPasskey.js'
 import { passkeyAnswersHere } from '../lib/passkeyHost.js'
@@ -384,7 +384,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
                 {...NO_AUTOFILL_PROPS}
               />
               <Button disabled={busy === 'add-passkey'} onClick={addPasskey}>
-                {busy === 'add-passkey' ? 'Waiting…' : 'Add a passkey'}
+                <BusyLabel busy={busy === 'add-passkey'} busyLabel="Waiting…">Add a passkey</BusyLabel>
               </Button>
             </Row>
           ) : (
@@ -588,7 +588,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
         <AppConfirmDialog
           title="Erase the vault?"
           description={eraseDescription((members || []).filter(m => m.user_id !== currentUserId))}
-          confirmLabel={busy === 'erase' ? 'Erasing…' : 'Erase vault'}
+          confirmLabel={<BusyLabel busy={busy === 'erase'} busyLabel="Erasing…">Erase vault</BusyLabel>}
           confirmVariant="danger"
           confirmDisabled={busy === 'erase'}
           cancelDisabled={busy === 'erase'}
@@ -617,7 +617,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
           // Confirmed because it reaches past this install: every other copy of the database — a restored
           // backup elsewhere, a second install — holds the credentials being retired and stops syncing.
           description="Each account connection credential is replaced at its provider where the provider supports it, and the old one stops working. Account connections here keep syncing. Any other copy of this database stops syncing them."
-          confirmLabel={busy === 'reissue' ? 'Replacing…' : 'Replace credentials'}
+          confirmLabel={<BusyLabel busy={busy === 'reissue'} busyLabel="Replacing…">Replace credentials</BusyLabel>}
           confirmDisabled={busy === 'reissue'}
           cancelDisabled={busy === 'reissue'}
           onConfirm={async () => {
@@ -635,7 +635,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
           // the key they could already read has not changed. Someone acting on a real compromise has to
           // know the second step exists, or they will stop here believing it is finished.
           description={`${confirmingRevoke.display_name} will no longer be able to connect or sync data providers, and their unlock methods stop working. Their account, and everything in the ledger, is unaffected. If you are removing them because the key may have been exposed, follow this with Replace the vault key — revoking alone does not change the key they could already read.`}
-          confirmLabel={busy === `revoke-${confirmingRevoke.user_id}` ? 'Removing…' : 'Remove access'}
+          confirmLabel={<BusyLabel busy={busy === `revoke-${confirmingRevoke.user_id}`} busyLabel="Removing…">Remove access</BusyLabel>}
           confirmDisabled={busy === `revoke-${confirmingRevoke.user_id}`}
           cancelDisabled={busy === `revoke-${confirmingRevoke.user_id}`}
           onConfirm={async () => {
@@ -654,7 +654,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
           // Not styled danger: nothing is lost and every current member keeps access, though other running
           // sessions are locked. What it *is* is slow to undo — the old key is gone — so it takes a confirmation rather than a single click.
           description="Every stored data provider credential is re-encrypted under a new key. Anyone whose access you removed can no longer decrypt them, even with a copy of the database. This also locks the vault in every other running session."
-          confirmLabel={busy === 'rotate' ? 'Replacing…' : 'Replace key'}
+          confirmLabel={<BusyLabel busy={busy === 'rotate'} busyLabel="Replacing…">Replace key</BusyLabel>}
           confirmDisabled={busy === 'rotate' || !rotateReason}
           cancelDisabled={busy === 'rotate'}
           onConfirm={async () => {
@@ -709,7 +709,7 @@ export function VaultSettingsDialog({ currentUserId, isAdmin, onChangePassphrase
         <AppConfirmDialog
           title="Remove the recovery code?"
           description="The code on file stops working and no replacement is issued. If the vault passphrase is then forgotten, the ways back in are a passkey, another member re-enrolling you, or rebuilding the vault and reconnecting every connection. A new code can be created here at any time."
-          confirmLabel={busy === 'discard-recovery-code' ? 'Removing…' : 'Remove code'}
+          confirmLabel={<BusyLabel busy={busy === 'discard-recovery-code'} busyLabel="Removing…">Remove code</BusyLabel>}
           confirmDisabled={busy === 'discard-recovery-code'}
           cancelDisabled={busy === 'discard-recovery-code'}
           onConfirm={async () => {

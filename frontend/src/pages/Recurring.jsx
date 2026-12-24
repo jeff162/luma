@@ -24,9 +24,25 @@ import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
 import { ownerLensAdmits } from '../lib/ownerLens.js'
 import RuleActionModal from '../components/RuleActionModal.jsx'
 import {
-  PageHeader, Spinner, Button, Select, Input, SearchInput, EmptyState, LoadFailed, AppDialog, AppConfirmDialog, AppNoticeDialog,
+  PageHeader,
+  Spinner,
+  Button,
+  Select,
+  Input,
+  SearchInput,
+  EmptyState,
+  LoadFailed,
+  AppDialog,
+  AppConfirmDialog,
+  AppNoticeDialog,
   SegmentedToggle,
-  RefreshButton, FilterChip, IconButton, LinkButton, PencilGlyph} from '../components/ui.jsx'
+  RefreshButton,
+  FilterChip,
+  IconButton,
+  LinkButton,
+  PencilGlyph,
+  BusyLabel,
+} from '../components/ui.jsx'
 import TransactionListTable from '../components/TransactionListTable.jsx'
 import TransactionDetail from '../components/TransactionDetail.jsx'
 import { RecurringSignalsView, RecurringUpcomingView, ResolvedFindingsDialog } from '../components/RecurringSignals.jsx'
@@ -574,7 +590,7 @@ function ManualAddDialog({ onClose, onCreated }) {
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={!selected || saving} onClick={create}>
-            {saving ? 'Adding…' : 'Add series'}
+            <BusyLabel busy={saving} busyLabel="Adding…">Add series</BusyLabel>
           </Button>
         </>
       }
@@ -1337,7 +1353,7 @@ export default function Recurring() {
             {/* Quiet: import, sync, edits and the app-load catch-up keep detection current, so this is
                 a manual override rather than the page's main action. */}
             <Button variant="secondary" onClick={scan} disabled={scanning}>
-              {scanning ? 'Scanning…' : 'Scan for recurring'}
+              <BusyLabel busy={scanning} busyLabel="Scanning…">Scan for recurring</BusyLabel>
             </Button>
           </PageHeader>
           <div style={{ fontSize: 12.5, color: 'var(--muted)', margin: '4px 0 10px' }}>
@@ -1569,7 +1585,7 @@ export default function Recurring() {
             : deleteTarget.source === 'manual'
               ? 'A series added by hand is not found again by a scan. Getting it back means adding it again.'
               : 'The next scan finds it again as a suggestion, without its name, cadence or removed transactions. To stop it being suggested, choose Not recurring instead.'}
-          confirmLabel={deleteSaving ? 'Deleting…' : 'Delete series'}
+          confirmLabel={<BusyLabel busy={deleteSaving} busyLabel="Deleting…">Delete series</BusyLabel>}
           cancelLabel="Keep series"
           confirmDisabled={deleteSaving}
           cancelDisabled={deleteSaving}

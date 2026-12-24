@@ -4,7 +4,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { api } from '../../lib/api.js'
 import { NEW_SECRET_PROPS } from '../../lib/sensitiveFields.js'
-import { Card, Button, FieldIssue, FormLabel, InsetPanel, getFormControlStyle, PasswordInput, PasswordManagerUsername, AppConfirmDialog, Toggle, Tooltip } from '../ui.jsx'
+import { Card, Button, FieldIssue, FormLabel, InsetPanel, getFormControlStyle, PasswordInput, PasswordManagerUsername, AppConfirmDialog, Toggle, Tooltip, BusyLabel } from '../ui.jsx'
 import { PASSWORD_MISMATCH, PASSWORD_POLICIES, passwordIssue, passwordMismatchShown, passwordPolicyHelpText, usePasswordChecks } from '../../lib/passwordPolicy.js'
 
 // Password fields don't need the full card width — cap them so a ~40-50 character entry is visible
@@ -241,7 +241,7 @@ function EnableSignInForm({ passwordPolicy: policy, activeLocalProfile, focusKey
         {error && <div style={{ color: '#ef4444', fontSize: 13 }}>{error}</div>}
         <div style={{ display: 'flex', gap: 8 }}>
           <Button onClick={enablePlain} disabled={saving}>
-            {saving ? 'Enabling...' : 'Enable sign-in protection'}
+            <BusyLabel busy={saving} busyLabel="Enabling…">Enable sign-in protection</BusyLabel>
           </Button>
           {cancelButton}
         </div>
@@ -321,7 +321,7 @@ function EnableSignInForm({ passwordPolicy: policy, activeLocalProfile, focusKey
       <div style={{ display: 'flex', gap: 8 }}>
         <Tooltip describeTrigger content={blockingIssue && !saving ? blockingIssue : ''}>
           <Button type="submit" disabled={saving || !!blockingIssue}>
-            {saving ? 'Enabling...' : 'Enable sign-in protection'}
+            <BusyLabel busy={saving} busyLabel="Enabling…">Enable sign-in protection</BusyLabel>
           </Button>
         </Tooltip>
         {cancelButton}

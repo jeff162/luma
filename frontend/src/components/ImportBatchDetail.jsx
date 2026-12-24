@@ -111,10 +111,7 @@ export default function ImportBatchDetail({
   // file left something out, so a clean import looks exactly as it did before there were tabs. Which one
   // opens travels on the payload (`_view`/`_rejectedKind`) like every other opener instruction here, so a
   // card's "N not imported" pill lands on those rows with their reason already selected.
-  const notImportedSummary = summarizeImportOutcome(batch)
-  const notImportedCount = notImportedSummary.rejectedCount
-    + notImportedSummary.accountSkippedCount
-    + notImportedSummary.trailingNonTransactionCount
+  const notImportedCount = summarizeImportOutcome(batch).notImportedCount
   const seedView = batch?._view === 'not-imported' && notImportedCount > 0 ? 'not-imported' : 'imported'
   const [view, setView] = useState(seedView)
   useEffect(() => { setView(seedView) }, [seedView, batch])

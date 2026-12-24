@@ -5,8 +5,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../lib/api.js'
-import { AppNoticeDialog, Button, IconButton } from './ui.jsx'
-import { useBusyIndicator } from '../lib/useBusyIndicator.js'
+import { AppNoticeDialog, Button, IconButton, BusyLabel } from './ui.jsx'
 
 // Shared "re-run categorization" control, used by the Rules page and the imported rule-suggestions
 // page. Retroactive recategorization (services/categorizer.recategorize_all) is global and
@@ -61,7 +60,6 @@ export function RecategorizeButton({ onRun, label = '↻ Categorize', pendingCou
   // transaction, so on a real ledger it lasts long enough to be pressed twice with nothing on screen saying
   // the first press started anything; the result banner only arrives at the end.
   const [running, setRunning] = useState(false)
-  const busy = useBusyIndicator(running)
   // A failed run has no result banner to land in, so it is told here, where the press was.
   const [failure, setFailure] = useState('')
   async function run() {
@@ -86,7 +84,7 @@ export function RecategorizeButton({ onRun, label = '↻ Categorize', pendingCou
           ? `${pendingCount} transaction${pendingCount === 1 ? '' : 's'} could be re-categorized`
           : 'Run every rule over the transactions not categorized by hand'}
       >
-        {busy ? 'Categorizing…' : hasPending ? `${label} (${pendingCount})` : label}
+        <BusyLabel busy={running} busyLabel="Categorizing…">{hasPending ? `${label} (${pendingCount})` : label}</BusyLabel>
       </Button>
       {failure ? <AppNoticeDialog title="Not categorized" description={failure} onClose={() => setFailure('')} /> : null}
     </>

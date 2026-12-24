@@ -7,7 +7,7 @@
 // WebAuthn ceremony and the browser's refusal arrived as an error dialog on top of the prompt.
 //
 // These pin the parts that diverged, plus the contract that makes the hook safe to share:
-//   - busy toggles around the ceremony and the label follows it
+//   - busy toggles around the ceremony, and the label follows it once the busy indicator's delay has run
 //   - a second press while one is in flight does nothing at all — checked in the SAME tick, since that
 //     is the case a state-based guard cannot catch
 //   - busy clears on success too, so a host that fails to take the surface away cannot strand the button
@@ -43,14 +43,14 @@ describe('useVaultPasskeyUnlock', () => {
     expect(result.current.label).toBe(VAULT_PASSKEY_LABEL)
     act(() => { result.current.unlock() })
     await waitFor(() => expect(result.current.busy).toBe(true))
-    expect(result.current.label).toBe(VAULT_PASSKEY_WAITING_LABEL)
+    await waitFor(() => expect(result.current.label).toBe(VAULT_PASSKEY_WAITING_LABEL))
 
     await act(async () => { release({ ok: true, user: { id: 'u1' } }) })
     expect(onUnlocked).toHaveBeenCalledWith({ id: 'u1' })
     // Cleared on success too: the host normally takes this surface away, but one that fails to would
     // otherwise leave the control reading "Waiting for passkey…" with no way back short of a reload.
     expect(result.current.busy).toBe(false)
-    expect(result.current.label).toBe(VAULT_PASSKEY_LABEL)
+    await waitFor(() => expect(result.current.label).toBe(VAULT_PASSKEY_LABEL))
   })
 
   it('ignores a second press in the same tick, before any re-render could disable the button', async () => {

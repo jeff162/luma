@@ -4,7 +4,7 @@
 import { useState } from 'react'
 import { api } from '../../lib/api.js'
 import { APP_NAME } from '../../lib/appConfig.js'
-import { AppDialog, Button, Input, Select, Toggle } from '../ui.jsx'
+import { AppDialog, Button, Input, Select, Toggle, BusyLabel } from '../ui.jsx'
 import FeatureExplainer from '../../help/FeatureExplainer.jsx'
 import ServerFolderPicker from './ServerFolderPicker.jsx'
 
@@ -66,7 +66,7 @@ export default function WatchedFolderDialog({ profile, canEdit, onClose, onSaved
       actions={
         <>
           <Button variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button onClick={save} disabled={saving || !canEdit}>{saving ? 'Saving…' : 'Save'}</Button>
+          <Button onClick={save} disabled={saving || !canEdit}><BusyLabel busy={saving} busyLabel="Saving…">Save</BusyLabel></Button>
         </>
       }
     >

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useBusyIndicator } from './useBusyIndicator.js'
 import { runVaultPasskeySetPassphrase, runVaultPasskeyUnlock } from './vaultPasskey.js'
 
 // The "Unlock with a passkey" control, everywhere it appears.
@@ -65,5 +66,7 @@ export function useVaultPasskeyUnlock({ onUnlocked, onRefused, getNewPassphrase,
     }
   }, [])
 
-  return { busy, unlock, label: busy ? VAULT_PASSKEY_WAITING_LABEL : (label || VAULT_PASSKEY_LABEL) }
+  // The label is gated like every busy label (`BusyLabel`); `busy` itself is the raw flag, for disabling.
+  const showWaiting = useBusyIndicator(busy)
+  return { busy, unlock, label: showWaiting ? VAULT_PASSKEY_WAITING_LABEL : (label || VAULT_PASSKEY_LABEL) }
 }
