@@ -7,12 +7,8 @@
 // stated: the rows that worked stay done, and the ones that did not are named so the caller can keep them
 // selected and a retry re-sends exactly them.
 //
-// It exists because the alternative is `Promise.all`, which rejects on the first failure and hands the
-// caller nothing about the rest. That cost a real bug: a bulk "Keep both" over 42 flagged duplicates
-// issues one request per row, but a cross-account Keep *cascades* — one call asserts the two accounts are
-// distinct and resolves every flagged row between them — so the calls after the first named rows that
-// were already resolved and were refused. `Promise.all` then rejected, skipping the caller's reload and
-// its selection clear, and the whole operation reported failure having done every bit of the work.
+// `Promise.all` cannot do this: it rejects on the first failure and hands the caller nothing about the
+// rest, so one refused row would skip the reload and the selection clear for every row that worked.
 
 export function summarizeBulkOutcome(results) {
   const failedIndexes = new Set()

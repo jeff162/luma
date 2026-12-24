@@ -38,7 +38,7 @@ a different id (`refuted`). Both live in `services/source_transaction_ids.py`.
 
 Soft-flag (imported with a suspect pointer for review): the cross-SOURCE match by (date-window,
 amount, source text) comes from the post-batch sweep (`mark_import_suspects`), not the ladder above; the
-user resolves it with Keep (assert the two accounts are distinct) or Reject (confirm a duplicate). The
+user resolves it with Keep (the two rows are different charges) or Reject (confirm a duplicate). The
 text side compares the UNION of each row's captured texts (`source_match_texts`: merchant_name, raw_name,
 and the `import_evidence_json` description + extra fields), not one normalized payee — because two
 sources for the same charge often store the rawest bank descriptor in different fields (a data-connection
@@ -125,7 +125,7 @@ The cross-account soft-flag SQL joins on `(date, ROUND(amount, 2), normalized pa
 via `idx_txn_date_amount`, so cost stays proportional to candidate pairs rather than N*N.
 
 The user-asserted "these two accounts are distinct" model (see `account_pair_distinct` table
-and `resolve_suspect(action='keep')`) replaced an older proxy that fired only when the
+and `record_account_pair_distinct`) replaced an older proxy that fired only when the
 receiving account was brand new to the database. The new model keeps detection running for
 every cross-batch pair forever, with the per-pair table acting as the user's accumulated
 filter of "I've already decided these are different accounts."
@@ -4410,8 +4410,8 @@ def resolve_suspect(conn: sqlite3.Connection, txn_id: str, *, action: str) -> di
 
     Actions:
       - 'keep' / 'not_duplicate': clears the suspect flag; the row stays in the active ledger as
-        a confirmed-distinct transaction. Broad (asserts the two ACCOUNTS are distinct and cascades)
-        only when the pair straddles two accounts; per-row when both rows are on one account.
+        a confirmed-distinct transaction, and the pair is recorded so a re-scan does not raise it
+        again. Per-row always: it says nothing about the two accounts.
       - 'reject' / 'trash': confirms the suspect as a real duplicate; the row is hidden from
         active ledger queries (`trashed_at` set) and tagged with `rejection_reason =
         'duplicate_confirmed'` so the unified duplicate report can surface it alongside the
@@ -4442,13 +4442,10 @@ def resolve_suspect(conn: sqlite3.Connection, txn_id: str, *, action: str) -> di
     if not row:
         return {"resolved": False, "reason": "not_found"}
     if not row["suspect_duplicate_of"]:
-        # **Already resolved is a success, not an error.** `keep` on a cross-account pair deliberately
-        # resolves rows nobody asked about — one click asserts the two accounts are distinct and cascades
-        # over the whole pair — so an action issued per row necessarily arrives at rows a previous call in
-        # the same breath has already cleared. Reporting those as failures made a bulk Keep of N rows fail
-        # with "not flagged as a suspect duplicate" after having done every bit of the work, and (because
-        # the caller abandoned its reload on the error) leave the counts on screen describing the state
-        # before it. The requested end state holds, so say so.
+        # **Already resolved is a success, not an error.** Something else can clear a flag between the
+        # list being shown and the action arriving: answering that the two accounts are different clears
+        # every flag between them (`record_account_pair_distinct`). The requested end state holds, so say
+        # so rather than fail a row that needs nothing.
         #
         # `suspect_resolved_at` is what separates that from the real error: it is set by every resolution
         # path, so a row carrying it *was* a suspect and has been dealt with, while a row with neither

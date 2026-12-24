@@ -905,15 +905,17 @@ def init_db(db_path: str | None = None):
                 -- (services/wallet_accounts.py). NULL = never set; '' = the user says none.
                 wallet_match_text   TEXT,
                 -- 1 = the user keeps this account's balance out of the balance totals. Read from the group
-                -- root, and an `other` account is out whatever this says (`docs/data-model.md` -> *Account
-                -- balances*).
+                -- root, and an `other` account is out whatever this says (`docs/data-model.md` -> *Balance
+                -- totals*).
                 exclude_from_balance_totals INTEGER NOT NULL DEFAULT 0,
                 -- The first date the balance totals count the group from, set by the user where its earlier
                 -- history cannot be trusted. Read from the group root; NULL counts it from its own history's
                 -- start.
                 balance_totals_from TEXT,
-                -- The last day the account was open; NULL = open. Read from the group root. Nothing dated
-                -- after it should arrive, and a row that does raises a Task (`services/closed_accounts.py`).
+                -- The last day the account was open; NULL = open. A root's date closes the whole group, a
+                -- member's only that account, and the earlier of the two applies to a member's rows. Nothing
+                -- dated after it should arrive, and a row that does raises a Task
+                -- (`services/closed_accounts.py`).
                 closed_on           TEXT,
                 -- 1 = the user says the group's transactions cannot account for its stated balances (a feed
                 -- that sends only some of them), so they are not reconciled. Read from the group root
@@ -1140,8 +1142,9 @@ def init_db(db_path: str | None = None):
                 PRIMARY KEY (account_id, as_of_date, source)
             );
 
-            -- Records account pairs the user has explicitly declared distinct via Keep on a
-            -- soft-flag suspect. The cross-account suspect check filters out pairs present
+            -- Records account pairs the user has declared to be different physical accounts, written
+            -- only by an answer about the accounts themselves, never by Keep on a transaction
+            -- (suspect_pair_distinct). The cross-account suspect check filters out pairs present
             -- here. Pair is stored sorted (low, high) so each pair has a single row regardless
             -- of which side surfaced first.
             CREATE TABLE IF NOT EXISTS account_pair_distinct (
@@ -1154,10 +1157,6 @@ def init_db(db_path: str | None = None):
 
             CREATE INDEX IF NOT EXISTS idx_account_pair_distinct_high ON account_pair_distinct(account_id_high);
 
-            -- Charge pairs the user declared "not duplicates" on the Amazon reconciliation report's
-            -- Unaccounted·duplicate grouping (same account + amount, days apart — but genuinely
-            -- distinct purchases). The grouping skips pairs present here, so the assertion sticks
-            -- across refreshes. Same sorted-pair shape as account_pair_distinct above.
             -- Transaction pairs the user judged "not the same charge" by resolving a soft-flag suspect
             -- with Keep. Keep clears the flag on its row and records `suspect_resolved_at`, but neither
             -- says *which* pair was judged — so a later re-scan could not tell "never examined" from
@@ -1179,6 +1178,10 @@ def init_db(db_path: str | None = None):
 
             CREATE INDEX IF NOT EXISTS idx_suspect_pair_distinct_high ON suspect_pair_distinct(txn_id_high);
 
+            -- Charge pairs the user declared "not duplicates" on the Amazon reconciliation report's
+            -- Unaccounted·duplicate grouping (same account + amount, days apart — but genuinely
+            -- distinct purchases). The grouping skips pairs present here, so the assertion sticks
+            -- across refreshes. Same sorted-pair shape as account_pair_distinct above.
             CREATE TABLE IF NOT EXISTS amazon_charge_distinct (
                 txn_id_low  TEXT NOT NULL REFERENCES txn(id) ON DELETE CASCADE,
                 txn_id_high TEXT NOT NULL REFERENCES txn(id) ON DELETE CASCADE,

@@ -1,10 +1,8 @@
-// The two rules that made a fully-successful bulk Keep report itself as a failure.
+// Two rules that keep the page true after a bulk Keep.
 //
-// `resolve-suspect` is issued once per selected row, but a cross-account Keep *cascades* — one call
-// asserts the two accounts are distinct and resolves every flagged row between them — so the calls after
-// the first necessarily name rows that are already resolved. Under `Promise.all` the first of those
-// rejections discarded the reload and the selection clear for every row that had worked, and the page's
-// pill counts were left describing the state from before the action.
+// `resolve-suspect` is issued once per selected row, and one row's failure must not discard the reload and
+// the selection clear for the rows that worked, or the page's pill counts describe the state from before
+// the action.
 //
 // The loader's counter is the other half: the page watches it to know when to re-fetch its counts, and it
 // used to start at 0 — the value the watcher skips — so opening the report was the one load that

@@ -8,7 +8,8 @@ A group's primary, its root, is where the group's name and settings are read fro
 whole group. When a card is replaced, the new number is typically merged into the group and the old one, often
 the root, falls silent. Nothing is wrong with leaving it so, but the old card cannot then be closed on its own,
 so the group is suggested for `make_root` when its root has had no transactions for `QUIET_DAYS` while exactly
-one other member has. The suggestion is a Task, put away per group like any other; nothing is stored here.
+one other member has. The suggestion is a Task whose id names the member, so putting it away
+holds for that suggestion and a later replacement is suggested afresh; nothing is stored here.
 """
 
 from datetime import date, timedelta

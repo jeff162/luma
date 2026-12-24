@@ -26,13 +26,14 @@ caller, because the contract each one illustrated still held.
 
 **Where it stands:** `architecture.md` and `scale-and-limits.md` have been through all four steps of the
 method below: rewritten, with what they moved now in code comments and the citations to them repointed.
-Next is `security-model.md`.
+`data-model.md` is being taken next, ahead of `security-model.md`, a section at a time: *Core hierarchy*,
+*Owners* and *Accounts* are done, and *Transactions* is next.
 
 ## Scope
 
 The reference docs, which describe code that exists: `architecture.md` (taken first, as the one likeliest
 to have drifted into retelling), then `scale-and-limits.md`, `security-model.md` and `data-model.md`.
-`data-model.md` (about 40,000 words) goes last, a section at a time.
+`data-model.md` (about 40,000 words) goes a section at a time.
 
 Every other doc is outside this review. A manual for building something new (`building-a-connector.md`)
 or for running an instance (`operations.md`, `releasing.md`) is read by someone who acts without the code
@@ -83,6 +84,22 @@ stays as the rule.
    it helps the reader there, citing the home; a repeat without a citation is what drifts.
 8. **Is a measurement the reason for a decision?** Keep the decision, the figure that justifies it, and
    what would reopen it. How the figure was reached, and what it was before a fix, go.
+
+### Coverage
+
+`data-model.md` is also checked the other way: is every table that exists described? For each table, in it
+or in the doc it points to:
+
+- what a row is
+- the relationships with other tables that matter
+- the access patterns that matter: an order that has to be kept, a write that has to go through one
+  function
+- the query patterns that matter, where the obvious form misses an index or gets a poor plan
+- whether it is the source of truth or derived, and whether a backup carries it
+- a rule the schema cannot enforce
+
+This is a minimum. A column is described only where its name does not make it obvious, including what NULL
+means where that is not evident. A JSON column's contents count as columns.
 
 Moving a retelling to a comment happens only when it would pass `code-commenting-style.md` at that site,
 after checking the code and its callers agree with it; otherwise it is deleted.

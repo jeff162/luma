@@ -488,7 +488,7 @@ declares `offers_realtime_balances` and leaves the choice to each connection.
   arrive days later, through the layers between the bank and the Bridge, and are often dated before the
   balance reflected them (a bank's "backdated" transfer). A balance and the rows dated through its day
   therefore disagree routinely, which is why stated balances are reconciled allowing for lag
-  (`data-model.md` → *Stated balances are reconciled*), not span by span.
+  (`data-model.md` → *Balance reconciliation*), not span by span.
 
 ## Asking for the same records again
 

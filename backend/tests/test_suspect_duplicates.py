@@ -1314,11 +1314,11 @@ class SuspectDuplicateTests(unittest.TestCase):
                 result = restore_rejected_duplicate(conn, normal_id)
         self.assertEqual(result, {"restored": False, "reason": "not_rejected"})
 
-    # ---- per-pair-distinct model: Keep broad-assertion + filtering ------
+    # ---- per-pair-distinct model: the account assertion + filtering ------
     # These tests pin the user-visible semantics of the per-pair-distinct dedupe model:
-    #   1. resolve_suspect('keep') records the pair in `account_pair_distinct`.
-    #   2. resolve_suspect('keep') CASCADES to every other unresolved suspect between the
-    #      same pair (broad reading: "these accounts are distinct" not "this row is distinct").
+    #   1. resolve_suspect('keep') records nothing in `account_pair_distinct`.
+    #   2. record_account_pair_distinct records the pair and clears every unresolved suspect
+    #      between the two accounts.
     #   3. mark_import_suspects skips any pair already recorded in account_pair_distinct.
     #   4. forget_account_pair_distinct erases the assertion; the next import re-evaluates.
     #   5. clear_account_pair_distinct_for_merge erases entries between merging accounts.

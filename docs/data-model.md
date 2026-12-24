@@ -37,78 +37,71 @@ they are exposed through the API and the UI is in `architecture.md`.
 
 ## Owners
 
-Owners are household members or shared buckets (Alice, Bob, Shared). An owner holds accounts, scopes
-some rules, divides dashboard views, and decides whether its new transactions arrive flagged for review
-(`owner.flag_new_for_review`, see [`needs_review`](#needs_review)).
+A row of `owner` is a household member or the built-in **Shared** owner. An owner holds accounts, scopes
+some rules and divides dashboard views. Backed up.
 
-`owner.count_uncategorized_in_tasks` (default on) decides whether the owner's uncategorized rows count
-toward the Uncategorized transactions task (`routers/tasks.py`). Unlike the review switch it is read
-whenever the task is counted and stores nothing on a row, so switching it off takes every one of the
-owner's uncategorized rows out of the count, older ones included, and switching it back puts them in. A
-row with no owner always counts. The task's link carries an "is not" owner chip for each owner switched
-off (`link_filters`), so the list it opens holds the rows it counted.
+- **Shared always exists**, is found by its name and cannot be renamed or deleted. It means something only
+  while there are at least two personal owners, so when deleting an owner leaves fewer, what Shared held is
+  left with no owner.
+- **No owner means nobody has set one**, not that the account is shared.
+- **Matching across accounts tests whether two owners are compatible**, not equal (`owners_compatible`): the
+  same owner, or either side Shared or with no owner. Merging accounts has its own, stricter rule.
+- `flag_new_for_review` sets whether the owner's transactions arrive flagged, and is stored on each row as
+  it arrives (see [`needs_review`](#needs_review)). `count_uncategorized_in_tasks` sets whether the
+  owner's uncategorized transactions count toward the Task, and is read when the task is counted, so
+  switching it changes the count for older rows too. A row with no owner always counts.
 
-**A transaction's owner is its account group's**: the root's `owner_id`, read through the account and
-never stored on the row (`group_owner_sql` in `services/account_groups.py`). It is the owner axis every
-filter, summary, rule and task reads, so it cannot disagree with the account, and changing an owner
-rewrites nothing. A filter selects an owner's rows as a set of accounts (`owner_accounts_sql`), which
-keeps the transaction table's account index usable.
+**A transaction's owner is its account group's**: the owner of the group's top account, read through the
+account and never stored on the row. Every filter, summary, rule and task reads it that way
+(`group_owner_sql`, `services/account_groups.py`), so it cannot disagree with the account. A member's own
+`owner_id` lies dormant while it is in a group and applies again once it is detached.
 
-- **An owner is set on the group's top account.** A member's own `owner_id` lies dormant, as its other
-  root-read settings do, and is its owner again once detached. Making a member the primary keeps the
-  group's owner (`ROOT_SETTINGS`).
-- **A change of owner re-applies the rules** to the group's rows, since a rule can be scoped by owner:
-  setting the top account's owner, and merging or detaching an account whose group owner differs.
+**A change of owner re-applies the rules** to the group's rows, since a rule can be scoped by owner. Merging
+or detaching an account counts when the group's owner differs (see
+[Changing an account's settings](#changing-an-accounts-settings)).
 
 ### Owner lens
 
-Each user can narrow the scoped pages (Dashboard, Transactions, Accounts, Rules, Recurring, Tasks) to
-chosen owners with the Owner view switch. It is a view filter and not a permission: anyone can switch it
-off, and it never changes what a write does. A rule created under the lens gets no owner scope from it.
+Each user can narrow the pages about owned data to chosen owners with the Owner view switch. It is a view
+and not a permission: anyone can switch it off, and it never changes what a write does. A rule created under
+the lens gets no owner scope from it.
 
-- **Stored per user** as the `ui.ownerLens` preference: on or off, and the chosen owner ids, where
-  `unassigned` stands for rows with no owner, as in the owner facet. The view needs at least one real
-  owner; Unassigned on its own narrows nothing. The set is kept to owners that still exist.
-- **Only the scoped pages read it** (`OWNER_LENS_ROUTES`). Categories, imports and settings are not
-  scoped by owner, so a report opened from one of them is not narrowed, and the Settings CSV export
-  ignores it.
-- **A transaction read sends it as `owner_lens`**, which rides the facet dependency
-  (`services/transaction_facets.py`). It ANDs with the owner chip instead of ORing into it, so a chip can
-  narrow inside the lens and never widen past it. It is in `FACET_PARAM_NAMES`, so a bulk "select all
-  matching" resolves the same lensed rows the list showed.
-- **A list held whole is narrowed by what each item reaches.** An account reaches its owner. A recurring
-  series reaches the owners of its rows, or for a suppressed series, of the rows it held when suppressed.
-  A rule reaches its owner scope, its scoped account's owner, or otherwise the owners of the rows it
-  matches now (`services/rule_owner_reach.py`). That is a ledger scan, so its answer is cached in
-  `db_meta` against `rule_reach_epoch`, which triggers move on a write to the rules, to an account's
-  owner, group or type, or to a transaction field a rule compares. Categorizing or tagging a row leaves
-  it alone. An item
-  shows when it reaches a lens owner, and an item that reaches no one yet (an empty series, a rule that
-  matches nothing) shows to everyone, since it could apply to anyone.
-- **Recurring signals are narrowed on the server**, by their series, and counted again over what is
-  left, so the Needs attention badge counts only findings the list shows.
-- A single series' own report is not narrowed: its count is a fact about the series.
-- **A task follows the view when what it reports belongs to owners**: one counting rows or accounts is
-  recounted over the chosen owners' (uncategorized transactions, the recurring findings, unreconciled
-  balances, Amazon orders to review by the Amazon account imported into), and one about a single owner's
-  account or group shows only to that owner. A watched folder's files follow the owner of the one account
-  its source imports into, except for an administrator, who can fix the folder whoever's account it feeds;
-  a source that reads its accounts from the file stays whole. Tasks about the rule checkup, connections or
-  the installation stay whole. `_narrow_to_lens` (`routers/tasks.py`) holds the list. Dismissal runs first, on the whole count, because a dismissal mark ratchets down to the lowest
-  count it sees: a narrowed count would lower it, and the task would come back as soon as the view was
-  switched off. The navigation badge counts what the Tasks page will show, so it is narrowed by the view
-  as chosen on every page, not only on the scoped ones (`choiceParams`); otherwise it would change as the
-  user moved between pages.
-- **The navigation dots are the Tasks list grouped by page.** Another page's nav item carries a dot when
-  a task the Tasks page shows links to it (`lib/navTaskAttention.js`), so dismissing, muting or resolving
-  the task clears the dot. There is no attention state apart from the tasks; a condition that should dot a
-  page becomes a task first, which gives it dismissal.
+- **It is a per-user preference** and needs at least one real owner: Unassigned on its own narrows nothing.
+- **It only narrows.** It combines with an owner chip so that both must hold, so a chip can narrow inside the
+  lens and never widen past it. A bulk "select all matching" resolves the same narrowed rows the list showed.
+- **A page not scoped by owner ignores it**, and so do a report opened from one and the CSV export.
+- **A list of things other than transactions is narrowed by whose rows each item reaches.** An account
+  reaches its owner, a recurring series the owners of its rows, and a rule its scope's owner or, with no
+  owner or account scope, the owners of the rows it matches now (`services/rule_owner_reach.py`). An item
+  that reaches nobody yet shows to everyone, since it could apply to anyone.
+- **A figure about one series is not narrowed** in that series' own report, since it is a fact about the
+  series.
+- **A task follows the lens when what it reports belongs to owners**, and otherwise stays whole
+  (`_narrow_to_lens`, `routers/tasks.py`). An administrator sees every watched folder's files, because they
+  can fix the folder whoever's account it feeds.
+- **Tasks are dismissed on the whole count, before the lens applies**, because a dismissal keeps the lowest
+  count it has seen: a narrowed count would lower it, and the task would come back when the lens was switched
+  off.
+- **The navigation badge uses the lens on every page**, scoped or not, so the number does not change as the
+  user moves between pages.
+- **The navigation dots are the Tasks list grouped by page.** There is no attention state apart from the
+  tasks. A condition that should put a dot on a page becomes a task first, which gives it dismissal.
 
 ## Accounts
 
-An account is a bank, card, wallet or marketplace account, created by mapping a connection, by a CSV
-import, or by hand. It is a reporting and ownership dimension. The balances a source states for it are
-kept beside it (see [Account balances](#account-balances)).
+A row of `account` is a bank, card, wallet or marketplace account, created by mapping a connection, by a
+file import, or by hand. An account is what transactions are owned and reported by, and it can be grouped
+with others that stand for the same thing.
+
+| Table | A row is | Kept |
+| --- | --- | --- |
+| `account` | an account | source of truth, backed up |
+| `connection` | a link the app holds a credential for | source of truth; its fields are split across the two parts of a backup ([Backups](#backups)) |
+| `connection_account` | an account a connection offers, and what the user decided about it | source of truth, backed up |
+| `account_balance` | a balance one source stated for one account on one date | source of truth, backed up |
+| `account_pair_distinct`, `suspect_pair_distinct`, `amazon_charge_distinct` | two things the user marked as different | source of truth, backed up |
+| `account_tag` | a tag on an account ([Tags](#tags)) | source of truth, backed up |
+| `txn_wallet_mention`, `wallet_mention_term` | a transaction whose text names a wallet, and the texts looked for | derived, not backed up |
 
 ### Data-source linkage
 
@@ -119,121 +112,80 @@ connection*: one bridge credential, whose links to institutions SimpleFIN manage
 docs say "connection" for the row and name the kind only where the two behave differently: revocation,
 exposure, restore and removing a provider.
 
-An account fed by a data connection carries `external_account_id` (the provider's per-account
-handle, the upsert key on connect and sync, `UNIQUE`), `connection_id` (FK to `connection`,
-`ON DELETE SET NULL`) and `provider` (the provider key, or the `csv` / `manual` sentinels). CSV and
-manual accounts, and any account whose connection was removed, have `connection_id IS NULL`.
+- **`external_account_id`** is the provider's handle for the account, and what a sync finds the account by.
+  It is unique, so one provider account feeds at most one local account.
+- **`connection_id` is NULL** for an account fed by files or by hand, and for one whose connection was
+  removed. The handle outlives the connection, which is how a reconnect finds its accounts again.
+- **`provider`** is the provider that feeds the account now, or `csv` or `manual`. It does not show where
+  the rows already on the account came from; each row carries its own provenance.
+- **`subtype`** is the provider's own classification, stored as given. Nothing in the app depends on it.
+- **`connection.nickname` is display only.** `institution` stays the provider's value, and a label stored
+  from it (a sync card's title, a log row) keeps what it was written with. The nickname is put in where a
+  label is read for the screen (`services/connection_names.py`). NULL shows the institution.
 
-The per-bank credential lives on the `connection` row. The aggregator's app-level credential, one per
-provider, lives in `provider_config` with its secret vault-encrypted. The provider seam and the
-credential resolver are in `architecture.md` → *Data providers*.
-
-A connection is shown by `connection.nickname` where the user set one, otherwise by `institution`
-(`services/connection_names.py`). The nickname is display only. `institution` stays the provider's value:
-a re-link rewrites it, account creation is passed it, and labels stored from it keep the value they were
-written with, a sync card's title (see [Sync import cards](#sync-import-cards)) and a sync log row's
-`institution`. Those are rewritten where they are read for the screen. A removed connection takes its
-nickname with it, so what it left behind reads as recorded. Blank, or the institution's own name, stores
-NULL.
+The provider seam and how a credential is found are in `architecture.md` → *Data providers*.
 
 ### Connection account mapping
 
-`connection_account`, keyed `(connection_id, external_account_id)`, is a connection's account mapping:
-the counterpart of a CSV import's account step. It records
+`connection_account` holds what the provider offers, what the user decided about it, and that account's
+coverage (see [Coverage has two shapes](#coverage-has-two-shapes)). It is a connection's counterpart of a
+file import's account step.
 
-- what the provider offers: `provider_name`, `provider_official_name`, `provider_type`,
-  `provider_subtype`, `provider_mask`, `provider_currency`. These are kept apart from the local account
-  so the mapping screen still shows what the bank calls an account after the local one is renamed
-- what the user decided: `mapping_mode`, `account_id`, `target_account_id`
-- that account's coverage: `coverage_start_date`, `coverage_through_date`, `terminal_window_days`,
-  `history_complete`, `history_empty_streak` (see [Coverage has two shapes](#coverage-has-two-shapes))
-- `replaced_by`: the provider account of the same connection that took over the local account this one
-  fed. Set only on a `skip` row
-- `last_listed_at`: the last day a pull's provider listing (`complete_listings`) returned this account
-  whole. NULL for a provider that lists nothing. Kept here rather than read from the sync log, which is
-  prunable and which a restore leaves empty
-
-Connecting a bank writes these rows with `mapping_mode = NULL` and creates no local account. Nothing
-lands until the user says what each provider account is.
+- **Connecting a bank creates no local account.** `mapping_mode` is NULL until the user maps each
+  provider account, and nothing lands until then.
+- **The provider's names, type and mask are kept apart from the local account's**, so the mapping screen shows
+  the bank's name for an account after the local one is renamed.
 
 | mode | effect | what duplicate detection gets |
 | --- | --- | --- |
-| `existing` | the connection linkage is stamped onto the chosen account | same-account exact-hash and coverage rules apply directly |
-| `group` | a new account whose `parent_account_id` is the target's group root | the group's compare target, so exact-hash matches resolve across the group. Not an alias: a sibling is a different physical account, so coverage does not span the pair |
-| `new` | a plain new account | the soft-flag sweep only |
-| `skip` | no local account, and the choice is remembered | sync counts the rows as skipped, and *Refresh accounts* does not recreate the account |
+| `existing` | the chosen account is fed by the connection | exact matches and coverage apply directly |
+| `group` | a new account in the chosen account's group | exact matches across the group. A sibling is a different physical account, so coverage does not span the pair |
+| `new` | a plain new account | possible duplicates are flagged for review only |
+| `skip` | no local account, and the choice is remembered | the rows are counted as skipped, and refreshing the accounts does not bring the account back |
 
-- **Mapping is idempotent and revisitable**: the same call after Link or months later, because for a
-  metered provider re-linking to start over may not be available.
-- **A provider handle already held by a local account is adopted as `existing`.** The handle outlives
-  the mapping row, which a disconnect cascades away, so a reconnect would otherwise start a second copy
-  of every account.
-- **Switching an already-linked account to `group` or `new` reuses that account**, found by its handle or,
-  when another provider account has taken the handle, by the row's own `account_id`.
-- **A local account is fed by one provider account.** `account.external_account_id` is a single handle,
-  and sync resolves rows through it, so two provider accounts left pointing at one local account mean one
-  of them has its rows dropped. A provider that reissues ids after a re-link on its side produces exactly
-  that pair. Every mapping write settles it (`_resolve_shared_claims`), and so does every pull, once its
-  listings are recorded:
-  - the provider account a request newly points at the account wins; two newly pointed at it in one
-    request are refused, as there is no telling which replaces the other
-  - otherwise the one listed most recently wins, the handle's holder among several listed the same day
-  - with no listing to go on, nothing is retired and the holder keeps the handle, whatever order a save
-    names them in.
-
-  The others become `skip` with `replaced_by` set and leave the mapping screen. A winner that did not hold
-  the handle has its coverage cleared, since its walk recorded history whose rows were dropped; a mapping
-  save then pulls that history, while one settled by a pull is left to *Fetch more history* (the routine
-  window catches its new rows, and after a reissue the old id had delivered the rest). A winner that later
-  stops feeding the account hands back the rows it replaced, as visible skips.
-- **Only `existing` and `group` feed the alias machinery** (`account_duplicate_compare_targets`,
-  `explicit_alias_csv_values`), and only an alias unlocks the coverage rules. Two accounts kept apart
-  get the soft-flag sweep and auto-confirmation of exact in-group matches.
-- **The table rides the data backup.** Nothing in it is a credential, and a data restore has to wipe
-  coverage: a restored three-month-old ledger with a surviving coverage claim would hard-reject the rows
-  a re-sync brings back.
+- **Mapping can be repeated at any time**, right after linking or months later, because linking again to start
+  over may not be possible with a metered provider.
+- **A provider account whose handle a local account already holds is adopted as `existing`.** Disconnecting
+  removes the mapping but not the handle, so without this a reconnect would start a second copy of every
+  account. It only fills a blank decision and never replaces one the user made.
+- **A local account is fed by one provider account.** Two pointing at the same one would have one of them lose
+  its rows, and a provider that reissues ids after a re-link produces exactly that pair. Every mapping write
+  and every pull settles it (`_resolve_shared_claims`):
+  - the one the user has just chosen wins, and choosing two at once is refused
+  - otherwise the one the provider listed most recently wins (`last_listed_at`)
+  - with no listing to go on nothing is retired, so the outcome never depends on the order of a request.
+- **The provider account that lost becomes a `skip` with `replaced_by` set**, and is hidden from the mapping
+  screen. If the winner later stops feeding the account, it comes back as a visible skip.
+- **A winner that did not feed the account before has its coverage cleared**, because that coverage recorded
+  history whose rows were dropped.
+- **Coverage is backed up with the ledger**, because the two have to be restored together: an old ledger under
+  a newer coverage claim would reject the very rows a sync brings back.
 
 ### Type
 
 `account.type` is one of `depository`, `credit`, `savings`, `loan`, `investment`, `other`, the
-marketplace `amazon`, or one of the two wallets, `paypal` and `p2p`. It is user-editable, and it is what the account-type rule
-scope and the account-type filter match (see [Rules](#rules) and *One facet registry, both halves*). Both
-read the type of the row's *effective* account, so a merged child counts as its group's type.
+marketplace `amazon`, or one of the two wallets, `paypal` and `p2p`. The user can change it. Rules and
+filters read the type of the group's top account, so a member counts as its group's type.
 
-- A recognized PayPal import sets `type = 'paypal'` on a **newly created** target account only.
-- Approving a PayPal source's money-movement `Type`s also types that source's accounts `paypal` while
-  they are still generic (`depository`, `other`, `p2p`), because the money-movement rules are scoped by
-  account type. A non-generic type the user set is never overwritten.
-- `amazon` is a marketplace kind and is hidden from the generic CSV importer. `paypal` is not; PayPal
-  files use the generic importer.
+- **A type is set automatically only where the user has not chosen one.** A recognized PayPal import types an
+  account it creates as `paypal`. Approving a PayPal source's money-movement types gives that source's
+  accounts the type while theirs is still generic, because the rules that approval makes are scoped by type.
+- **A file import never offers an `amazon` account as a target**, since Amazon files have their own importer.
+  PayPal files use the ordinary one.
 
-**A wallet is what the type says, never a separate switch** (`services/wallet_accounts.py`): an account
-that pays from a bank or card and cashes out to one, whose rows form
-[wallet funding pairs](#wallet-funding-pairs). Credit, loan and the deposit types are not wallets: a card
-purchase has no same-time mirror on another account, and its later payment is an ordinary transfer.
+**The type indicates whether an account is a wallet; there is no separate switch**: an account that pays from
+a bank or card and cashes out to one, whose rows form [wallet funding pairs](#wallet-funding-pairs).
+Credit, loan and the deposit types are not wallets: a card purchase has no same-time mirror on another
+account, and its later payment is an ordinary transfer.
 
-- **`account.wallet_match_text`** is the text a bank or card row contains when it is this wallet's other
-  side; the type does not name the service. NULL is never set, and is filled the moment an account becomes
-  a wallet (`fill_wallet_match_text`, from every write that creates or retypes an account): `PayPal` for a
-  `paypal` account, else the account's name, else its institution. The name comes first because a
-  provider's institution label carries suffixes no bank descriptor repeats.
-- **Becoming `paypal` sets `PayPal`** whatever the text was, since the type names the service. Any other
-  retype keeps the text.
-- **A row names the wallet** when its text contains the match text, or one of the other forms of the
-  service that text names (`descriptor_forms`). PayPal's text also finds `PP*` at the start of a word: one
-  card writes `PAYPAL *MERCHANT` on some charges and `PP*MERCHANT` on others, with no pattern the rows
-  reveal. Only the service's own text carries its forms, so text the user changed finds just itself.
-- **`''` is the user saying this wallet has nothing to find**, and is kept. Text is otherwise at least
-  three characters, since shorter text matches inside unrelated descriptors.
-- It is read from the group root when that has a value, else from the row's own account, the way type is.
-- **Which rows name a wallet is stored** (`services/wallet_mentions.py`), because wallet pairing and its
-  review would otherwise search the text of every row. `txn_wallet_mention` holds each row whose text
-  contains a wallet's lowercased match text or one of its forms, keyed by that text, and
-  `wallet_mention_term` the texts and forms it covers. It is a superset, confirmed row by row with
-  `names_wallet`, since a form there counts only at the start of a word. Triggers keep it, on the four
-  text columns of `txn` and on an account's type, match text and parent; a text new to the table is
-  looked for in every row. It is derived, is not backed up, and is settled against the wallets at every
-  start.
+- **`wallet_match_text` is the text a bank or card row contains when it is this wallet's other side**,
+  because the type does not name the service (`services/wallet_accounts.py`). NULL means it has never been
+  set, and it is filled in when the account becomes a wallet. An empty string means it was cleared, so no
+  rows are matched and it is not filled in again. A member's own text is used only where its group's top
+  account has none.
+- **Which rows name a wallet is stored** (`services/wallet_mentions.py`), because finding them is otherwise a
+  text search of every row. Triggers keep it. It holds more rows than really match, so a reader confirms each
+  one with `names_wallet`.
 
 ### Names and labels
 
@@ -244,327 +196,226 @@ its own `name` where one has to be told from another, such as an account report'
 **An account is labelled by that name alone.** The mask is detail for the Accounts page, filter-list
 hints, suggested names and last-four matching; it is never appended to a name. Users put digits in names
 when they want them, and a suffix would repeat them or, on a merged member, add a number the group's name
-does not carry.
-
-A duplicate report names a ledger row's account the same way (`_account_label_sql`). The incoming side of
-a hard reject is not in the ledger and shows the source's own label, digits included, since that is all
-there is to identify it by.
+does not carry. The one exception is a row a duplicate report shows that is not in the ledger: it carries the
+source's own label, digits included, since that is all there is to identify it by.
 
 ### Account groups
 
-`parent_account_id IS NULL` marks a top-level, selectable account. A child keeps its own name and mask
-on the Accounts page and resolves through its parent everywhere else. Groups are one level deep:
-regrouping a parent under another top-level account makes every member, the old parent included, a
-direct child of the new one.
+`parent_account_id IS NULL` marks a top-level account, the group's **root**. A member keeps its own name and
+mask on the Accounts page and resolves through its root everywhere else. Groups are one level deep:
+regrouping a root under another top-level account makes every member, the old root included, a direct child
+of the new one.
 
-Merging sets `parent_account_id` and moves nothing, which is what lets a detach reverse it.
+**Merging sets `parent_account_id` and moves nothing**, which is what lets a detach reverse it.
 
-**Making a member the primary** (`POST /accounts/{id}/make-primary`, `account_groups.make_root`) swaps it
-with the root: every other member, the old root included, becomes its direct child. Nothing is detached, so
-no duplicate pairing changes.
-
-- **The group keeps its settings.** The new root takes the old root's root-read settings (`ROOT_SETTINGS`)
-  and its tags, and leaves its own with the old root, where they lie dormant as a member's do. Making the old
-  root the primary again restores both exactly.
-- **The group takes the new root's name**, since a root's display name is its own name.
-- **Answers keyed by the root follow it** (`services/group_root_change.py`). A stored account id resolves at
-  read time, but a key that embeds the root's id is compared as text: the balance flags' dismissals
-  (`balance_history`, `closed_balance`), the recurring signals' dismissals, whose series fingerprint names
-  the account scope, and a transfer series' `transfer:<from>:<to>` key. All are re-keyed to the new root.
-- **A closed member is refused**, since the root's close date closes the whole group.
-
-**Merging a whole group into another** makes the target's root the merged group's, so its series keys are
-re-keyed the same way. Its balance flags' dismissals are not, since the merged group has another balance.
-**Removing an account with its transactions moved** to another is the same as a merge here: its series keys
-take the target group's root (`reassign_account_references`). A detach re-keys nothing: the group's answers stay with the group, and nothing tells which were about the
-account leaving.
-
-**A quiet primary is suggested for replacement** (`services/group_primary.py`): when an open group's root has
-had no live transaction for 90 days while exactly one other open member has, a Task per group suggests making
-that member the primary, since a replaced card is the usual cause and the old card cannot be closed on its
-own while it is the root. The task's id names the member, so putting it away holds for that suggestion.
+- **Every change to `parent_account_id` goes through `set_account_parent`.** It changes which account every
+  row counts as being on, so it owes a full recurring scan, which the caller settles after its commit.
+- **The group's settings are the root's** (`ROOT_SETTINGS`). A member's own copies lie dormant until it is
+  detached. A close date is the exception (see [Closing an account](#closing-an-account)).
+- **Making a member the primary swaps it with the root and changes nothing else** (`make_root`): the group
+  keeps its settings and tags, and takes the new root's name. Making the old root the primary again restores
+  both exactly.
+- **A stored key that contains the root's id is rewritten when the root changes**
+  (`services/group_root_change.py`), because such a key is compared as text and nothing resolves it: the
+  dismissals of balance flags and of recurring signals, and a transfer series' key. A new key that embeds an
+  account id has to be added there. Merging one group into another rewrites the series keys and not the
+  balance flags', since the merged group has another balance. A detach rewrites nothing.
+- **A primary that has gone quiet is suggested for replacement** (`services/group_primary.py`), since a
+  replaced card is the usual cause and a card cannot be closed on its own while it is the root.
 
 ### A stored account id is a reference into a mutable graph
 
 Because a merge rewrites nothing, an account id stored in another table can become a child after it was
 written, while the transactions it was meant to select resolve to the group root. Every account
-comparison has two sides that must resolve the same way: the **row side**
-(`COALESCE(parent_account_id, account_id)`, the effective account a transaction sits on) and the
-**stored side**. A raw stored id compared against a resolved row side selects nothing and raises
-nothing.
+comparison has two sides that must resolve the same way: the **row side** (the group root of the account a
+transaction sits on) and the **stored side**. A raw stored id compared against a resolved row side selects
+nothing and raises nothing.
 
-`backend/services/account_groups.py` holds both forms of the resolution: `effective_account_id_sql` for
-queries, `effective_account_id` / `account_group_member_ids` for id lists. API filters resolve the ids
-they are given in SQL (`account_membership` in `services/transaction_facets.py`), so a child id passed
-as `account_ids` means the group it belongs to. No list filter selects one member of a group; a list
-tells members apart by each row's own account (`source_account_raw_name` and `source_account_mask`).
+`services/account_groups.py` holds the resolution for queries and for id lists. How a column behaves depends
+on whether it names a **matching scope** or a **specific account row**:
 
-How a column behaves depends on whether it names a **matching scope** or a **specific account row**.
+- **A scope resolves**: which rows a rule governs, a series owns, an import's coverage describes or an Amazon
+  payment card charges. A filter resolves the ids it is given too, so a member's id means its group.
+- **A specific reference stays raw**, and a merge is meant to change what it selects. An account's tags lie
+  dormant while it is merged. A distinct-accounts pair is deleted by a merge, which contradicts it. A data
+  source or a connection names where rows are written, and a member is a legitimate destination.
 
-- **Scopes resolve.** `category_rule.account_id` (which rows a rule governs), `recurring_series.account_id`
-  (which rows a series owns), `amazon_funding_map.funding_account_id` and `amazon_account_id`, and
-  `import_batch_account.account_id` (dedupe coverage, through `duplicate_detection.scope_id_for`).
-- **Specific references stay raw**, and a merge is meant to change what they select.
-  `account_tag.account_id` attaches a tag to one account row, so a merged child's tags lie dormant and
-  return on detach. `account_pair_distinct` asserts something about two account rows, and a merge
-  deletes the row. `connection_account` and `csv_import_profile` name a write target, where a merged
-  child is a legitimate destination because its rows roll up through the row side.
+`backend/tests/test_account_group_references.py` fails until a new foreign key into `account` is classified
+as one or the other. Repointing a stored id is correct in one place, `reassign_account_references`, where
+the account row is about to be deleted and the merge can no longer be reversed.
 
-`backend/tests/test_account_group_references.py` derives every foreign key into `account(id)` from the
-schema and fails until a new one is classified. Filter behavior is pinned in
-`backend/tests/test_merged_account_filters.py`.
+**To read a group's transactions, look up its account ids first and bind them as values**
+(`group_account_ids`). Comparing the joined account's root can only be tested after the join, so it reads the
+whole ledger, and SQLite may do the same for a subquery because it cannot tell how few ids it returns. The
+index that serves these reads is on account and date.
 
-Repointing a stored id is correct in one place, `reassign_account_references`
-(`services/account_references.py`), where the account row is about to be deleted and the merge can no
-longer be reversed.
+### Changing an account's settings
+
+Some results are worked out once, when a row arrives, from the settings of its account, and then stored: a
+rule's category, and a wallet pairing. **A write that changes an account's type, owner or wallet match text
+calls `settle_account_change` after it commits** (`services/account_settings_followups.py`), or those results
+go stale with no sign of it. A new stored result that reads an account's settings is settled
+there as well.
 
 ### Removing an account
 
-`txn.account_id` is `NOT NULL`, so removing an account has two possible outcomes for its transactions:
-they move to an account the user names (`transactions=reassign&target_account_id=…`) or they are deleted
-with it (`transactions=delete`). The parameter is required once the account holds any row, so history
-is never destroyed implicitly. An empty account is removed without a question.
+A transaction always has an account, so removing an account has two possible outcomes for its transactions:
+they move to an account the user names, or they are deleted with it. The choice is required once the account
+holds any row, so history is never destroyed implicitly.
 
-- **Deletion does not go through the transaction trash**, because a trashed row still carries the
-  `account_id` that is about to stop existing.
-- **Both outcomes are permanent.** After a reassignment nothing distinguishes the moved rows from those
-  already on the target, so an undo would need a per-row record of what moved, the unbounded
-  accumulation `scale-and-limits.md` rules out.
-- **What follows the transactions is declared.** `services/account_references.py` holds one row per
-  foreign key into `account(id)` with a disposition for each removal path: `FOLLOW` (re-point at the
-  account taking the history), `CLEAR`, `DELETE_ROW`, `CASCADE`, `CALLER`, `STRUCTURAL`. Both paths
-  derive their statements from it, so a reference with no disposition is a test failure
-  (`tests/test_account_reference_disposition.py`).
-- **`recurring_series.account_id` follows.** Its foreign key is `ON DELETE SET NULL`, and a NULL account
-  scope means every account, so leaving it to the key would widen a one-card series to the whole ledger.
-- **`amazon_funding_map` follows.** Its foreign key cascades, which would delete the instrument mapping
-  for the history being moved.
-- **A connection's mapping is released, not moved**: `connection_account.account_id`,
-  `target_account_id` and `mapping_mode` are cleared. `account.external_account_id` is `UNIQUE`, so
-  re-pointing would feed an account the user never mapped. The mode is cleared with the target because
-  a mode with no target reads as decided while `apply_account_mapping` skips it.
-- **A group root refuses removal** until its children are removed or ungrouped, or another member is made
-  the primary. Removing a root would mean choosing which member takes its place, a separate decision
-  from where the transactions go.
+- **Both outcomes are permanent.** Deletion does not go through the transaction trash, because a trashed row
+  still names the account that is about to stop existing. After a move nothing distinguishes the moved rows
+  from those already on the target, and undoing it would need a record of every row that moved.
+- **What happens to everything else that names the account is declared for both outcomes**
+  (`services/account_references.py`), and a test fails for a reference that is not. The rules it
+  follows:
+  - **When the transactions move, what selects them follows**: rules, recurring series, import coverage,
+    Amazon funding cards and a data source's account map.
+  - **When the transactions are deleted, a rule or series scoped to the account is deleted too.** Its foreign
+    key would clear the scope instead, and no scope means every account.
+  - **A connection's mapping is released, not moved**, because moving it would feed an account the user never
+    mapped. The mode is cleared with the account, since a mode with no account looks like a finished mapping.
+  - **What describes the account itself goes with it**: its tags, stated balances and distinct-accounts pairs.
+- **A group's root cannot be removed** until its members are removed or ungrouped, or another member is made
+  the primary. Which member takes its place is a separate decision from where the transactions go.
 
-`account.trashed_at` is vestigial. Nothing sets it; migration 64 cleared it, and that step replays
-after a restore because an older backup can carry trashed accounts. The column stays because every
-backup carries it, and the read paths that filter on it are left in place.
+`account.trashed_at` is no longer set. The column stays because every backup carries it.
 
 ### Closing an account
 
 `account.closed_on` is the last day an account was open; NULL is open (`services/closed_accounts.py`).
-Closing removes nothing and changes no row: the transactions, balances, rules and series stay, and the
-account stays in every filter and report, because its history is still real. What it records is that
-nothing dated after that day should arrive.
+Closing removes nothing and changes no row, because the account's history is still real. What it records is
+that nothing dated after that day should arrive.
 
-- **Any account can be closed.** A group root's date closes the group, members and all. A member's closes
-  that account alone, as a replaced card is, while the group goes on. A member's rows are late against the
-  earlier of its own date and the group's. On the Accounts page a closed member is listed with the closed
-  accounts under its group's top row, and an open group whose other members are all closed reads as a single
-  account.
-- **Never in the future.** A close date is a fact about the past, and one ahead of today would let a
-  transaction arrive "after" a close that had not happened.
-- **A transaction dated after the close is imported like any other.** Refusing it would lose a charge
-  that did happen, which is exactly what someone needs to see. Live rows dated after their close date
-  are the `after-close` attribute and raise a Task (`after_close_txns`), dismissed by count and
-  mutable as a rule alert's is. Derived from the dates rather than recorded at arrival, so a close date the
-  ledger already contradicts is reported at once: either the date or those rows are wrong. The transaction
-  date is what is compared, so a purchase made before the close and posted after it is not reported.
-- **A closed account is still offered** by the account pickers, after the open ones and marked closed,
-  because older statements of a closed account still belong on it. It is listed among a mapping row's
-  possible matches but never offered as the one-click match, since a new value is more likely its
-  replacement.
-- **A data source's mapping to a closed account is not taken as answered for a file with rows dated after
+- **Any account can be closed.** A root's date closes the group, members and all. A member's closes that
+  account alone, as a replaced card is, while the group goes on. The earlier of the two applies to a member's
+  rows.
+- **A close date is never in the future**, or a transaction could arrive "after" a close that had not
+  happened.
+- **A transaction dated after the close is imported like any other** and raises a Task. Refusing it would
+  lose a charge that did happen, which is exactly what someone needs to see. It is worked out from the dates
+  and not recorded at arrival, so a close date the ledger already contradicts is reported at once. The
+  transaction date is what is compared, so a purchase made before the close and posted after it is not
+  reported.
+- **A closed account can still be chosen**, because older statements of it still belong on it. It is never
+  offered as the one-click match for a new value, which is more likely its replacement.
+- **A data source's mapping to a closed account has to be confirmed again for a file with rows dated after
   the close**, because those rows may belong to the account that replaced it, and only the person importing
-  can say. The import's mapping step shows that account value as undecided, naming the closed account and
-  its date (`closedAccountCheck.js`, reading each value's latest date from `POST
-  /import-export/preview/account-dates`), and the watched-folder scan parks the file (`_late_on_closed`).
-  Choosing the closed account again answers it for that import: the source still points there, so the next
-  file with later rows asks again. A file of only older rows imports as before, and a saved Skip is not
-  affected, since skipping is not a claim about the account. A connection needs no such question: the
-  provider names each account exactly, so late rows go on it and raise the Task.
-- **A balance a closed group still holds by the ledger is flagged on its row**, since a closed account holds
-  nothing and a remainder usually means the final payment or transfer is missing. A closed member is not
-  flagged: a group has one balance, and a replaced card's usually moves to its successor with no
-  transaction to show for it. Only the user knows
-  whether it matters, so it can be dismissed; the dismissal is in the shared `signal_dismissals` store,
-  keyed to the group and its close date, so closing again on another date asks again.
-- **A closed group's balance is never stale** (see [Account balances](#account-balances)), and the balance
-  totals count nothing for it after the close (see [Balance totals](#balance-totals)). A closed member
-  changes neither, since the group's balance goes on.
-- **A recurring charge due after the group's close is neither upcoming nor missed** on a series scoped to
-  the group, since it cannot arrive there.
-- Backed up with the account row.
+  can know. A watched folder parks the file. The confirmation holds for that import only. A connection needs
+  none: the provider identifies each account exactly.
+- **A balance a closed group still holds is flagged**, since a remainder usually means the final payment or
+  transfer is missing. A closed member is not flagged: a group has one balance, and a replaced card's usually
+  moves to its successor with no transaction to show for it.
+- **A recurring charge due after the close is neither upcoming nor missed** on a series scoped to the group.
 
 ### Distinct-pair assertions
 
-Three sparse tables record that two things the system would pair are different. Each stores its pair
-canonically (`*_low < *_high`), cascades with either side, and rides the data backup.
+Three tables record that two things the app would pair are different. Each stores its pair in a fixed order,
+so a pair has one row whichever side came first, and goes when either side is deleted.
 
-- **`suspect_pair_distinct`**: "these two rows are not the same charge". Written by *Keep* on a
-  soft-flag suspect. `resolve_suspect` records the pair before clearing the `suspect_duplicate_of`
-  pointer that names it. Both dedupe sweeps skip a recorded pair. It carries `flagged_txn_id` and
-  `reason` so an undo (`POST /accounts/duplicate-pairs/reopen`) restores the original finding instead
-  of re-deriving one under matching rules that may have changed. It says nothing about the accounts.
-- **`account_pair_distinct`**: "these two accounts are different physical accounts". Written only by an
-  explicit answer to the account question (see
-  [Are these two accounts the same account?](#are-these-two-accounts-the-same-account)). The sweep
-  skips every pair of rows across the two accounts. A merge deletes the row, since it contradicts it.
+- **`suspect_pair_distinct`**: "these two rows are not the same charge", written by *Keep* on a possible
+  duplicate. It does not apply to the accounts. The pair is recorded before the flag that names it is
+  cleared, because afterwards nothing on the row shows what it was compared with, and a later scan would
+  raise it again. It also keeps what the flag was, so an undo restores the original finding.
+- **`account_pair_distinct`**: "these two accounts are different physical accounts", written only when the
+  user decides about the accounts themselves (see
+  [Are these two accounts the same account?](#are-these-two-accounts-the-same-account)). Recording one also
+  clears the flags already raised between the two accounts, and no later scan compares them.
 - **`amazon_charge_distinct`**: "these two charges are distinct purchases", from *Not duplicates* on the
-  Amazon reconciliation report. The unaccounted grouping will not chain an asserted pair, and an
-  order-anchored duplicate bucket is skipped only when every pair in the group is asserted. A re-import
-  that adds a new copy forms new, unasserted pairs.
+  Amazon reconciliation report. A group of charges counts as settled only when every pair in it is asserted.
 
 ### Account balances
 
-`account_balance` holds the balances a source **stated** for an account, one row per account, date and
-source (`services/account_balances.py`). A balance on any other date is derived from a stated one and the
-ledger in between, so no stored figure has to follow later edits to the ledger.
+`account_balance` holds the balances a source **stated** for an account (`services/account_balances.py`). A
+balance on any other date is worked out from a stated one and the transactions in between, so no stored
+figure has to follow later edits to the ledger.
 
 - **`balance` is the household's position**: positive for money held, negative for money owed. Each source
-  converts its own sign on the way in (`building-a-connector.md` → *Balances*), so derivation and totals
-  never ask an account's type. A transaction's `amount` lowers the position on every type alike.
-- **`available` is what the source says can be spent now**, funds in a bank account or remaining credit on
-  a card, as stated. It is not a position and takes no sign.
-- **Keyed to the raw account row**, not the effective account, because a balance describes one physical
-  account. A merge leaves it in place, and removing the account deletes it, since the account taking the
-  history has a balance of its own.
-- **A source restating a date replaces its figure for that date**, since a provider re-reports the same day
-  on every sync. `source` is `provider`, `manual` or `import`.
-- **`import` is a balance read from a file's balance column** (`column_map.balance`): each date's closing
-  figure, recorded against the import (`import_batch_id`) and removed when it is undone, never on its own
-  (`account_balances.balances_from_column`). Whether the file runs oldest or newest first, and whether it
-  states a card's balance as what is owed, are read from the file: between neighbouring rows the balance
-  changes by the later row's amount, and the reading that holds for 90% of them is taken. A column no
-  reading fits is refused for that account, and its transactions still import. Only with no two
-  neighbouring balances to compare does the account's type decide the sign. Pending rows give none, and
-  a row skipped as a duplicate still gives its balance, which describes the account rather than the row.
-- **`manual` is a balance entered by hand** (`PUT /accounts/{id}/balances/manual/{date}`), for an account
-  nothing reports one for, or to set one right. It is a position like any other, never dated in the
-  future, and the only kind the user can remove one at a time: a provider's next sync would restate its
-  own, and an imported one goes with its import. On a connected account the next report is a later date
-  and takes over as the anchor.
-- **Nothing is recorded for a provider account with no local account** (unmapped, or Skip), or for an
-  account in another currency, for the reason its rows are discarded.
-- Backed up (`account_balances`): a provider reports only its current balance, so nothing re-derives an
-  earlier one.
+  converts its own sign on the way in (`building-a-connector.md` → *Balances*), so nothing that reads a
+  balance depends on the account's type. A transaction's `amount` lowers the position on every type alike.
+- **`available` is what can be spent now, as the source reports it**: funds in a bank account, or remaining
+  credit on a card. It is not a position and takes no sign.
+- **A balance describes one physical account**, so it stays on that account's own row through a merge and
+  goes with the account when it is removed.
+- **A source has one balance per account and date**, and stating it again replaces it, because a provider
+  reports the same day on every sync. **Different sources can state the same date**, so a reader takes the one
+  recorded last.
+- **`source` is who stated it, and how it can be removed depends on it.** `provider` figures cannot be,
+  since the next sync would state them again. `import` figures come from a file's balance column and go when
+  that import is undone. `manual` ones are entered by hand, are never dated in the future, and are removed
+  one at a time.
+- **A file's balance column is used only if it follows the amounts.** Its direction and sign are read from the
+  file. A column that does not read as a running balance is refused, and its transactions still import.
+- **Nothing is recorded for a provider account with no local account, or in another currency**, for the same
+  reason its rows are discarded.
 
-**The balance today is derived per group** (`current_balances`), and is what the Accounts page shows on a
-group's top row.
+**The balance today is the group's** (`current_balances`), because a group is one account to the rest of the
+app.
 
-- **It anchors on the latest balance any member stated**, the latest recorded among those on one day,
-  because a group is one account to the rest of the app.
-- **It is carried forward through the group's live, posted rows that posted after the anchor**
-  (`posted_date`, else `date`), since a source's balance counts rows by when they posted. A stated balance
-  is taken as that day's closing balance, so a row posted on the anchor's own date is already in it. A
-  pending row is left out, as no source's balance counts one.
-- **It is stale after `STALE_AFTER_DAYS` with no newer balance**, by the anchor's source: 7 days for
-  `provider`, since a connected account restates its balance on every sync, and 35 for `manual` and
-  `import`, since a balance entered by hand or imported is usually from a monthly statement. A closed
-  group is never stale, since nothing will state a newer balance for it.
-- **A second member stating a balance within `LIVE_FEED_WINDOW_DAYS` (7) of the anchor is reported**
-  (`also_reporting`):
-  two live feeds into one group, of which only the latest can count.
+- **It starts from the latest balance any member stated** and is carried forward through the group's live
+  rows that posted later. A source counts rows by when they posted, so posting date is what is compared. The
+  stated balance is taken as its day's closing figure, and pending rows are left out, as no source counts
+  them.
+- **It is stale once its source should have stated a newer one** (`STALE_AFTER_DAYS`). A closed group is never
+  stale.
+- **Two members both being fed balances are reported**, since only the latest can count.
 
-**A running balance runs back from today's** (`running_balances`): the balance just after each row is
-today's balance with the later rows' movement undone. Earlier stated balances do not restart it, because
-a figure that changes where a stated balance sits would hide the discrepancy instead of showing it.
+**A running balance is worked back from today's** (`running_balances`). Earlier stated balances do not
+restart it, because a figure that jumps where a stated balance sits would hide a discrepancy instead of
+showing it. It counts in the order the list is sorted by, or the figures would not read as a running total.
 
-- **It counts in the order of the date the list is sorted by**, transaction date or posting date
-  (`BALANCE_DAY_SQL`). Counted by one date and listed by the other, the figures would not read as a running
-  total down the list. A list sorted by anything else gets none.
-- **Within a day, credits count before debits** (`IN_DAY_ORDER_SQL`), as banks generally post them, then
-  by id. The list's date sorts break ties the same way, in the sort's direction.
-- The transaction list adds it on request (`running_balance_account_id`), outside the filter, so a
-  download or a bulk selection never carries it.
+### Balance reconciliation
 
-**Stated balances are reconciled with the transactions, allowing for lag**
-(`services/balance_reconciliation.py`). A stated balance is a snapshot taken at some moment, not a day's
-close, and a source can date a row days before its balance reflects it or deliver the row days after the
-balance moved. So no snapshot is compared with the rows through its own date alone.
+An account's stated balances are compared with its transactions to find a missing or extra one
+(`services/balance_reconciliation.py`). A finding is only a report: it changes no balance and no row.
 
-- **A snapshot reconciles at an opening level** when the ledger's balance at the close of some day within
-  `RECONCILE_LAG_DAYS` (2) either side of its date, worked from that level, equals it, or does with only
-  some of the next day's rows (up to eight a day are tried in every combination; a busier day is taken
-  whole or not at all). Rows count by posting date, as for today's balance.
-- **Consecutive snapshots sharing a level reconcile.** One no lag explains starts a new level. A level the
-  snapshots leave to return to the one before it was lag or a correction and is dropped, however long it
-  lasted, so what is reported is the level changing and staying changed: a row missing or one too many.
-- **The first level is the baseline, whatever it is**, because rows dated just before the first stated
-  balance may not be in it yet and nothing earlier can show which.
-- **A discrepancy is `{since, amount}`**: the first snapshot no lag explains, and how much higher or lower
-  the balances have stood than the transactions account for. It also carries that snapshot's balance and
-  the last one before it that the transactions do account for (`agreed_on`, after any excursion that was
-  dropped), and `rows_from`..`rows_to`, the transaction dates that can hold the row behind it: posted from
-  the lag before `agreed_on` to the lag after `since`, reaching back to the date of any row posted in that
-  span. The account's report lists those dates when the discrepancy is clicked. It is reported once it has lasted
-  `REPORT_AFTER_DAYS` (4), a separate figure from the lag because what it waits for is delivery: a source
-  has sent the rows behind a balance days after the balance moved. It shows on the account's page, its
-  Accounts-page balance and its Balances row. A Task reports the accounts with one, as an alert once it has
-  lasted `ESCALATE_AFTER_DAYS` (8). Dismissing one is shared, in the `signal_dismissals` store, keyed to the account and `since`,
-  so a later discrepancy on the account is reported afresh. The findings are cached in `db_meta` against
-  `BALANCE_HISTORY_EPOCH_KEY`, which every input moves; the age and the dismissals are applied on read.
-- **A group whose transactions cannot account for its balance is not reconciled.** Automatically when every
-  stated balance is the same over at least `REPORT_AFTER_DAYS` while rows posted between them
-  (`passes_through`): a wallet paying from a bank whose feed sends the payments but not the funding, so its
-  balance stays $0. It is judged from the data, so it stops applying once the balance moves. Otherwise the
-  user says so with `account.skip_balance_reconcile`, offered below an account's discrepancies and in the account's
-  menu, for a feed that sends only some of an account's rows. It is read from the group root and set only
-  there, like `exclude_from_balance_totals`.
+- **A stated balance is a snapshot taken at some moment, not a day's close.** A source can date a row days
+  before its balance reflects it, or deliver the row days after. So a snapshot is never compared with the
+  rows through its own date alone, and a difference that goes away again was lag or a correction and is not
+  reported.
+- **A discrepancy is the difference changing and staying changed.** The first stated balance is the baseline
+  whatever it is, because nothing earlier can show what it already includes.
+- **A group whose transactions cannot account for its balance is not checked.** That is detected from the data
+  where a balance never moves while rows arrive: a wallet whose feed sends its payments and not its funding.
+  Otherwise the user sets it (`account.skip_balance_reconcile`).
 
-**`account.exclude_from_balance_totals`** keeps an account's balance out of the balance totals. It is read from the
-group root, as type is, so a member's own value lies dormant until it is detached, and the API refuses to
-set it on a member. An `other` account is out whatever the column says, because the type says nothing
-about what the account is; the column keeps its value so a retype restores the user's choice.
+**The findings are cached** in `db_meta`, as are the balance totals' history flags, and are worked out again
+when `balance_history_epoch` moves (`db/epochs.py`). A new field either one reads has to be added to that
+epoch's list, or an edit to it leaves the cached result stale with no sign of it.
+
+**A dismissal is stored against what was dismissed**: the group and the date the finding rests on. A later
+or different finding on the same group is therefore reported afresh. Balance findings share the
+`recurring_signal_dismissal` table with the recurring signals and the rule checks
+(`services/signal_dismissals.py`), and a dismissal is the household's, not one user's.
 
 ### Balance totals
 
-The balance total is the sum of the counted groups' balances on a date (`services/balance_totals.py`),
-shown on the Dashboard's Balances frame.
+The balance total is the sum of the counted groups' balances on a date (`services/balance_totals.py`).
 
-- **A group counts unless its root is trashed, excluded from the totals, or of type `other`.** Only the owner
-  filters (chips and the owner lens) narrow it, read from the group root. The other facets select
-  transactions, and a balance belongs to an account.
-- **A balance on a past date comes from the nearest stated balance on or before it**, carried forward
-  through the rows posted after it; before the first stated balance it is worked back from that one. Each
-  stated balance counts from its own date on, so a figure entered to correct an old error does not move
-  the history before it. On today's date this is the balance `current_balances` gives. It differs from the
-  running balance, which runs back from today so a discrepancy stays visible; the totals want each date's
-  best figure, and the discrepancy is shown on the account.
-- **Before a group's coverage begins it is left out**, not given the flat figure working back would
-  produce. Coverage begins at its earliest stated balance or posted row.
-- **Assets and liabilities split by the sign of each group's balance**, so no account type is asked.
-- **A group whose coverage begins inside a period opens it at zero**, so the period's change is always the
-  end's total less the opening's. That is right for an account opened in the period, and overstates
-  the change for one whose records merely start late.
-- **After its close date a group holds nothing**, whatever its last figure was, so a group closed inside a
-  period ends it at zero, and one closed before the period (before its opening, or before its end where
-  it has none) is left out. A remainder the ledger still shows is flagged on the account instead (see
-  [Closing an account](#closing-an-account)), not carried in the totals.
-- **An investment account is treated like any other**: its stated balances and the money moving in and
-  out. Holdings are not tracked.
-- **A history its transactions do not explain is flagged.** Worked back from the first stated balance, a
-  balance that goes more than `HISTORY_TOLERANCE` onto the wrong side of zero for its type (owing on a
-  held account, holding on an owed one, far from zero either way on a wallet or marketplace) says rows are
-  missing, as with a wallet imported from statements that carry no balance. The flag shows on the account's
-  Balances row, its Accounts-page balance and its account page, and changes no figure. It is judged only
-  for a group the totals count (`COUNTED_GROUP_SQL`), since leaving the group out of them is one of its
-  remedies; excluding a group hides its flag and dismisses nothing. Dismissing it is shared, in the
-  `signal_dismissals` store, keyed to the account and the stated balance the history was worked back
-  from, so entering an earlier balance judges the new history afresh. Later history is not judged here: the
-  stated balances are reconciled with it (see *Stated balances are reconciled* above).
-- **The flag offers two remedies besides dismissal.** One is a balance from a statement on
-  `balance_date`, which gives the earlier history its own starting point and keeps it: the day before the
-  group's rows switch from imported files to a connection where they do (`connection_seam`: the day before
-  its first synced row, with earlier rows from elsewhere), and otherwise the day before `suggested_from`.
-  The other is a start date, `suggested_from`: the earliest day from which the worked-back history stays
-  on the right side. Nothing is entered for the user: the missing amount is not in the ledger, and a
-  figure made up to fit would hide the warning without making the history right.
-- **`account.balance_totals_from` is the first date the totals count a group from**, read from the group root
-  and set only by the user. Before it the group is left out, as before its coverage begins, and the flag
-  judges only the history from it. It changes nothing else: the account's own balance, running balance and
-  checks are unaffected. A balance entered before it later does not move it.
+- **A group counts unless its root is excluded from the totals or of type `other`**, which does not
+  identify what the account is. An `other` account keeps its `exclude_from_balance_totals` value, so giving it
+  another type restores the user's choice.
+- **Only the owner filters narrow the totals.** The other filters select transactions, and a balance belongs
+  to an account.
+- **Assets and liabilities split by the sign of each group's balance**, so the account type is not needed.
+- **A past date uses the nearest stated balance on or before it**, carried forward. Before the first one, it
+  is worked back from it. A figure entered to correct an old error therefore does not move the history
+  before it. This differs on purpose from the running balance, which keeps a discrepancy visible: the totals
+  want each date's best figure.
+- **A group is left out before its records begin**, since its balance is unknown and working back would only
+  repeat the earliest known figure. The user can set a later start where the early history cannot be trusted
+  (`account.balance_totals_from`), which changes the totals and nothing else.
+- **After its close date a group holds nothing**, whatever its last figure was. A remainder is flagged on the
+  account and not carried in the totals.
+- **A group whose records begin inside a period opens it at zero**, so a period's change is always its end
+  less its opening. That is right for an account opened in the period, and overstates the change for one
+  whose records merely start late.
+- **An investment account is treated like any other**: its stated balances and the money moving in and out.
+  Holdings are not tracked.
+- **A history its transactions do not explain is flagged**: one that, worked back, goes well onto the wrong
+  side of zero for the account's type, which means rows are missing. The remedies are a balance from an old
+  statement or a later start date. Neither is filled in for the user, because a figure made up to fit would
+  hide the warning without making the history right.
 
 ## Transactions
 
