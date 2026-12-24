@@ -7,9 +7,10 @@ import { api } from '../lib/api.js'
 import { loadCategories, useCategories } from '../lib/useCategories.js'
 import { useTags } from '../lib/useTags.js'
 import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
+import { useViewLoad } from '../lib/useViewLoad.js'
 import { ownerKey, ownerLensAdmits } from '../lib/ownerLens.js'
 import { notifyAccountsChanged } from '../App.jsx'
-import { Button, LinkButton, SegmentedToggle, Spinner, Toggle, AppConfirmDialog, AppNoticeDialog, AppTextEntryDialog, FilterChip, IconButton, PencilGlyph, Tooltip, getTooltipSurfaceStyle } from '../components/ui.jsx'
+import { Button, LinkButton, LoadFailed, SegmentedToggle, Spinner, Toggle, AppConfirmDialog, AppNoticeDialog, AppTextEntryDialog, FilterChip, IconButton, PencilGlyph, Tooltip, getTooltipSurfaceStyle } from '../components/ui.jsx'
 import { useAccountDetailPanels } from '../components/accounts/useAccountDetailPanels.jsx'
 import SectionCard from '../components/SectionCard.jsx'
 import ConnectionsTab from '../components/connections/ConnectionsTab.jsx'
@@ -1631,7 +1632,6 @@ export default function Accounts() {
   const [tagsEditMode, setTagsEditMode] = useState(false)
   const [tagPickerAccountId, setTagPickerAccountId] = useState(null)
   const { categories } = useCategories()
-  const [loading, setLoading] = useState(true)
   // The row whose ⋯ menu is open, and the account whose removal is being decided.
   const [rowMenu, setRowMenu] = useState(null)
   // A nonce per account rather than a boolean: the row re-enters its name editor whenever this moves,
@@ -1798,15 +1798,18 @@ export default function Accounts() {
     }
   }
 
-  const loadData = () => {
-    setLoading(true)
-    Promise.all([api.getAccounts({ include_children: true }), api.getOwners(), loadCategories()])
-      .then(([a, o]) => {
-        setAccounts(prev => reconcileAccountOrder(prev, a))
-        setOwners(o)
-      })
-      .finally(() => setLoading(false))
-  }
+  // The accounts and owners are patched in place by the page's own edits, so the load writes them and
+  // settles to `true`.
+  const fetchData = useCallback(async () => {
+    const [a, o] = await Promise.all([api.getAccounts({ include_children: true }), api.getOwners(), loadCategories()])
+    setAccounts(prev => reconcileAccountOrder(prev, a))
+    setOwners(o)
+    return true
+  }, [])
+  const dataLoad = useViewLoad(fetchData, { view: 'Accounts' })
+  const { reload: loadData } = dataLoad
+  const loaded = dataLoad.data === true
+  const loading = dataLoad.loading || (!loaded && !dataLoad.error)
 
   async function reloadAccounts() {
     const rows = await api.getAccounts({ include_children: true })
@@ -1854,7 +1857,6 @@ export default function Accounts() {
     onAccountTagCreated: handleAccountTagCreated,
   }
 
-  useEffect(() => { loadData() }, [])
 
   const { openAccountDetail, panelsNode: accountDetailPanelsNode } = useAccountDetailPanels({
     accounts, categories, getInitialPosition: getAccountDetailInitialPosition,
@@ -1963,12 +1965,12 @@ export default function Accounts() {
   }
 
   useEffect(() => {
-    if (loading || !sortLoaded) return
+    if (loading || !loaded || !sortLoaded) return
     const seed = `${dbInstanceId || 'local'}:${userId || 'default'}`
     if (initialSortSeedRef.current === seed) return
     applyAccountSort(sortKey, sortDir)
     initialSortSeedRef.current = seed
-  }, [applyAccountSort, dbInstanceId, loading, sortDir, sortKey, sortLoaded, userId])
+  }, [applyAccountSort, dbInstanceId, loading, loaded, sortDir, sortKey, sortLoaded, userId])
 
   // A new account is open, so it is created where the open ones are listed.
   function openCreateAccount() {
@@ -2783,7 +2785,12 @@ export default function Accounts() {
         </div>
 
         <div data-browser-context-passthrough="true" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 32px 32px' }}>
-          {tab === 'accounts' && (
+          {tab !== 'connections' && dataLoad.error ? (
+            <div style={{ paddingTop: 16 }}>
+              <LoadFailed what={tab === 'owners' ? 'the owners' : 'the accounts'} onRetry={loadData} inline={loaded} />
+            </div>
+          ) : null}
+          {tab === 'accounts' && (loaded || !dataLoad.error) && (
             <>
               <div
                 onContextMenu={e => {
@@ -3164,7 +3171,7 @@ export default function Accounts() {
             </>
           )}
 
-          {tab === 'owners' && (
+          {tab === 'owners' && (loaded || !dataLoad.error) && (
             <OwnersPanel
               owners={owners}
               onCreateOwner={createOwner}

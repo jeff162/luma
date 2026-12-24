@@ -25,14 +25,18 @@
 
 import SplitButton from './SplitButton.jsx'
 
-export default function AttributeFilterControl({ attributes, value, active, onChange }) {
+// `loadFailed` with `onRetry`: the vocabulary did not arrive, so the menu offers to fetch it again rather
+// than reading as an empty list.
+export default function AttributeFilterControl({ attributes, loadFailed = false, onRetry, value, active, onChange }) {
   const options = attributes || []
   const selected = options.find(a => a.key === value) || null
   const on = active && !!selected
 
   // Picking always turns the filter on: reaching into the menu is itself the request to apply it, and
   // landing on a chosen-but-inert filter would read as the control having failed.
-  const menuItems = options.length === 0
+  const menuItems = loadFailed
+    ? [{ label: "Couldn't load the attributes. Retry", onClick: onRetry }]
+    : options.length === 0
     ? [{ label: 'None', disabled: true }]
     : options.map(attribute => ({
       key: attribute.key,

@@ -4,7 +4,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api.js'
 import { useCategories } from '../../lib/useCategories.js'
-import { AppDialog, AppNoticeDialog, Badge, Button, IconButton, Input, InsetPanel, Spinner, Toggle, Tooltip } from '../ui.jsx'
+import { AppDialog, AppNoticeDialog, Badge, Button, IconButton, Input, InsetPanel, LoadFailed, Spinner, Toggle, Tooltip } from '../ui.jsx'
+import { useViewLoad } from '../../lib/useViewLoad.js'
 import CategoryPicker from '../CategoryPicker.jsx'
 import AmazonAccountPicker from './AmazonAccountPicker.jsx'
 import AccountPicker, { AccountPickerRecall } from '../AccountPicker.jsx'
@@ -187,14 +188,17 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
   const [failure, setFailure] = useState(null)   // { title, description }
   const fileInputRef = useRef(null)
 
-  const loadAccounts = useCallback(
-    () => api.getAccounts({ include_children: true }).then(setAccounts).catch(() => { }),
-    [],
-  )
+  // Without the accounts the picker would offer to create an Amazon account that may already exist, so a
+  // failed read says so in its place.
+  const fetchAccounts = useCallback(async () => {
+    setAccounts(await api.getAccounts({ include_children: true }))
+    return true
+  }, [])
+  const accountsLoad = useViewLoad(fetchAccounts, { view: 'Amazon import (accounts)' })
+  const { reload: loadAccounts } = accountsLoad
   useEffect(() => {
-    loadAccounts()
     api.getAmazonFundingCategory().then(setFundingCategory).catch(() => { })
-  }, [loadAccounts])
+  }, [])
   // A file handed back from a watched folder starts from its source's account and rules setting.
   useEffect(() => {
     if (!sourceId) return
@@ -385,15 +389,19 @@ export function AmazonImportDialog({ files: droppedFiles, sourceId = null, onClo
 
         <FieldLabel htmlFor={ACCOUNT_FIELD_ID}>Import into account</FieldLabel>
         {/* The dialog body stretches its own children; inside a form cell the picker has to be told. */}
-        <AmazonAccountPicker
-          id={ACCOUNT_FIELD_ID}
-          accounts={amazonAccounts}
-          value={accountId}
-          onChange={setAccountId}
-          onCreated={loadAccounts}
-          onError={setError}
-          style={{ width: '100%', maxWidth: ACCOUNT_SELECT_WIDTH }}
-        />
+        {accountsLoad.error && !accountsLoad.data ? (
+          <LoadFailed what="the accounts" onRetry={loadAccounts} inline />
+        ) : (
+          <AmazonAccountPicker
+            id={ACCOUNT_FIELD_ID}
+            accounts={amazonAccounts}
+            value={accountId}
+            onChange={setAccountId}
+            onCreated={loadAccounts}
+            onError={setError}
+            style={{ width: '100%', maxWidth: ACCOUNT_SELECT_WIDTH }}
+          />
+        )}
 
         <FieldLabel top={2}>Category for matched card charges</FieldLabel>
         <div>

@@ -7,6 +7,7 @@ import { api } from '../lib/api.js'
 import { loadCategories, reloadCategories, useCategories } from '../lib/useCategories.js'
 import { txnMutations } from '../lib/txnMutations.js'
 import { useBusyIndicator } from '../lib/useBusyIndicator.js'
+import { useViewLoad } from '../lib/useViewLoad.js'
 import { isAmazonExportHeader } from '../lib/amazonDetect.js'
 import { PaypalStatementImportDialog } from '../components/importExport/PaypalStatementImportDialog.jsx'
 import { AmazonImportDialog } from '../components/importExport/AmazonImportDialog.jsx'
@@ -19,7 +20,7 @@ import {
   AppNoticeDialog,
   AppTextEntryDialog,
   OverlayBackdrop, LinkButton,
-  FloatingPanelHeader, IconButton, DialogActions,
+  FloatingPanelHeader, IconButton, DialogActions, LoadFailed, Spinner,
 } from '../components/ui.jsx'
 import { useImportedCategoryWorkspace } from '../contexts/ImportedCategoryWorkspaceContext.jsx'
 import { getImportedCategoryWorkCounts } from '../lib/importExport/importedCategoryWork.js'
@@ -213,7 +214,6 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
   // that load settles is held here and handled by the effect beside handleDrop once it does. Handling it
   // at once would run the whole detect-and-apply chain inside the render it was dropped into, whose lists
   // are still empty, and the file would silently take a temporary draft even though its source exists.
-  const [initialDataStatus, setInitialDataStatus] = useState('loading')
   const [filesAwaitingInitialData, setFilesAwaitingInitialData] = useState(null)
   const dropRef = useRef(null)
   const fileInputRef = useRef(null)
@@ -351,23 +351,40 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
   const [dateFormatLocked, setDateFormatLocked] = useState(false)
   const [decimalSeparatorLocked, setDecimalSeparatorLocked] = useState(false)
 
-  useEffect(() => {
-    Promise.all([
-      api.getImportProfiles(),
+  // The saved sources, the accounts and categories, and the import history. Each is patched in place by
+  // the page's own writes, so the loads write their lists and settle to `true`; the sources and the history
+  // are also read again on their own, after something elsewhere changed them.
+  const fetchProfiles = useCallback(async () => { setProfiles(await api.getImportProfiles()); return true }, [])
+  const profilesLoad = useViewLoad(fetchProfiles, { view: 'Import (data sources)' })
+  const fetchLookups = useCallback(async () => {
+    const [a] = await Promise.all([
       // include_children so a CSV value whose original account has been grouped under
       // another (e.g. "Northgate Checking 1234" attached to "Northgate") still appears for the
       // exact-name and stem-match lookups below — otherwise the prior mapping silently
       // disappears the moment the user groups accounts on the Accounts page.
       api.getAccounts({ include_children: true }),
       loadCategories(),
-      api.listBatches(),
-    ]).then(([p, a, , b]) => {
-      setProfiles(p)
-      setAccounts(a)
-      setBatches(b)
-      setInitialDataStatus('ready')
-    }).catch(() => setInitialDataStatus('failed'))
+    ])
+    setAccounts(a)
+    return true
   }, [])
+  const lookupsLoad = useViewLoad(fetchLookups, { view: 'Import (accounts and categories)' })
+  const fetchBatches = useCallback(async () => { setBatches(await api.listBatches()); return true }, [])
+  const batchesLoad = useViewLoad(fetchBatches, { view: 'Import (history)' })
+  const { reload: reloadProfiles } = profilesLoad
+  const { reload: reloadBatches } = batchesLoad
+  const initialLoads = [profilesLoad, lookupsLoad, batchesLoad]
+  const initialDataStatus = initialLoads.every(load => load.data) ? 'ready'
+    : initialLoads.some(load => load.error && !load.data) ? 'failed' : 'loading'
+  const initialBusy = initialLoads.some(load => load.busy)
+  // The data sources tab shows all three; the history needs the sources its cards are grouped under.
+  const retryFailed = loads => { for (const load of loads) if (load.error) load.reload() }
+  const sourcesLoadFailed = initialLoads.some(load => load.error)
+  const retrySources = () => retryFailed(initialLoads)
+  const historyLoads = [profilesLoad, batchesLoad]
+  const historyLoaded = historyLoads.every(load => load.data)
+  const historyLoadFailed = historyLoads.some(load => load.error)
+  const retryHistory = () => retryFailed(historyLoads)
 
   useEffect(() => {
     setManualDraftRecord(loadSavedImportDraftRecord(dbInstanceId, preferenceSubjectId))
@@ -449,16 +466,16 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
   const viewerVersion = unifiedDuplicatesViewer.viewer?.data?.version || 0
   useEffect(() => {
     if (viewerVersion === 0) return
-    api.listBatches().then(setBatches).catch(() => { })
-  }, [viewerVersion])
+    reloadBatches()
+  }, [viewerVersion, reloadBatches])
 
   // Same idea for the reconciliation reports: resolving items there changes a batch's "N to resolve"
   // count (recomputed in listBatches), so refresh the data-sources cards when a report loads.
   const reconVersion = reconciliationViewer.viewer?.data?.version || 0
   useEffect(() => {
     if (reconVersion === 0) return
-    api.listBatches().then(setBatches).catch(() => { })
-  }, [reconVersion])
+    reloadBatches()
+  }, [reconVersion, reloadBatches])
 
   // And when a sync run ends, wherever it was started: a sync writes onto this page's connection cards and
   // moves their "Last synced", and a history loaded before it finished would otherwise go on showing the
@@ -469,16 +486,14 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
   useEffect(() => {
     if (runsFinished === handledRunsRef.current) return
     handledRunsRef.current = runsFinished
-    api.listBatches().then(setBatches).catch(() => { })
-  }, [runsFinished])
-  // For a change to the cards that no sync run reports (a connection's synced transactions removed).
-  const refreshBatches = useCallback(() => api.listBatches().then(setBatches).catch(() => { }), [])
+    reloadBatches()
+  }, [runsFinished, reloadBatches])
   // A connection renamed from its history heading: the cards and every connection listing re-read, so the
   // new name reaches the connections card above as well. A failure stays with the editor.
   const renameConnection = useCallback(async (connectionId, name) => {
     await api.setConnectionNickname(connectionId, name)
-    await Promise.all([refreshBatches(), refreshConnections()])
-  }, [refreshBatches, refreshConnections])
+    await Promise.all([reloadBatches(), refreshConnections()])
+  }, [reloadBatches, refreshConnections])
 
   // Choosing a source (explicitly from the picker, or resolved by auto-detect) settles the upload
   // screen back to the drop zone with that source applied.
@@ -2222,10 +2237,10 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
         if (hadPriorManualBatch) next['unknown-source'] = true
         return next
       })
-      api.listBatches().then(setBatches)
+      reloadBatches()
       // Refresh profiles too, so a data source the import just auto-created (the PayPal source) is known
       // and its header renders immediately instead of only after navigating away and back.
-      api.getImportProfiles().then(setProfiles).catch(() => { })
+      reloadProfiles()
       // The import has landed whatever happens here, so a failure is told after it rather than as its own.
       const profileSaveFailure = selectedProfile
         ? await autoSaveProfile(refreshedAccounts).then(() => null, error => error)
@@ -2441,7 +2456,7 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
     try {
       await api.updateImportProfile(profileId, { name: nextValue })
     } catch (error) {
-      api.getImportProfiles().then(setProfiles)
+      reloadProfiles()
       setNoticeDialog({
         title: 'Could not rename the data source',
         description: error?.message || 'Please try again.',
@@ -3217,7 +3232,7 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
             batches={batches}
             onShowHistory={onShowHistory}
             onShowConnections={onShowConnections}
-            onChanged={refreshBatches}
+            onChanged={reloadBatches}
           />
         </div>
       )}
@@ -3229,8 +3244,8 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
       {view === 'import' && (
         <WatchedFoldersPanel
           onOpenFile={(file, profileId) => handleFile(file, { sourceIdOverride: profileId })}
-          onImported={() => api.listBatches().then(setBatches).catch(() => { })}
-          onSourcesChanged={() => api.getImportProfiles().then(setProfiles).catch(() => { })}
+          onImported={reloadBatches}
+          onSourcesChanged={reloadProfiles}
         />
       )}
 
@@ -3917,20 +3932,29 @@ function ImportTab({ view, historyFocus, onShowHistory, onShowImport, onShowConn
             <FeatureExplainer topic="unknown-data-source" placement="bottom-left" />
             <div style={{ fontSize: 16, fontWeight: 600 }}>Data sources</div>
           </div>
-          <Card style={{ padding: 0, overflow: 'visible', width: '100%' }}>
-            <ImportProfilesManager
-              embedded
-              hostData={managerHostData}
-              onDataChange={handleManagerDataChange}
-              onProfileCreated={handleManagerProfileCreated}
-              onReviewMoneyMovement={reviewMoneyMovementForProfile}
-              systemRows={<AmazonSourcesSection batches={batches} />}
-            />
-          </Card>
+          {sourcesLoadFailed ? (
+            <LoadFailed what="data sources" onRetry={retrySources} inline={initialDataStatus === 'ready'} />
+          ) : null}
+          {initialDataStatus === 'ready' ? (
+            <Card style={{ padding: 0, overflow: 'visible', width: '100%' }}>
+              <ImportProfilesManager
+                embedded
+                hostData={managerHostData}
+                onDataChange={handleManagerDataChange}
+                onProfileCreated={handleManagerProfileCreated}
+                onReviewMoneyMovement={reviewMoneyMovementForProfile}
+                systemRows={<AmazonSourcesSection batches={batches} />}
+              />
+            </Card>
+          ) : !sourcesLoadFailed && initialBusy ? <Spinner /> : null}
         </>
       )}
 
-      {view === 'import' && (
+      {view === 'import' && historyLoadFailed ? (
+        <LoadFailed what="the import history" onRetry={retryHistory} inline={historyLoaded} />
+      ) : null}
+      {view === 'import' && !historyLoaded && !historyLoadFailed && initialBusy ? <Spinner /> : null}
+      {view === 'import' && historyLoaded && (
         <ImportHistorySection
           dataSourceRows={dataSourceRows}
           profiles={profiles}

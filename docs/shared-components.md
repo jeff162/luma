@@ -13,6 +13,7 @@ header comment of its own file. Paths are under `frontend/src/`.
 | `selectionsToParams` / `amountFilterParams` | Turning the filter chips and the amount filter into API parameters. A new filter axis is one row in `FILTER_FACETS` and one in the backend registry (`data-model.md` → *One facet registry, both halves*). | `lib/filterParams.js` |
 | `useOwnerLens` + `ownerLensAdmits` | Narrowing a scoped page to the owner lens: spread its `params` into a transaction read, or filter a list held whole by what each item reaches. | `lib/OwnerLensContext.jsx`, `lib/ownerLens.js` |
 | `AttributeFilterControl` | A toolbar control that narrows a transaction list to one kind of transaction. | `components/AttributeFilterControl.jsx` |
+| `useFilterAttributes` | The attribute vocabulary a filter offers (the ledger's quick filter, the filter bar's Attributes tab). | `lib/useFilterAttributes.js` |
 | `SearchInput` | The search box of a page or panel. In a row of buttons, `size` set to the buttons' size (`regular`, `compact`) matches their height; `getFormControlStyle` takes the same two sizes for a select. | `components/ui.jsx` |
 | `HighlightedText` / `MatchExcerpt` | Highlighting a search match: a term in a string, or a passage the server marked up. | `components/ui.jsx` |
 
@@ -76,7 +77,7 @@ header comment of its own file. Paths are under `frontend/src/`.
 
 | Use | For | Where |
 | --- | --- | --- |
-| `DetailTrendSection` | The monthly trend chart at the top of a detail panel, with its loading and empty states. | `components/detailShared.jsx` |
+| `DetailTrendSection` + `useDetailTrend` | The monthly trend chart at the top of a detail panel, with its loading, failed and empty states, and the load behind it. | `components/detailShared.jsx` |
 | `PanningChartFrame` | A bar chart that may be wider than its card. | `components/PanningChartFrame.jsx` |
 | `PanningChartTooltip` | The tooltip of a chart inside a scrolling element, because Recharts places its own against the whole canvas. | `components/PanningChartTooltip.jsx` |
 | `TrendPlot` | The history chart under a Dashboard Single-period report: one bar per bucket, a value axis that stays put while the plot pans, the selected period highlighted, a click picking a bucket. | `components/TrendPlot.jsx` |
@@ -132,7 +133,7 @@ header comment of its own file. Paths are under `frontend/src/`.
 
 | Use | For | Where |
 | --- | --- | --- |
-| `useViewLoad` + `LoadFailed` | What a view fetches to show: its own loading state, the newest load winning, one quiet retry, and a failure noted in the server log and offered as Retry. On the Dashboard's modes and Balances. | `lib/useViewLoad.js`, `components/ui.jsx` |
+| `useViewLoad` + `LoadFailed` | What a view fetches to show: its own loading state, the newest load winning, one quiet retry, and a failure noted in the server log and offered as Retry. | `lib/useViewLoad.js`, `components/ui.jsx` |
 | `useBusyIndicator` | Any label, spinner or skeleton driven by a `loading` flag. | `lib/useBusyIndicator.js` |
 | `StaleWhileRefreshing` | Content kept on screen through a reload that would otherwise look current. | `components/ui.jsx` |
 | `UndoToast` | The timed Undo offered after a reversible action. Raised from a dialog, pass `zIndex`, because the default sits below `AppDialog`. | `components/CategoryTreePrimitives.jsx` |

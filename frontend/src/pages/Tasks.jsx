@@ -6,7 +6,8 @@ import { Link } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useFilters } from '../lib/FilterContext.jsx'
 import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
-import { AppNoticeDialog, Card, PageHeader, Spinner, Button } from '../components/ui.jsx'
+import { AppNoticeDialog, Card, LoadFailed, PageHeader, Spinner, Button } from '../components/ui.jsx'
+import { useViewLoad } from '../lib/useViewLoad.js'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
 import { UndoToast } from '../components/CategoryTreePrimitives.jsx'
 import CornerTab from '../components/CornerTab.jsx'
@@ -217,7 +218,6 @@ function DismissedSection({ dismissed, onRestore, onDismiss }) {
 
 export default function Tasks() {
   const [result, setResult] = useState(null)
-  const [loading, setLoading] = useState(true)
   // The last dismissal or mute, for the toast: { title, description, task }.
   const [undo, setUndo] = useState(null)
   const [actionNotice, setActionNotice] = useState(null)   // { title, description } of an action that failed
@@ -229,44 +229,44 @@ export default function Tasks() {
   const visitRecorded = useRef(false)
   const params = useMemo(() => ({ ...ownerLensParams, since }), [ownerLensParams, since])
 
-  useEffect(() => {
-    let cancelled = false
-    function fetchTasks() {
-      api.getTasks(params).then(r => {
-        if (cancelled) return
-        setResult(r)
-        setLoading(false)
-        if (!visitRecorded.current) {
-          visitRecorded.current = true
-          setSince(r?.visited_at || null)
-          // eslint-disable-next-line luma/no-silent-write-failure -- a missed visit only leaves tasks marked new
-          api.markTasksVisited().catch(() => { })
-        }
-      })
-    }
-    fetchTasks()
-    // Re-fetch when work elsewhere (categorizing transactions, etc.) resolves task items,
-    // so the per-task counts shown here stay current without a manual reload. Every successful
-    // mutation emits `luma:data-mutated` from the api layer (see `signalDataMutated`).
-    window.addEventListener('luma:data-mutated', fetchTasks)
-    return () => {
-      cancelled = true
-      window.removeEventListener('luma:data-mutated', fetchTasks)
+  // The list has two writers, a read and an action's answer, so each takes a ticket and only the newest
+  // may set it: a read that was already in flight when an action answered would put back the old list.
+  const resultTicketRef = useRef(0)
+  const loadTasks = useCallback(async () => {
+    const ticket = ++resultTicketRef.current
+    const r = await api.getTasks(params)
+    if (ticket !== resultTicketRef.current) return
+    setResult(r)
+    if (!visitRecorded.current) {
+      visitRecorded.current = true
+      setSince(r?.visited_at || null)
+      // eslint-disable-next-line luma/no-silent-write-failure -- a missed visit only leaves tasks marked new
+      api.markTasksVisited().catch(() => { })
     }
   }, [params])
+  const { busy, error: loadError, reload } = useViewLoad(loadTasks, { view: 'Tasks' })
+  // Re-fetch when work elsewhere (categorizing transactions, etc.) resolves task items, so the per-task
+  // counts shown here stay current without a manual reload. Every successful mutation emits
+  // `luma:data-mutated` from the api layer (see `signalDataMutated`).
+  useEffect(() => {
+    window.addEventListener('luma:data-mutated', reload)
+    return () => window.removeEventListener('luma:data-mutated', reload)
+  }, [reload])
 
   // Every call returns the recomputed list, so the page never has to guess what dismissing changed. A
   // failure re-reads it, because the usual cause is a task that something else has since resolved.
   const runAction = useCallback(async (failureTitle, request, nextUndo = null) => {
     setUndo(null)
+    const ticket = ++resultTicketRef.current
     try {
-      setResult(await request())
+      const next = await request()
+      if (ticket === resultTicketRef.current) setResult(next)
       setUndo(nextUndo)
     } catch (err) {
       setActionNotice({ title: failureTitle, description: err?.message || 'Something went wrong.' })
-      api.getTasks(params).then(setResult).catch(() => { })
+      reload()
     }
-  }, [params])
+  }, [reload])
 
   const restore = useCallback(task => runAction(
     `Could not restore "${task.title}"`,
@@ -300,9 +300,10 @@ export default function Tasks() {
         </div>
       </div>
       <div data-browser-context-passthrough="true" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 32px 32px' }}>
-        {loading ? (
-          <Spinner />
-        ) : result?.tasks?.length === 0 ? (
+        {result && loadError ? <LoadFailed what="tasks" onRetry={reload} inline /> : null}
+        {!result ? (
+          loadError ? <LoadFailed what="tasks" onRetry={reload} /> : busy ? <Spinner /> : null
+        ) : result.tasks?.length === 0 ? (
           // Keep the empty state intentionally quiet so this page feels like an inbox:
           // visual urgency comes from the tasks themselves, not from "all clear."
           <Card

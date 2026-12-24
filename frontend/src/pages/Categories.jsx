@@ -7,10 +7,11 @@ import { api } from '../lib/api.js'
 import { reloadCategories } from '../lib/useCategories.js'
 import { summarizeBulkOutcome } from '../lib/bulkRequestOutcome.js'
 import { useTags } from '../lib/useTags.js'
-import { PageHeader, Spinner, EmptyState, CategoryMarker, Button, AppConfirmDialog, AppNoticeDialog, Tooltip, RefreshButton, SearchInput, FilterChip, IconButton, TOUCH_GRIP_WIDTH, TouchResizeMark } from '../components/ui.jsx'
+import { PageHeader, Spinner, EmptyState, LoadFailed, CategoryMarker, Button, AppConfirmDialog, AppNoticeDialog, Tooltip, RefreshButton, SearchInput, FilterChip, IconButton, TOUCH_GRIP_WIDTH, TouchResizeMark } from '../components/ui.jsx'
 import { useCoarsePointer } from '../lib/deviceLayout.js'
 import { useBulkTransactionEditing, BulkEditChrome } from '../lib/useBulkTransactionEditing.jsx'
 import { useBusyIndicator, PAINT_GATE_DELAY_MS } from '../lib/useBusyIndicator.js'
+import { useViewLoad } from '../lib/useViewLoad.js'
 import CategoryDetail from '../components/CategoryDetail.jsx'
 import CategoryPicker from '../components/CategoryPicker.jsx'
 import {
@@ -547,15 +548,17 @@ export default function Categories() {
     setSelectedCategoryIds(prev => prev.filter(id => nextFlat.some(cat => cat.id === id && cat.parent_id)))
   }, [])
 
-  useEffect(() => { loadCategories() }, [loadCategories])
+  const fetchCategories = useCallback(() => loadCategories(), [loadCategories])
+  const categoriesLoad = useViewLoad(fetchCategories, { view: 'Categories' })
+  const { reload: reloadTree } = categoriesLoad
+  const loadFailed = !!categoriesLoad.error
 
   // The Group Imported Categories workspace is App-level and may apply from its own floating surface;
   // refresh the tree when it (or any category mutation) fans out a change so groups appear immediately.
   useEffect(() => {
-    function onCategoriesChanged() { loadCategories() }
-    window.addEventListener('luma:categories-changed', onCategoriesChanged)
-    return () => window.removeEventListener('luma:categories-changed', onCategoriesChanged)
-  }, [loadCategories])
+    window.addEventListener('luma:categories-changed', reloadTree)
+    return () => window.removeEventListener('luma:categories-changed', reloadTree)
+  }, [reloadTree])
   useEscapeAction(event => {
     // Escape unwinds the most specific transient UI first so keyboard users can
     // back out one layer at a time instead of losing the whole tree context at once.
@@ -1556,7 +1559,7 @@ export default function Categories() {
   // Paint gate: the first load decides the header's actions and the whole tree, so painting before it
   // lands shows a page that rearranges itself. A load that runs long still paints, on its loading state.
   const loadSlow = useBusyIndicator(loading, { delayMs: PAINT_GATE_DELAY_MS })
-  if (loading && !loadSlow) return null
+  if (loading && !loadSlow && !loadFailed) return null
 
   return (
     <div data-browser-context-passthrough="true" style={{ padding: 32, display: 'flex', flexDirection: 'column', height: '100%', boxSizing: 'border-box' }}>
@@ -1661,7 +1664,8 @@ export default function Categories() {
                   </Button>
                 </div>
               ) : null}
-              {loading ? <Spinner /> : ['income', 'expense'].map(sectionType => {
+              {loadFailed ? <LoadFailed what="the categories" onRetry={reloadTree} inline={!loading} /> : null}
+              {loading ? (loadFailed ? null : <Spinner />) : ['income', 'expense'].map(sectionType => {
                 const sectionGroups = groupsBySection[sectionType]
                 const sectionMeta = SECTION_META[sectionType]
                 const showSectionForm =

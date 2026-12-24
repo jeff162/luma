@@ -9,28 +9,27 @@
  * revert them. App-managed (money-movement) rules are excluded server-side, so none appear here.
  */
 
-import { useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { api } from '../lib/api.js'
-import { Button, Spinner } from './ui.jsx'
+import { useViewLoad } from '../lib/useViewLoad.js'
+import { Button, LoadFailed, Spinner } from './ui.jsx'
 import FloatingDialog from './FloatingDialog.jsx'
 import RuleSummary from './RuleSummary.jsx'
 import { formatDate } from '../lib/utils.js'
 
 export default function RuleCleanupDialog({ before, windowLabel, onClose, onDone }) {
-  const [candidates, setCandidates] = useState(null)
   const [selected, setSelected] = useState(() => new Set())
   const [reconcile, setReconcile] = useState(false)
   const [working, setWorking] = useState(false)
 
-  useEffect(() => {
-    let live = true
-    api.getRuleCleanupCandidates(before).then(res => {
-      if (!live) return
-      setCandidates(res.rules)
-      setSelected(new Set(res.rules.map(r => r.id))) // pre-select all for removal
-    }).catch(() => { if (live) setCandidates([]) })
-    return () => { live = false }
+  const fetchCandidates = useCallback(async () => {
+    const { rules } = await api.getRuleCleanupCandidates(before)
+    setSelected(new Set(rules.map(r => r.id))) // pre-select all for removal
+    return { before, rules }
   }, [before])
+  const candidatesLoad = useViewLoad(fetchCandidates, { view: 'Clean up unused rules' })
+  const candidates = candidatesLoad.data?.before === before ? candidatesLoad.data.rules : null
+  const loadFailed = candidates == null && !!candidatesLoad.error
 
   function toggle(id) {
     setSelected(prev => {
@@ -59,7 +58,7 @@ export default function RuleCleanupDialog({ before, windowLabel, onClose, onDone
     <FloatingDialog
       panelKey="ui.ruleCleanup.panel"
       title="Clean up unused rules"
-      description={candidates == null
+      description={loadFailed ? null : candidates == null
         ? 'Finding rules…'
         : total === 0
           ? `No rules have gone unused for ${windowLabel}.`
@@ -91,7 +90,9 @@ export default function RuleCleanupDialog({ before, windowLabel, onClose, onDone
         </>
       )}
     >
-          {candidates == null ? (
+          {loadFailed ? (
+            <LoadFailed what="the unused rules" onRetry={candidatesLoad.reload} />
+          ) : candidates == null ? (
             <div style={{ padding: 24 }}><Spinner /></div>
           ) : total === 0 ? null : (
             candidates.map(rule => {

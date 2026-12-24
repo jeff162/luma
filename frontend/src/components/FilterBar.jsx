@@ -8,7 +8,7 @@
  * beside Clear all names the filters in force as a new one.
  */
 
-import { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { format, startOfMonth } from 'date-fns'
 import { useFilters } from '../lib/FilterContext.jsx'
@@ -18,6 +18,7 @@ import { useTags } from '../lib/useTags.js'
 import { EMPTY_AMOUNT_FILTER, amountFilterIsActive } from '../lib/filterParams.js'
 import {
   AppConfirmDialog, AppNoticeDialog, AppTextEntryDialog, Button, CategoryMarker, FilterChip as ToggleChip, IconButton, LinkButton,
+  LoadFailed,
 } from './ui.jsx'
 import { ActionMenu, ActionMenuButton } from './ActionMenu.jsx'
 import { useUserPreference } from '../lib/UserPreferencesContext.jsx'
@@ -34,12 +35,15 @@ import { useAnchoredPopup } from '../lib/anchoredPopup.js'
 import { TagGlyph } from './TagUi.jsx'
 import { ACCOUNT_TYPES, ACCOUNT_TYPE_LABEL } from '../lib/accountTypes.js'
 import { formatDateRange } from '../lib/utils.js'
+import { useViewLoad } from '../lib/useViewLoad.js'
+import { useFilterAttributes } from '../lib/useFilterAttributes.js'
 import { DATE_PRESETS, datePresetFilter } from '../lib/datePresets.js'
 import {
   accountSelection, attributeSelection, categorySelection, groupSelection, ownerSelection, tagSelection,
 } from '../lib/filterSelections.js'
 
 const fmt = d => format(d, 'yyyy-MM-dd')
+const NO_ROWS = []
 const today = new Date()
 
 function dateLabel(date) {
@@ -236,25 +240,25 @@ function FilterPopover({ onClose }) {
   const { lens } = useOwnerLens()
   const [tab, setTab] = useState('accounts')
   const { categories } = useCategories()
-  const [allAccounts, setAccounts] = useState([])
-  const [allOwners, setOwners] = useState([])
+  // The accounts and owners the tabs offer, read each time the popover opens.
+  const fetchPartyLists = useCallback(async () => {
+    const [accounts, owners] = await Promise.all([api.getAccounts(), api.getOwners()])
+    return { accounts, owners }
+  }, [])
+  const partyLoad = useViewLoad(fetchPartyLists, { view: 'Filter (accounts and owners)' })
+  const allAccounts = partyLoad.data?.accounts ?? NO_ROWS
+  const allOwners = partyLoad.data?.owners ?? NO_ROWS
   // Under the owner lens, only what it shows is offered: a chip for an owner outside it, or for an
   // account one of them holds, would select nothing, since the lens ANDs with the chips.
   const owners = useMemo(() => allOwners.filter(o => ownerLensAdmits([o.id], lens)), [allOwners, lens])
   const accounts = useMemo(() => allAccounts.filter(a => ownerLensAdmits([ownerKey(a.owner_id)], lens)), [allAccounts, lens])
   const { tags } = useTags()
-  const [attributes, setAttributes] = useState([])
+  const { attributes, loadFailed: attributesFailed, retry: retryAttributes } = useFilterAttributes('Filter (attributes)')
   const [payeeSearch, setPayeeSearch] = useState('')
   const [payeeSuggestions, setPayeeSuggestions] = useState([])
   // Category tree UI state (the merged Groups+Categories tab): per-group collapse + a type-to-filter box.
   const [catSearch, setCatSearch] = useState('')
   const [expandedGroups, setExpandedGroups] = useState(() => new Set())
-
-  useEffect(() => {
-    api.getAccounts().then(setAccounts)
-    api.getOwners().then(setOwners)
-    api.getFilterAttributes().then(setAttributes)
-  }, [])
 
   useEffect(() => {
     const fragment = payeeSearch.trim()
@@ -414,6 +418,11 @@ function FilterPopover({ onClose }) {
 
         {/* Accounts under their type. A type heading selects every account of that type, including
           one added later, which picking its accounts one by one does not. */}
+        {(tab === 'accounts' || tab === 'owners') && partyLoad.error && !partyLoad.data ? (
+          <div style={{ padding: '12px 16px 0' }}>
+            <LoadFailed what={tab === 'accounts' ? 'the accounts' : 'the owners'} onRetry={partyLoad.reload} inline />
+          </div>
+        ) : null}
         {tab === 'accounts' && accountsByType.map(({ type, label, members }) => {
           const typeSel = type == null ? null : accountTypeSelection(type, label)
           const typeIncluded = typeSel ? isIncluded(typeSel.id) : false
@@ -515,7 +524,7 @@ function FilterPopover({ onClose }) {
           )
         })()}
 
-        {tab === 'owners' && (
+        {tab === 'owners' && partyLoad.data && (
           owners.length === 0 ? (
             <div style={{ padding: '12px 16px', fontSize: 13, color: 'var(--muted)' }}>
               No owners defined — add them on the Accounts page.
@@ -595,7 +604,12 @@ function FilterPopover({ onClose }) {
           </div>
         )}
 
-        {tab === 'attributes' && (
+        {tab === 'attributes' && attributesFailed ? (
+          <div style={{ padding: '12px 16px 0' }}>
+            <LoadFailed what="the attributes" onRetry={retryAttributes} inline />
+          </div>
+        ) : null}
+        {tab === 'attributes' && !attributesFailed && (
           attributes.length === 0 ? (
             <div style={{ padding: '12px 16px', fontSize: 13, color: 'var(--muted)' }}>None.</div>
           ) : (

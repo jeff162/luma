@@ -10,51 +10,44 @@
  * ({ mode: 'delete', reconciled }, where `reconciled` means the rule's transactions were re-evaluated).
  */
 
-import { useState, useEffect } from 'react'
+import { useCallback, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useBusyIndicator, PAINT_GATE_DELAY_MS } from '../lib/useBusyIndicator.js'
 import { api } from '../lib/api.js'
 import { loadCategories, useCategories } from '../lib/useCategories.js'
 import { RULE_NOT_APPLIED_TITLE, txnMutations } from '../lib/txnMutations.js'
 import RuleForm, { ruleFormInitialValues } from './RuleForm.jsx'
-import { AppNoticeDialog, Button } from './ui.jsx'
+import { AppNoticeDialog, Button, LoadFailed } from './ui.jsx'
+import { useViewLoad } from '../lib/useViewLoad.js'
 import FloatingDialog from './FloatingDialog.jsx'
 import RuleDeleteButton from './RuleDeleteButton.jsx'
 
+const NO_ROWS = []
+
 export default function RuleActionModal({ state, onClose, onSaved }) {
   const { categories } = useCategories()
-  const [owners, setOwners] = useState([])
-  const [accounts, setAccounts] = useState([])
-  const [rule, setRule] = useState(null)
-  const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   // A save that collided with another rule on the same matcher, awaiting confirm to merge.
   const [pendingMerge, setPendingMerge] = useState(null)
   // Set when the rule was saved but applying it failed: { reason, info }, `info` being what `onSaved` is owed.
   const [applyFailure, setApplyFailure] = useState(null)
 
-  useEffect(() => {
-    if (!state) return
-    let cancelled = false
-    async function loadModalData() {
-      try {
-        const [, own, acc, rules] = await Promise.all([
-          loadCategories(),
-          api.getOwners(),
-          api.getAccounts(),
-          state.mode === 'edit' ? api.getRules() : Promise.resolve([]),
-        ])
-        if (cancelled) return
-        setOwners(own)
-        setAccounts(acc)
-        setRule(state.mode === 'edit' ? rules.find(item => item.id === state.ruleId) || null : null)
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    loadModalData()
-    return () => { cancelled = true }
+  // What the form needs, read for the `state` it was opened with and shown only under it.
+  const loadModalData = useCallback(async () => {
+    const [, owners, accounts, rules] = await Promise.all([
+      loadCategories(),
+      api.getOwners(),
+      api.getAccounts(),
+      state.mode === 'edit' ? api.getRules() : Promise.resolve([]),
+    ])
+    const rule = state.mode === 'edit' ? rules.find(item => item.id === state.ruleId) || null : null
+    return { state, owners, accounts, rule }
   }, [state])
+  const modalLoad = useViewLoad(loadModalData, { active: !!state, view: 'Rule editor' })
+  const loaded = modalLoad.data?.state === state ? modalLoad.data : null
+  const { owners = NO_ROWS, accounts = NO_ROWS, rule = null } = loaded || {}
+  const loadFailed = !!state && !loaded && !!modalLoad.error
+  const loading = !!state && !loaded && !loadFailed
 
   // Whether the load has run long enough that opening on a loading state beats showing nothing. See
   // the paint gate below, and `useBusyIndicator`.
@@ -181,7 +174,7 @@ export default function RuleActionModal({ state, onClose, onSaved }) {
   // split editor and the row menu make: the wait is bounded at the app's usual ~150ms, past which the
   // panel opens on its loading state, because a control that appears to do nothing is the worse
   // failure. Placed here rather than beside the other early return because it reads `initialValues`.
-  if ((loading || !initialValues) && !loadSlow) return null
+  if ((loading || (!loadFailed && !initialValues)) && !loadSlow) return null
 
   const title = state.mode === 'edit'
     ? (rule?.is_recurring ? 'Edit recurring rule' : 'Edit matching rule')
@@ -216,7 +209,9 @@ export default function RuleActionModal({ state, onClose, onSaved }) {
         </div>
       ) : null}
     >
-          {loading || !initialValues ? (
+          {loadFailed ? (
+            <LoadFailed what={state.mode === 'edit' ? 'the rule' : 'the rule editor'} onRetry={modalLoad.reload} />
+          ) : loading || !initialValues ? (
             <div style={{ padding: 40, textAlign: 'center', color: 'var(--muted)' }}>
               {state.mode === 'edit' ? 'Loading rule…' : 'Loading…'}
             </div>

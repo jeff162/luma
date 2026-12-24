@@ -45,6 +45,7 @@ import { DetailPanelShell, useDetailPanelChrome, usePagedTransactions } from './
 import ImportBatchNotImported from './importExport/ImportBatchNotImported.jsx'
 import { summarizeImportOutcome } from '../lib/importExport/importOutcome.js'
 import { formatDateRange } from '../lib/utils.js'
+import { useFilterAttributes } from '../lib/useFilterAttributes.js'
 
 const IMPORT_BATCH_DETAIL_TABLE_PREF_KEY = 'ui.importBatchDetail.transactions.columns'
 
@@ -128,10 +129,7 @@ export default function ImportBatchDetail({
     setAttributeFilter({ attribute: seedAttribute, active: seedActive })
   }, [seedAttribute, seedActive])
   // Fetched, as on the Transactions page, so the two cannot drift in keys or labels.
-  const [filterAttributes, setFilterAttributes] = useState([])
-  useEffect(() => {
-    api.getFilterAttributes().then(setFilterAttributes).catch(() => { })
-  }, [])
+  const { attributes: filterAttributes, loadFailed: attributesFailed, retry: retryAttributes } = useFilterAttributes('Import report (attributes)')
   const activeAttribute = attributeFilter.active ? attributeFilter.attribute : null
   const activeAttributeLabel = activeAttribute
     ? filterAttributes.find(attribute => attribute.key === activeAttribute)?.label || null
@@ -349,6 +347,8 @@ export default function ImportBatchDetail({
             />
             <AttributeFilterControl
               attributes={filterAttributes}
+              loadFailed={attributesFailed}
+              onRetry={retryAttributes}
               value={attributeFilter.attribute}
               active={attributeFilter.active}
               onChange={setAttributeFilter}

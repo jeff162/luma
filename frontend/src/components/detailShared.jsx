@@ -31,13 +31,14 @@ import { CLICKABLE_CHART_EVENTS } from '../lib/chartInteraction.js'
 import { monthLabel } from '../lib/utils.js'
 import { useDeviceLayoutPreference, useOptionalUserPreference } from '../lib/UserPreferencesContext.jsx'
 import { formatSignedAxisTick, formatSignedMoneyAmount } from '../lib/moneyDisplay.js'
-import { DialogActions, getFloatingPanelSurfaceStyle, getFloatingPanelHeaderBackground, IconButton, SegmentedToggle, Spinner } from './ui.jsx'
+import { DialogActions, getFloatingPanelSurfaceStyle, getFloatingPanelHeaderBackground, IconButton, LoadFailed, SegmentedToggle, Spinner } from './ui.jsx'
 import { usePanelStackSlot } from '../contexts/PanelStackContext.jsx'
 import { isEditableTarget, useEscapeAction } from '../lib/uiInteractions.js'
 import { preventPressDefaults, trackPointer } from '../lib/pointerDrag.js'
 import { downloadMatchingTransactions, walkTransactionPages } from '../lib/allMatchingTransactions.js'
 import { leadingRows } from '../lib/rowSlots.js'
 import { usePagedRowSlots } from '../lib/usePagedRowSlots.js'
+import { useViewLoad } from '../lib/useViewLoad.js'
 import { useScrollContainment } from '../lib/scrollContainment.js'
 import { placeAboveKeyboard, useVisibleViewport, visibleLayerBox } from '../lib/visibleViewport.js'
 import { cssPoint, cssRect, cssScreenWidth, cssViewport, vh, vw } from '../lib/displaySize.js'
@@ -669,9 +670,31 @@ function CustomTooltip({ active, payload, label }) {
   )
 }
 
+// The monthly trend a drill panel opens with. `fetchTrend` changes identity with what it reads (the
+// account, category or payee, and the window), and a series is shown only under the fetch that read it,
+// since the panel's heading names the subject on screen now. `onLoaded(rows)` picks the month to show.
+export function useDetailTrend(fetchTrend, { active = true, view, onLoaded }) {
+  const load = useCallback(async () => ({ source: fetchTrend, rows: await fetchTrend() }), [fetchTrend])
+  const { data, error, reload } = useViewLoad(load, { active, view })
+  const current = data?.source === fetchTrend ? data : null
+  const onLoadedRef = useRef(onLoaded)
+  onLoadedRef.current = onLoaded
+  useEffect(() => {
+    if (current) onLoadedRef.current?.(current.rows)
+  }, [current])
+  return {
+    trend: current?.rows || NO_TREND,
+    loading: active && !current && !error,
+    failed: active && !!error,
+    retry: reload,
+  }
+}
+const NO_TREND = []
+
 // The trend block a drill panel opens with: a spinner on the first load, a line saying the scope has no
 // history, or the chart.
-export function DetailTrendSection({ loading, trend, emptyMessage, selectedMonth, onSelectMonth, isMonthActive = null }) {
+export function DetailTrendSection({ loading, failed = false, onRetry, trend, emptyMessage, selectedMonth, onSelectMonth, isMonthActive = null }) {
+  if (failed && trend.length === 0) return <LoadFailed what="the history" onRetry={onRetry} inline />
   if (loading && trend.length === 0) return <Spinner />
   if (trend.length === 0) {
     return <div style={{ fontSize: 13, color: 'var(--muted)', padding: '16px 0' }}>{emptyMessage}</div>

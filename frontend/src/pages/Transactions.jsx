@@ -43,6 +43,7 @@ import { useReimbursementCount } from '../lib/useReimbursementCount.js'
 import WindowedRows from '../components/WindowedRows.jsx'
 import { leadingRows } from '../lib/rowSlots.js'
 import { usePagedRowSlots } from '../lib/usePagedRowSlots.js'
+import { useFilterAttributes } from '../lib/useFilterAttributes.js'
 import {
   getLedgerColumnDef, defaultLedgerColumns, normalizeLedgerColumns,
   visibleLedgerColumns, mergeVisibleLedgerColumns, setLedgerColumnHidden,
@@ -201,8 +202,7 @@ export default function Transactions() {
     // session's choice carries over, and failing that the seeded default.
     return initialSessionStateRef.current?.attributeFilter || DEFAULT_ATTRIBUTE_FILTER
   })
-  const [filterAttributes, setFilterAttributes] = useState([])
-  useEffect(() => { api.getFilterAttributes().then(setFilterAttributes) }, [])
+  const filterAttributes = useFilterAttributes('Transactions (attributes)')
   // The key actually in force, or undefined. Everything downstream reads this rather than the pair, so
   // "picked but switched off" cannot leak into a request.
   const activeAttribute = attributeFilter.active ? attributeFilter.attribute || undefined : undefined
@@ -765,7 +765,9 @@ export default function Transactions() {
           </div>
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
             <AttributeFilterControl
-              attributes={filterAttributes}
+              attributes={filterAttributes.attributes}
+              loadFailed={filterAttributes.loadFailed}
+              onRetry={filterAttributes.retry}
               value={attributeFilter.attribute}
               active={attributeFilter.active}
               onChange={next => { setAttributeFilter(next); isFirstLoad.current = true }}

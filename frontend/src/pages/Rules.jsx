@@ -6,9 +6,10 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { useCategories } from '../lib/useCategories.js'
 import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
+import { useViewLoad } from '../lib/useViewLoad.js'
 import { ownerLensAdmits } from '../lib/ownerLens.js'
 import { RULE_NOT_APPLIED_TITLE, txnMutations } from '../lib/txnMutations.js'
-import { Card, PageHeader, Button, IconButton, SearchInput, Badge, Spinner, EmptyState, AppDialog, AppNoticeDialog, Tooltip, ROW_HOVER_OPEN_DELAY_MS, VISUALLY_HIDDEN_STYLE, getFormControlStyle, SegmentedToggle, PencilGlyph } from '../components/ui.jsx'
+import { Card, PageHeader, Button, IconButton, SearchInput, Badge, Spinner, EmptyState, LoadFailed, AppDialog, AppNoticeDialog, Tooltip, ROW_HOVER_OPEN_DELAY_MS, VISUALLY_HIDDEN_STYLE, getFormControlStyle, SegmentedToggle, PencilGlyph } from '../components/ui.jsx'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
 import WindowedRows from '../components/WindowedRows.jsx'
 import StarterRulesDialog from '../components/StarterRulesDialog.jsx'
@@ -40,6 +41,8 @@ import { accountLabel } from '../lib/accountLabel.js'
 // Search text + facet selections are session-scoped (persist while the app is open, reset on next launch)
 // — deliberately independent of the app-wide, cross-page FilterContext. Mirrors the Transactions
 // quickFilter's session persistence.
+// One empty list for every not-yet-loaded one, so the memos keyed on them do not recompute each render.
+const NO_ROWS = []
 const RULES_SESSION_KEY = 'rules.viewState'
 function loadRulesSession() {
   return sessionStore.getJson(RULES_SESSION_KEY) || {}
@@ -363,14 +366,10 @@ export default function Rules() {
   const location = useLocation()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const [rules,      setRules]      = useState([])
   const { categories } = useCategories()
-  const [owners,     setOwners]     = useState([])
-  const [accounts,   setAccounts]   = useState([])
   // Whether any import feeds rule suggestions and how many are pending: the "Generate rules from imported
   // data" button's count and dim state. The review itself lives on the Import route.
   const [ruleSuggestionWork, setRuleSuggestionWork] = useState(null)
-  const [loading,    setLoading]    = useState(true)
   const sessionInit = useRef(loadRulesSession()).current
   const [search,     setSearch]     = useState(sessionInit.search || '')
   const [facets,     setFacets]     = useState(() => ({ ...emptyRulesFacets(), ...(sessionInit.facets || {}) }))
@@ -414,12 +413,22 @@ export default function Rules() {
   // Load the whole rule set once; search + facet filtering and A–Z sectioning are done client-side (the
   // set is bounded and fully in memory), so keystrokes and facet toggles never re-hit the server, and the
   // rail/count can reflect the full set. The windowed list keeps the DOM cost bounded regardless of size.
-  const loadRules = useCallback(() => {
+  const fetchRules = useCallback(() => {
     // Any reload follows a possible rule/data change, so drop the match-count cache and tell rows to refetch.
     matchesCacheRef.current.clear()
     setMatchCacheVersion(v => v + 1)
-    api.getRules().then(r => { setRules(r); setLoading(false) })
+    return api.getRules()
   }, [])
+  const rulesLoad = useViewLoad(fetchRules, { view: 'Rules' })
+  const rules = rulesLoad.data ?? NO_ROWS
+  // The owners and accounts the rows are described with, read once: a rule edit changes neither.
+  const fetchLookups = useCallback(async () => {
+    const [owners, accounts] = await Promise.all([api.getOwners(), api.getAccounts()])
+    return { owners, accounts }
+  }, [])
+  const lookupsLoad = useViewLoad(fetchLookups, { view: 'Rules (owners and accounts)' })
+  const owners = lookupsLoad.data?.owners ?? NO_ROWS
+  const accounts = lookupsLoad.data?.accounts ?? NO_ROWS
   // The badge counts what arrives on its own, with no edit by the user: a charge a rule silently stopped
   // claiming (range drift), and a pair of rules an import, sync or categorization caught deciding a
   // transaction arbitrarily (the recorded conflicts). The rest of the overlap check reports on rules as
@@ -431,7 +440,6 @@ export default function Rules() {
     api.getRuleConflictCount().then(r => setConflictCount(r?.count || 0)).catch(() => setConflictCount(0))
   }, [])
 
-  useEffect(() => { loadRules() },      [loadRules])
   useEffect(() => { loadCheckupCounts() }, [loadCheckupCounts])
 
   // Landing from a Tasks card (?findings=range-drift or ?findings=conflicts) opens the checkup panel, then
@@ -442,8 +450,6 @@ export default function Rules() {
     const next = new URLSearchParams(searchParams); next.delete('findings')
     setSearchParams(next, { replace: true })
   }, [searchParams, setSearchParams])
-  useEffect(() => { api.getOwners().then(setOwners) }, [])
-  useEffect(() => { api.getAccounts().then(setAccounts) }, [])
   useEffect(() => { api.getRuleSuggestionWork().then(setRuleSuggestionWork).catch(() => setRuleSuggestionWork(null)) }, [])
 
   // Persist the search + facets for the session (survives navigation, resets on next app launch).
@@ -462,20 +468,24 @@ export default function Rules() {
 
   // The owner lens shows the rules that reach a lens owner's transactions (`services/rule_owner_reach.py`).
   // The reach is a ledger scan, so it is fetched only while the lens is on, and again whenever the rules
-  // reload; until it arrives the list waits rather than showing every rule and then shrinking.
+  // reload; until it first arrives the list waits rather than showing every rule and then shrinking.
   const { lens: ownerLens } = useOwnerLens()
-  const [ownerReach, setOwnerReach] = useState(null)
   const lensOn = !!ownerLens
-  useEffect(() => {
-    if (!lensOn) { setOwnerReach(null); return undefined }
-    let ignore = false
-    setOwnerReach(null)
-    api.getRuleOwnerReach()
-      .then(res => { if (!ignore) setOwnerReach(res?.owners || {}) })
-      .catch(() => { if (!ignore) setOwnerReach({}) })
-    return () => { ignore = true }
-  }, [lensOn, matchCacheVersion])
-  const lensLoading = lensOn && !ownerReach
+  const fetchOwnerReach = useCallback(async () => (await api.getRuleOwnerReach())?.owners || {}, [])
+  const reachLoad = useViewLoad(fetchOwnerReach, { active: lensOn, view: 'Rules (owner lens)' })
+  const ownerReach = lensOn ? reachLoad.data : null
+  const { reload: reloadRules } = rulesLoad
+  const { reload: reloadReach } = reachLoad
+  const loadRules = useCallback(() => {
+    reloadRules()
+    if (lensOn) reloadReach()
+  }, [reloadRules, reloadReach, lensOn])
+  // One view, so one failure and one Retry, which reads again whatever failed.
+  const loads = lensOn ? [rulesLoad, lookupsLoad, reachLoad] : [rulesLoad, lookupsLoad]
+  const ready = loads.every(load => load.data !== undefined)
+  const loadFailed = loads.some(load => load.error)
+  const loadBusy = loads.some(load => load.busy)
+  const retryLoad = () => { for (const load of loads) if (load.error) load.reload() }
   const lensRules = useMemo(() => (
     ownerLens && ownerReach ? rules.filter(rule => ownerLensAdmits(ownerReach[rule.id], ownerLens)) : rules
   ), [rules, ownerLens, ownerReach])
@@ -801,7 +811,7 @@ export default function Rules() {
           </Tooltip>
           {/* Empty-state-only, like the Categories starter offer: a head start shown only while there
               are no rules yet. Once any rule exists it's gone (add more via "+New"). */}
-          {!loading && rules.length === 0 ? (
+          {rulesLoad.data?.length === 0 ? (
             <Button
               variant="secondary"
               onClick={() => setShowStarterRules(true)}
@@ -936,7 +946,7 @@ export default function Rules() {
       </div>
 
       {/* Horizontal A–Z jump strip (alphabetical sort only; the "Last used" order isn't letter-sectioned). */}
-      {!loading && !lensLoading && alphaMode && filteredRules.length > 0 ? (
+      {ready && alphaMode && filteredRules.length > 0 ? (
         <AlphaRail present={presentLetters} current={currentLetter} onJump={jumpToLetter} />
       ) : null}
 
@@ -963,9 +973,13 @@ export default function Rules() {
         </div>
       ) : null}
 
+      {ready && loadFailed ? (
+        <div style={{ flexShrink: 0, padding: '12px 32px 0' }}><LoadFailed what="rules" onRetry={retryLoad} inline /></div>
+      ) : null}
       <div ref={scrollRef} data-browser-context-passthrough="true" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '0 32px 24px' }}>
-        {loading || lensLoading ? (
-            <div style={{ padding: 24 }}><Spinner /></div>
+        {!ready ? (
+            loadFailed ? <LoadFailed what="rules" onRetry={retryLoad} />
+              : loadBusy ? <div style={{ padding: 24 }}><Spinner /></div> : null
           ) : rules.length === 0 ? (
             <EmptyState message='No rules yet — click "+New" to create one' />
           ) : lensRules.length === 0 ? (

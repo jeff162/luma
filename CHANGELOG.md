@@ -29,6 +29,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A change on the Accounts, Categories, Recurring, Rules or Tasks page, or to a user profile, that could not be
   saved now says so and gives the reason. Many failed with nothing on screen. So do undoing an import,
   clearing stored import detail, the watched folders' actions and deleting an imported category.
+- A list that could not be loaded says so and offers Retry, on the Accounts, Categories, Import, Recurring, Rules
+  and Tasks pages, in the detail panels and in the filters. Many showed an empty list or a spinner that never
+  ended.
 - Editing a recurring rule so that it merges into another rule no longer loses its recurring series.
 - Restoring a deleted rule from the trash, or undoing a change while reviewing rule suggestions, no longer
   resets its recurring series to monthly or loses the series' name and the transactions removed from it.

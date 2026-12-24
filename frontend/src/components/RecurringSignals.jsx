@@ -44,7 +44,7 @@
  */
 
 import { useState } from 'react'
-import { AppDialog, Button, EmptyState, Spinner, FilterChip, IconButton, LinkButton, Tooltip } from './ui.jsx'
+import { AppDialog, Button, EmptyState, LoadFailed, Spinner, FilterChip, IconButton, LinkButton, Tooltip } from './ui.jsx'
 import { formatCurrency, formatDate } from '../lib/utils.js'
 import { getTransactionAmountColor } from '../lib/moneyDisplay.js'
 import { priceChangeBand, signalTarget } from '../lib/recurringSignals.js'
@@ -526,7 +526,8 @@ function ResolvedRow({ title, detail, onRestore }) {
 
 // Dismissed findings and answered transfers, together: both are a decision the view stopped asking about,
 // and this is the one place either is taken back.
-export function ResolvedFindingsDialog({ signals, ties, loading, error, onRestoreSignal, onRestoreTie, onClose }) {
+// `signals` is undefined until the list has loaded.
+export function ResolvedFindingsDialog({ signals, ties, loading, loadFailed, onRetry, error, onRestoreSignal, onRestoreTie, onClose }) {
   return (
     <AppDialog
       title="Resolved findings"
@@ -535,8 +536,9 @@ export function ResolvedFindingsDialog({ signals, ties, loading, error, onRestor
       error={error}
       actions={<Button variant="secondary" onClick={onClose}>Close</Button>}
     >
-      {loading ? (
-        <Spinner />
+      {signals && loadFailed ? <LoadFailed what="resolved findings" onRetry={onRetry} inline /> : null}
+      {!signals ? (
+        loadFailed ? <LoadFailed what="resolved findings" onRetry={onRetry} /> : loading ? <Spinner /> : null
       ) : !signals.length && !ties.length ? (
         <EmptyState message="Nothing has been dismissed or answered." />
       ) : (

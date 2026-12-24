@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jeffrey Orlin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useCallback, useMemo } from 'react'
 import { api } from '../lib/api.js'
 import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
 import { makeRowReconciler, applyCategoryChange } from '../lib/txnMutations.js'
@@ -17,6 +17,7 @@ import {
   getDetailMonthSectionHeight,
   DetailPanelShell,
   DetailTrendSection,
+  useDetailTrend,
   DetailListFooter,
   DetailRangeControl,
   computeDetailRange,
@@ -36,9 +37,21 @@ export default function CategoryDetail({ category, categories = [], onClose, for
    * force the user back through the drill path.
    */
   const { pos, size, panelRef, onDragStart, onResizeStart } = useDetailPanelChrome(onClose, { forceFloating, stackIndex })
-  const [trend, setTrend]           = useState([])
   const [selectedMonth, setSelectedMonth] = useState(null)
-  const [trendLoading, setTrendLoading] = useState(true)
+  // The owner lens narrows the report as it does the page it was opened from (`lib/OwnerLensContext.jsx`).
+  const { params: lensParams } = useOwnerLens()
+  // The caller owns the date scope: Dashboard/Transactions pass their global filter; pages without a
+  // filter bar (Categories) pass nothing. With no explicit range we anchor the 36-month window to the
+  // category's most recent activity (not today) so an old category still shows its latest 3 years
+  // instead of an empty chart.
+  const fetchTrend = useCallback(
+    () => api.getMonthlyTrend(36, category.id, undefined, dateStart || undefined, dateEnd || undefined, undefined, undefined, undefined, { ...lensParams, ...((dateStart || dateEnd) ? {} : { anchor: 'latest' }) }),
+    [category.id, dateStart, dateEnd, lensParams],
+  )
+  const { trend, loading: trendLoading, failed: trendFailed, retry: retryTrend } = useDetailTrend(fetchTrend, {
+    view: 'Category detail (history)',
+    onLoaded: rows => { if (rows.length > 0) setSelectedMonth(rows[rows.length - 1].month) },
+  })
   // Hold the panel invisible until its geometry settles, so it fades in fully formed rather than
   // visibly growing as the chart and list land (see usePanelReveal).
   const revealed = usePanelReveal(panelRef, !trendLoading)
@@ -56,8 +69,6 @@ export default function CategoryDetail({ category, categories = [], onClose, for
     [rangeMode, rangeKey, trend],
   )
   const anchorReady = rangeMode === 'all' ? trend.length > 0 : !!selectedMonth
-  // The owner lens narrows the report as it does the page it was opened from (`lib/OwnerLensContext.jsx`).
-  const { params: lensParams } = useOwnerLens()
   const lensKey = lensParams.owner_lens || ''
   const activeKey = anchorReady ? `cat:${category.id}|${rangeMode}|${rangeKey}|${lensKey}` : null
   // The window + category: what the list fetches, what "select all matching" resolves, and what a download
@@ -81,27 +92,6 @@ export default function CategoryDetail({ category, categories = [], onClose, for
     copy,
   } = usePagedTransactions({ activeKey, loadPage, exportParams: listParams, sortPreferenceKey: 'ui.categoryDetail.transactions.sort' })
 
-  useEffect(() => {
-    let cancelled = false
-    setTrendLoading(true)
-    // The caller owns the date scope: Dashboard/Transactions pass their global filter; pages without a
-    // filter bar (Categories) pass nothing. With no explicit range we anchor the 36-month window to the
-    // category's most recent activity (not today) so an old category still shows its latest 3 years
-    // instead of an empty chart.
-    api.getMonthlyTrend(36, category.id, undefined, dateStart || undefined, dateEnd || undefined, undefined, undefined, undefined, { ...lensParams, ...((dateStart || dateEnd) ? {} : { anchor: 'latest' }) }).then(rows => {
-      if (cancelled) return
-      setTrend(rows)
-      setTrendLoading(false)
-      if (rows.length > 0) setSelectedMonth(rows[rows.length - 1].month)
-    }).catch(() => {
-      if (cancelled) return
-      // Cleared for the same reason as the account trend: the effect re-runs per category, so a kept
-      // series would be attributed to whichever category is on screen now.
-      setTrend([])
-      setTrendLoading(false)
-    })
-    return () => { cancelled = true }
-  }, [category.id, dateStart, dateEnd, lensParams])
 
   // Reserve the full 7-row list height for year/all-time (their lists scroll at DETAIL_LIST_MAX_HEIGHT
   // regardless of any one month's count); month mode sizes to its busiest bar.
@@ -142,7 +132,7 @@ export default function CategoryDetail({ category, categories = [], onClose, for
             date filter, which this drawer does not apply. */}
         {trend.length > 0
           ? ` · ${trend[0].month}${trend[trend.length - 1].month !== trend[0].month ? ` – ${trend[trend.length - 1].month}` : ''}`
-          : (trendLoading ? '' : ' · no activity')}
+          : (trendLoading || trendFailed ? '' : ' · no activity')}
       </div>
     </>
   )
@@ -166,6 +156,8 @@ export default function CategoryDetail({ category, categories = [], onClose, for
 
           <DetailTrendSection
             loading={trendLoading}
+            failed={trendFailed}
+            onRetry={retryTrend}
             trend={trend}
             emptyMessage="No history found for this category."
             selectedMonth={selectedMonth}

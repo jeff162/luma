@@ -11,7 +11,8 @@ import { useHistoryFlagRemedies } from './accounts/useHistoryFlagRemedies.jsx'
 import BalanceDiscrepancies from './accounts/BalanceDiscrepancies.jsx'
 import BalanceTotalsStartDialog from './accounts/BalanceTotalsStartDialog.jsx'
 import { unusualBalanceColor } from '../lib/accountTypes.js'
-import { Spinner, LinkButton } from './ui.jsx'
+import { Spinner, LinkButton, LoadFailed } from './ui.jsx'
+import { useViewLoad } from '../lib/useViewLoad.js'
 import TransactionListTable from './TransactionListTable.jsx'
 import { transactionTableWidth } from '../lib/transactionTableColumns.js'
 import { visibleColumns } from '../lib/columnVisibility.js'
@@ -27,6 +28,7 @@ import {
   DetailPanelShell,
   detailPanelWidthForTable,
   DetailTrendSection,
+  useDetailTrend,
   DetailListFooter,
   DetailRangeControl,
   computeDetailRange,
@@ -51,9 +53,21 @@ export default function AccountDetail({ account, categories = [], onClose, onAcc
    * the chart picks the month, and the month list stays locally editable so inline category changes
    * feel immediate without disturbing the selected slice of history.
    */
-  const [trend, setTrend] = useState([])
   const [selectedMonth, setSelectedMonth] = useState(null)
-  const [trendLoading, setTrendLoading] = useState(true)
+  // Caller owns the date scope (Dashboard/Transactions pass the global filter; the Accounts page passes
+  // nothing → full account history). Account scope already defaults to full history when unfiltered.
+  // Use the cash-flow view (no category-type filter), not 'spending': an account's activity is ALL its
+  // money movement, including income/payments and transactions in not-yet-typed imported categories.
+  // A 'spending' trend would hide both, falsely reporting "no activity" for, e.g., an account whose
+  // imported rows all sit in type-less categories under Unassigned.
+  const fetchTrend = useCallback(
+    () => api.getMonthlyTrend(60, undefined, String(account.id), dateStart || undefined, dateEnd || undefined, undefined, 'cash_flow'),
+    [account.id, dateStart, dateEnd],
+  )
+  const { trend, loading: trendLoading, failed: trendFailed, retry: retryTrend } = useDetailTrend(fetchTrend, {
+    view: 'Account detail (history)',
+    onLoaded: rows => { if (rows.length > 0) setSelectedMonth(rows[rows.length - 1].month) },
+  })
   // A merged account's report covers its whole group as one account. The list offers a Source account
   // column there, so a row can still be traced to the member it was imported on.
   const [isMerged, setIsMerged] = useState(false)
@@ -63,19 +77,16 @@ export default function AccountDetail({ account, categories = [], onClose, onAcc
   // until all three first fetches are in and the panel's geometry has gone quiet (see usePanelReveal), then
   // fades in fully formed.
   const [accountsSettled, setAccountsSettled] = useState(false)
-  const [balanceSettled, setBalanceSettled] = useState(false)
   // The group's balance today and where its stated balances disagree with its transactions. The list's
-  // Balance column runs back from today's balance, so it appears only once there is one.
-  const [balanceInfo, setBalanceInfo] = useState(null)
-  const [balanceNonce, setBalanceNonce] = useState(0)
-  useEffect(() => {
-    let cancelled = false
-    api.getBalanceChecks(account.id)
-      .then(result => { if (!cancelled) setBalanceInfo(result) })
-      .catch(() => { if (!cancelled) setBalanceInfo(null) })
-      .finally(() => { if (!cancelled) setBalanceSettled(true) })
-    return () => { cancelled = true }
-  }, [account.id, balanceNonce])
+  // Balance column runs back from today's balance, so it appears only once there is one. Kept with the
+  // account it was read for, so another account's figures are never shown under this one's name.
+  const fetchBalanceChecks = useCallback(
+    async () => ({ accountId: account.id, info: await api.getBalanceChecks(account.id) }),
+    [account.id],
+  )
+  const balanceLoad = useViewLoad(fetchBalanceChecks, { view: 'Account detail (balance checks)' })
+  const balanceInfo = balanceLoad.data?.accountId === account.id ? balanceLoad.data.info : null
+  const balanceSettled = !!balanceInfo || !!balanceLoad.error
   const balance = balanceInfo?.balance || null
   const discrepancies = balanceInfo?.discrepancies || []
 
@@ -192,30 +203,6 @@ export default function AccountDetail({ account, categories = [], onClose, onAcc
     ))))
   }
 
-  useEffect(() => {
-    let cancelled = false
-    setTrendLoading(true)
-    // Caller owns the date scope (Dashboard/Transactions pass the global filter; the Accounts page passes
-    // nothing → full account history). Account scope already defaults to full history when unfiltered.
-    // Use the cash-flow view (no category-type filter), not 'spending': an account's activity is ALL its
-    // money movement, including income/payments and transactions in not-yet-typed imported categories.
-    // A 'spending' trend would hide both, falsely reporting "no activity" for, e.g., an account whose
-    // imported rows all sit in type-less categories under Unassigned.
-    api.getMonthlyTrend(60, undefined, String(account.id), dateStart || undefined, dateEnd || undefined, undefined, 'cash_flow').then(rows => {
-      if (cancelled) return
-      setTrend(rows)
-      setTrendLoading(false)
-      if (rows.length > 0) setSelectedMonth(rows[rows.length - 1].month)
-    }).catch(() => {
-      if (cancelled) return
-      // Clear rather than keep: this effect re-runs when the account changes, so a failure that left the
-      // previous series up would label one account's history with another's name. An empty chart is the
-      // honest answer, and a spinner that never stops is the one thing it must not be.
-      setTrend([])
-      setTrendLoading(false)
-    })
-    return () => { cancelled = true }
-  }, [account.id, dateStart, dateEnd])
 
 
   // Reserve the full 7-row list height for year/all-time (their lists scroll at DETAIL_LIST_MAX_HEIGHT
@@ -259,10 +246,11 @@ export default function AccountDetail({ account, categories = [], onClose, onAcc
   // a ref so a host's unstable callback does not churn the remedies built on `reloadBalance`.
   const onAccountChangedRef = useRef(onAccountChanged)
   useEffect(() => { onAccountChangedRef.current = onAccountChanged }, [onAccountChanged])
+  const { reload: reloadBalanceChecks } = balanceLoad
   const reloadBalance = useCallback(() => {
-    setBalanceNonce(n => n + 1)
+    reloadBalanceChecks()
     onAccountChangedRef.current?.()
-  }, [])
+  }, [reloadBalanceChecks])
 
   // A change to the rows moves every balance after it, so the balances are re-read with the list.
   function refresh() {
@@ -311,8 +299,11 @@ export default function AccountDetail({ account, categories = [], onClose, onAcc
         {/* Label the actual window the chart shows (its month span), not the global filter. */}
         {trend.length > 0
           ? ` · ${trend[0].month}${trend[trend.length - 1].month !== trend[0].month ? ` – ${trend[trend.length - 1].month}` : ''}`
-          : (trendLoading ? '' : ' · no activity')}
+          : (trendLoading || trendFailed ? '' : ' · no activity')}
       </div>
+      {balanceLoad.error ? (
+        <div style={{ marginTop: 6 }}><LoadFailed what="the balance checks" onRetry={reloadBalanceChecks} inline /></div>
+      ) : null}
     </>
   )
 
@@ -375,6 +366,8 @@ export default function AccountDetail({ account, categories = [], onClose, onAcc
 
         <DetailTrendSection
           loading={trendLoading}
+          failed={trendFailed}
+          onRetry={retryTrend}
           trend={trend}
           emptyMessage="No history found for this account."
           selectedMonth={selectedMonth}

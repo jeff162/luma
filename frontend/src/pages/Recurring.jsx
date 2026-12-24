@@ -24,7 +24,7 @@ import { useOwnerLens } from '../lib/OwnerLensContext.jsx'
 import { ownerLensAdmits } from '../lib/ownerLens.js'
 import RuleActionModal from '../components/RuleActionModal.jsx'
 import {
-  PageHeader, Spinner, Button, Select, Input, SearchInput, EmptyState, AppDialog, AppConfirmDialog, AppNoticeDialog,
+  PageHeader, Spinner, Button, Select, Input, SearchInput, EmptyState, LoadFailed, AppDialog, AppConfirmDialog, AppNoticeDialog,
   SegmentedToggle,
   RefreshButton, FilterChip, IconButton, LinkButton, PencilGlyph} from '../components/ui.jsx'
 import TransactionListTable from '../components/TransactionListTable.jsx'
@@ -42,6 +42,7 @@ import TransientTextInput from '../components/TransientTextInput.jsx'
 import { useUserPreference } from '../lib/UserPreferencesContext.jsx'
 import { makeRowReconciler, applyCategoryChange } from '../lib/txnMutations.js'
 import { useAfterLedgerChange } from '../contexts/SyncStatusContext.jsx'
+import { useViewLoad } from '../lib/useViewLoad.js'
 import { formatCurrency, formatDate } from '../lib/utils.js'
 import { getTransactionAmountColor } from '../lib/moneyDisplay.js'
 import { sessionStore } from '../lib/browserStorage.js'
@@ -420,8 +421,15 @@ function SeriesCard({ series, onAction, onOpenReport, onEditRule, active }) {
 // A collapsed list of transactions the user removed from this series (an 'excluded' override). It is the
 // durable counterpart to the removal toast: a mistake noticed later is recoverable here, each with an
 // "Add back" that clears the override so the row re-matches and rejoins on the next scan.
-function RemovedSection({ excluded, onAddBack }) {
+function RemovedSection({ excluded, loadFailed, onRetry, onAddBack }) {
   const [open, setOpen] = useState(false)
+  if (loadFailed) {
+    return (
+      <div style={{ flexShrink: 0, borderTop: '1px solid var(--border)', marginTop: 8, paddingTop: 8 }}>
+        <LoadFailed what="the transactions removed from this series" onRetry={onRetry} inline />
+      </div>
+    )
+  }
   if (!excluded || excluded.length === 0) return null
   return (
     <div style={{ flexShrink: 0, borderTop: '1px solid var(--border)', marginTop: 8, paddingTop: 8 }}>
@@ -459,7 +467,7 @@ function RemovedSection({ excluded, onAddBack }) {
 // docked panel), but its *content* sits in the same column as the list above — otherwise the panel's
 // title and table start at the page edge while the cards start at the column, and the page reads as
 // three different left margins stacked on each other.
-function ReportPanel({ series, rows, excluded, total, categories, loading, onClose, onCategorySave, onRowsChange, onOpenTxnDetail, onTrashed, onAddBack, onMembershipChange, paging, sortState, onSort }) {
+function ReportPanel({ series, rows, excluded, excludedLoadFailed, onRetryExcluded, total, categories, loading, onClose, onCategorySave, onRowsChange, onOpenTxnDetail, onTrashed, onAddBack, onMembershipChange, paging, sortState, onSort }) {
   // The column goes on an element *inside* the padding, never on the padded element itself — putting a
   // maxWidth on a padded box measures the column inside the padding and shifts it by that amount.
   const column = { maxWidth: PAGE_COLUMN, margin: '0 auto', width: '100%' }
@@ -506,7 +514,7 @@ function ReportPanel({ series, rows, excluded, total, categories, loading, onClo
             onSort={onSort}
           />
         )}
-        <RemovedSection excluded={excluded} onAddBack={onAddBack} />
+        <RemovedSection excluded={excluded} loadFailed={excludedLoadFailed} onRetry={onRetryExcluded} onAddBack={onAddBack} />
         </div>
       </div>
     </div>
@@ -515,30 +523,24 @@ function ReportPanel({ series, rows, excluded, total, categories, loading, onClo
 
 function ManualAddDialog({ onClose, onCreated }) {
   const [term, setTerm] = useState('')
-  const [results, setResults] = useState([])
-  const [searching, setSearching] = useState(false)
-  const [searchedTerm, setSearchedTerm] = useState('')  // the term the current results reflect ('' = no search has run)
+  const [query, setQuery] = useState('')  // the term once typing pauses; '' = no search
   const [selected, setSelected] = useState(null)
   const [cadence, setCadence] = useState('monthly')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const reqRef = useRef(0)
 
   // Search as the user types (debounced) so there's no hidden "press Search" step — the previous panel
   // showed "No matching transactions" the instant a character was typed, before any search had run, which
-  // read as broken. A per-request token guards against a slow earlier response landing after a newer one.
+  // read as broken. Each result carries the term it answers, so results for an older term never show.
   useEffect(() => {
     const q = term.trim()
-    if (!q) { setResults([]); setSearchedTerm(''); setSearching(false); return undefined }
-    setSearching(true)
-    const token = ++reqRef.current
-    const handle = setTimeout(() => {
-      api.getTransactions({ search: q, limit: 20 })
-        .then(r => { if (token === reqRef.current) { setResults(r.transactions || []); setSearchedTerm(q); setSearching(false) } })
-        .catch(() => { if (token === reqRef.current) { setResults([]); setSearchedTerm(q); setSearching(false) } })
-    }, 250)
+    const handle = setTimeout(() => setQuery(q), q ? 250 : 0)
     return () => clearTimeout(handle)
   }, [term])
+  const search = useCallback(async () => (
+    { term: query, rows: (await api.getTransactions({ search: query, limit: 20 })).transactions || [] }
+  ), [query])
+  const searchLoad = useViewLoad(search, { active: !!query, view: 'Add a recurring series (search)' })
 
   async function create() {
     if (!selected) return
@@ -555,9 +557,11 @@ function ManualAddDialog({ onClose, onCreated }) {
   }
 
   const trimmed = term.trim()
+  const searchFailed = !!trimmed && query === trimmed && !!searchLoad.error
   // "Still resolving" covers both the in-flight fetch and the debounce gap before it (term typed but the
   // results don't yet reflect it), so the zero-results message can never flash while a search is pending.
-  const resolving = searching || (trimmed && searchedTerm !== trimmed)
+  const resolving = !!trimmed && !searchFailed && searchLoad.data?.term !== trimmed
+  const results = trimmed && searchLoad.data?.term === trimmed ? searchLoad.data.rows : []
   const anchorLabel = selected ? (selected.display_name || selected.merchant_name || selected.raw_name) : null
 
   return (
@@ -592,7 +596,9 @@ function ManualAddDialog({ onClose, onCreated }) {
           />
         </div>
         <div style={{ maxHeight: 260, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 8 }}>
-          {resolving ? (
+          {searchFailed ? (
+            <div style={{ padding: 16 }}><LoadFailed what="matching transactions" onRetry={searchLoad.reload} inline /></div>
+          ) : resolving ? (
             <div style={{ padding: 16 }}><Spinner /></div>
           ) : results.length === 0 ? (
             <div style={{ padding: 16, fontSize: 13, color: 'var(--muted)' }}>
@@ -693,10 +699,9 @@ export default function Recurring() {
   // The bottom drill-down. The member list pages through the shared usePagedTransactions (server-side
   // sort, no fetch cap) so a high-frequency series with hundreds of occurrences isn't truncated at 500;
   // the removed-from-series rows are a small user-curated set fetched alongside. `refreshReport` re-fetches
-  // both for the same open series (e.g. after a scan shifts membership); `reportNonce` is what the removals
-  // fetch keys on, and the members reload through `usePagedTransactions().reload`, which keeps the reader's place.
+  // both for the same open series (e.g. after a scan shifts membership); the members reload through
+  // `usePagedTransactions().reload`, which keeps the reader's place.
   const [openSeries, setOpenSeries] = useState(null)
-  const [reportNonce, setReportNonce] = useState(0)
   const [excluded, setExcluded] = useState([])
   const [payeeDetail, setPayeeDetail] = useState(null)  // txn opened in the shared TransactionDetail panel
   const [ruleModal, setRuleModal] = useState(null)  // { mode:'edit', ruleId } for a rule-backed series
@@ -708,20 +713,18 @@ export default function Recurring() {
   const [amountMatchSuggestion, setAmountMatchSuggestion] = useState(null)  // a band proposed by a price-change finding
   const [searchParams, setSearchParams] = useSearchParams()
   // Signals are derived server-side; the page holds only the last fetch and what the user is looking at.
-  const [signalData, setSignalData] = useState(null)
   const [signalKind, setSignalKind] = useState('all')
   const [view, setViewState] = useState(() => {
     const stored = sessionStore.get(VIEW_STORAGE_KEY)
     return VIEW_IDS.includes(stored) ? stored : VIEW_SERIES
   })
-  const [resolvedSignals, setResolvedSignals] = useState(null)    // dismissed signals; null = resolved list closed
+  const [resolvedOpen, setResolvedOpen] = useState(false)          // the resolved list, dismissed findings with answered transfers
   const [resolvedError, setResolvedError] = useState('')          // why a restore in the resolved list failed
   const [signalUndo, setSignalUndo] = useState(null)              // { key, kind } of the last dismissal
   const [excludeUndo, setExcludeUndo] = useState(null)            // the charge a finding last excluded from its series
   const [confirmUndo, setConfirmUndo] = useState(null)            // { id, name } of the last accepted series
   // Transfers the scan would not pair because two transactions match equally well (`ambiguous`), and the
   // answers already given (`resolved`). Shown in *Needs attention* and its resolved list.
-  const [transferReview, setTransferReview] = useState(null)
   const [tieBusyId, setTieBusyId] = useState(null)
   const [tieUndo, setTieUndo] = useState(null)                    // the transfer answer last given
 
@@ -769,10 +772,27 @@ export default function Recurring() {
     sortPreferenceKey: 'ui.recurring.members.sort',
   })
   const reloadMembers = membersPaged.reload
+
+  // The removed-from-series rows load with the open series. It stays a single fetch with an explicit
+  // `limit: 0` (all): removals are a bounded, user-curated set, so fetching the whole set is honest here
+  // rather than a magic cap that could hide some — the case the limit: 0 opt-in exists for. The all-series
+  // report has none, because an 'excluded' override is per-series. A membership change patches the list in
+  // place, so the load writes it rather than returning it, and only the newest load may.
+  const excludedSeriesId = openSeries && !openSeries._all ? openSeries.id : null
+  const excludedTicketRef = useRef(0)
+  useEffect(() => { excludedTicketRef.current += 1; setExcluded([]) }, [excludedSeriesId])
+  const fetchExcluded = useCallback(async () => {
+    const ticket = ++excludedTicketRef.current
+    const resp = await api.getTransactions({ recurring_excluded_series_id: excludedSeriesId, limit: 0 })
+    if (ticket === excludedTicketRef.current) setExcluded(resp.transactions || [])
+  }, [excludedSeriesId])
+  const excludedLoad = useViewLoad(fetchExcluded, { active: !!excludedSeriesId, view: 'Recurring (removed from series)' })
+  const { reload: reloadExcluded } = excludedLoad
+
   const refreshReport = useCallback(() => {
-    setReportNonce(n => n + 1)
+    if (excludedSeriesId) reloadExcluded()
     reloadMembers()
-  }, [reloadMembers])
+  }, [excludedSeriesId, reloadExcluded, reloadMembers])
   // Reconcile after an inline edit / row-menu action operates on the paged member rows in place.
   const setReportRows = membersPaged.setRows
 
@@ -794,26 +814,9 @@ export default function Recurring() {
     )))
   }, [openSeriesId, reportTotal, membersPaged.loading])
 
-  const loadTransferReview = useCallback(
-    () => api.getTransferReview().then(setTransferReview).catch(() => setTransferReview(null)),
-    [],
-  )
-  useEffect(() => { loadTransferReview() }, [loadTransferReview])
-
-  // The removed-from-series rows re-fetch alongside the members whenever the open series (or refresh
-  // nonce) changes. It stays a single fetch with an explicit `limit: 0` (all): removals are a bounded,
-  // user-curated set, so fetching the whole set is honest here rather than a magic cap that could hide
-  // some — the case the limit: 0 opt-in exists for.
-  useEffect(() => {
-    // The all-series report has no single series to fetch removals for — an 'excluded' override is
-    // per-series, so the removed-rows section only applies to a real single-series drill-down.
-    if (!openSeries || openSeries._all) { setExcluded([]); return undefined }
-    let live = true
-    api.getTransactions({ recurring_excluded_series_id: openSeries.id, limit: 0 })
-      .then(resp => { if (live) setExcluded(resp.transactions || []) })
-      .catch(() => { if (live) setExcluded([]) })
-    return () => { live = false }
-  }, [openSeries, reportNonce])
+  const fetchTransferReview = useCallback(() => api.getTransferReview(), [])
+  const transferLoad = useViewLoad(fetchTransferReview, { view: 'Recurring (transfers)' })
+  const { data: transferReview, reload: loadTransferReview } = transferLoad
 
   const applyCategoryToRow = useCallback((txnId, patch) => {
     setReportRows(prev => prev.map(t => (t.id === txnId
@@ -834,14 +837,13 @@ export default function Recurring() {
   const allSeriesRef = useRef(allSeries); allSeriesRef.current = allSeries
   const lensRef = useRef(ownerLens); lensRef.current = ownerLens
 
-  const load = useCallback(() =>
-    api.getRecurringSeries(true).then(r => {
-      const list = r.series || []
-      setAllSeries(list)
-      setLayout(buildLayout(lensedSeries(list, lensRef.current), selectedRef.current, sortRef.current))
-    }), [])
-
-  useEffect(() => { load() }, [load])
+  const fetchSeries = useCallback(async () => {
+    const list = (await api.getRecurringSeries(true)).series || []
+    setAllSeries(list)
+    setLayout(buildLayout(lensedSeries(list, lensRef.current), selectedRef.current, sortRef.current))
+  }, [])
+  const seriesLoad = useViewLoad(fetchSeries, { view: 'Recurring (series)' })
+  const load = seriesLoad.reload
 
   const setView = useCallback((next) => {
     setViewState(next)
@@ -850,16 +852,17 @@ export default function Recurring() {
 
   // Signals recompute from the ledger on every read, so anything that could change one — an action on a
   // series, a scan, a rule edit — just re-fetches rather than trying to patch a row in place.
-  const loadSignals = useCallback(
-    () => api.getRecurringSignals(undefined, ownerLensParams).then(setSignalData).catch(() => {}),
-    [ownerLensParams],
-  )
-  useEffect(() => { loadSignals() }, [loadSignals])
+  const fetchSignals = useCallback(() => api.getRecurringSignals(undefined, ownerLensParams), [ownerLensParams])
+  const signalsLoad = useViewLoad(fetchSignals, { view: 'Recurring (findings)' })
+  const { data: signalData = null, reload: loadSignals } = signalsLoad
 
-  // The write has already been answered by the time this runs, so a reload that fails is not reported as
-  // the write failing.
+  const fetchResolved = useCallback(async () => (await api.getDismissedRecurringSignals()).signals || [], [])
+  const resolvedLoad = useViewLoad(fetchResolved, { active: resolvedOpen, view: 'Recurring (resolved findings)' })
+
+  // The write has already been answered by the time this runs, so a reload that fails is shown where the
+  // list it was reading is, not reported as the write failing.
   function refreshAfterWrite() {
-    return Promise.all([load().catch(() => {}), loadSignals(), loadTransferReview()])
+    return Promise.all([load(), loadSignals(), loadTransferReview()])
   }
 
   // Runs an action with no field of its own to report in. A failure reloads the page's data as well,
@@ -1187,9 +1190,7 @@ export default function Recurring() {
     return runAction('Could not restore the finding', async () => {
       await api.restoreRecurringSignal(key)
       loadSignals()
-      if (resolvedSignals) {
-        api.getDismissedRecurringSignals().then(r => setResolvedSignals(r.signals || [])).catch(() => {})
-      }
+      if (resolvedOpen) resolvedLoad.reload()
     }, report)
   }
 
@@ -1222,7 +1223,7 @@ export default function Recurring() {
   }, [load, loadSignals, loadTransferReview, refreshReport])
   // A sync rescans the payees it touched before it returns, so the series, findings and pairings it brought
   // in are already on the server by the time this fires.
-  useAfterLedgerChange(() => { refreshAll().catch(() => {}) })
+  useAfterLedgerChange(refreshAll)
 
   // Accepting a price change is deliberately *not* a one-click apply, the way widening a rule's bound is
   // on the Rules page. A bound has one right answer — take in this charge — while a series' band has two
@@ -1247,12 +1248,20 @@ export default function Recurring() {
   const dismissUndoToast = useCallback(() => setSignalUndo(null), [])
   const dismissExcludeToast = useCallback(() => setExcludeUndo(null), [])
 
-  async function showResolved() {
-    setResolvedSignals([])
+  const retryFindings = () => {
+    if (signalsLoad.error) loadSignals()
+    if (transferLoad.error) loadTransferReview()
+  }
+
+  const retryResolved = () => {
+    if (resolvedLoad.error) resolvedLoad.reload()
+    if (transferLoad.error) loadTransferReview()
+  }
+
+  function showResolved() {
+    setResolvedOpen(true)
     setResolvedError('')
     loadTransferReview()
-    const r = await api.getDismissedRecurringSignals().catch(() => ({ signals: [] }))
-    setResolvedSignals(r.signals || [])
   }
 
   // The drill-down docks below whichever view is showing, so a finding can be inspected without leaving
@@ -1407,72 +1416,90 @@ export default function Recurring() {
         <div ref={listRef} style={{ flex: drillOpen ? '0 1 auto' : '1 1 auto', maxHeight: drillOpen ? '50%' : undefined, minHeight: 0, overflowY: 'auto', padding: '4px 32px 24px' }}>
           <div style={{ maxWidth: PAGE_COLUMN, margin: '0 auto' }}>
             {view === VIEW_SIGNALS ? (
-              signalData === null ? <Spinner /> : (
-                <RecurringSignalsView
-                  signals={signalData.signals || []}
-                  counts={signalData.counts || {}}
-                  resolvedCount={(signalData.dismissed_count || 0) + resolvedTies.length}
-                  kind={signalKind}
-                  onKindChange={setSignalKind}
-                  activeSeriesId={openSeries?.id || null}
-                  onDismiss={dismissSignal}
-                  onSeriesAction={signalSeriesAction}
-                  onOpenSeries={openSignalTarget}
-                  onAcceptPrice={acceptPriceChange}
-                  onExcludeCharge={excludeSignalCharge}
-                  onShowResolved={showResolved}
-                  ties={transferTies}
-                  tieBusyId={tieBusyId}
-                  onPairTie={pairTie}
-                  onDismissTie={dismissTie}
-                  onOpenTxn={openTxnById}
-                  matches={matchesSignal}
-                  renderSeries={renderSeriesCard}
-                />
+              !signalData || !transferReview ? (
+                signalsLoad.error || transferLoad.error ? <LoadFailed what="findings" onRetry={retryFindings} />
+                  : signalsLoad.busy || transferLoad.busy ? <Spinner /> : null
+              ) : (
+                <>
+                  {signalsLoad.error || transferLoad.error ? <LoadFailed what="findings" onRetry={retryFindings} inline /> : null}
+                  <RecurringSignalsView
+                    signals={signalData.signals || []}
+                    counts={signalData.counts || {}}
+                    resolvedCount={(signalData.dismissed_count || 0) + resolvedTies.length}
+                    kind={signalKind}
+                    onKindChange={setSignalKind}
+                    activeSeriesId={openSeries?.id || null}
+                    onDismiss={dismissSignal}
+                    onSeriesAction={signalSeriesAction}
+                    onOpenSeries={openSignalTarget}
+                    onAcceptPrice={acceptPriceChange}
+                    onExcludeCharge={excludeSignalCharge}
+                    onShowResolved={showResolved}
+                    ties={transferTies}
+                    tieBusyId={tieBusyId}
+                    onPairTie={pairTie}
+                    onDismissTie={dismissTie}
+                    onOpenTxn={openTxnById}
+                    matches={matchesSignal}
+                    renderSeries={renderSeriesCard}
+                  />
+                </>
               )
             ) : view === VIEW_UPCOMING ? (
-              signalData === null ? <Spinner /> : (
-                <RecurringUpcomingView
-                  signals={signalData.signals || []}
-                  horizonDays={signalData.horizon_days || 30}
-                  matches={matchesSignal}
-                />
+              !signalData ? (
+                signalsLoad.error ? <LoadFailed what="upcoming charges" onRetry={loadSignals} />
+                  : signalsLoad.busy ? <Spinner /> : null
+              ) : (
+                <>
+                  {signalsLoad.error ? <LoadFailed what="upcoming charges" onRetry={loadSignals} inline /> : null}
+                  <RecurringUpcomingView
+                    signals={signalData.signals || []}
+                    horizonDays={signalData.horizon_days || 30}
+                    matches={matchesSignal}
+                  />
+                </>
               )
             ) : allSeries === null ? (
-              <Spinner />
-            ) : allSeries.length === 0 ? (
-              <EmptyState message="No recurring series found yet. Detection runs automatically as transactions arrive." />
-            ) : visibleSections.length === 0 ? (
-              <EmptyState message={selected.size === 0
-                ? 'No statuses are selected. Choose one above to see its series.'
-                : term ? 'No series match your search.' : 'No series match the selected filters.'}
-              />
+              seriesLoad.error ? <LoadFailed what="recurring series" onRetry={load} />
+                : seriesLoad.busy ? <Spinner /> : null
             ) : (
-              visibleSections.map(section => (
-                <div key={section.key}>
-                  {showHeaders && (
-                    <div style={{
-                      fontSize: 11.5, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase',
-                      color: 'var(--muted)', margin: '16px 2px 8px',
-                    }}>
-                      {section.label} <span style={{ opacity: 0.7 }}>({section.visibleIds.length})</span>
+              <>
+                {seriesLoad.error ? <LoadFailed what="recurring series" onRetry={load} inline /> : null}
+                {allSeries.length === 0 ? (
+                  <EmptyState message="No recurring series found yet. Detection runs automatically as transactions arrive." />
+                ) : visibleSections.length === 0 ? (
+                  <EmptyState message={selected.size === 0
+                    ? 'No statuses are selected. Choose one above to see its series.'
+                    : term ? 'No series match your search.' : 'No series match the selected filters.'}
+                  />
+                ) : (
+                  visibleSections.map(section => (
+                    <div key={section.key}>
+                      {showHeaders && (
+                        <div style={{
+                          fontSize: 11.5, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase',
+                          color: 'var(--muted)', margin: '16px 2px 8px',
+                        }}>
+                          {section.label} <span style={{ opacity: 0.7 }}>({section.visibleIds.length})</span>
+                        </div>
+                      )}
+                      {section.visibleIds.map(id => {
+                        const s = byId.get(id)
+                        return s ? (
+                          <SeriesCard
+                            key={id}
+                            series={s}
+                            onAction={handleAction}
+                            onOpenReport={openReport}
+                            onEditRule={(series) => setRuleModal({ mode: 'edit', ruleId: series.rule_id })}
+                            active={openSeries?.id === id}
+                          />
+                        ) : null
+                      })}
                     </div>
-                  )}
-                  {section.visibleIds.map(id => {
-                    const s = byId.get(id)
-                    return s ? (
-                      <SeriesCard
-                        key={id}
-                        series={s}
-                        onAction={handleAction}
-                        onOpenReport={openReport}
-                        onEditRule={(series) => setRuleModal({ mode: 'edit', ruleId: series.rule_id })}
-                        active={openSeries?.id === id}
-                      />
-                    ) : null
-                  })}
-                </div>
-              ))
+                  ))
+                )}
+              </>
             )}
           </div>
         </div>
@@ -1482,6 +1509,8 @@ export default function Recurring() {
             series={openSeries}
             rows={membersPaged.rows}
             excluded={excluded}
+            excludedLoadFailed={!!excludedLoad.error}
+            onRetryExcluded={reloadExcluded}
             total={membersPaged.total}
             categories={categories}
             loading={membersPaged.loading}
@@ -1552,15 +1581,17 @@ export default function Recurring() {
         />
       )}
 
-      {resolvedSignals !== null && (
+      {resolvedOpen && (
         <ResolvedFindingsDialog
-          signals={resolvedSignals}
+          signals={transferReview ? resolvedLoad.data : undefined}
           ties={resolvedTies}
-          loading={false}
+          loading={resolvedLoad.busy || transferLoad.busy}
+          loadFailed={!!resolvedLoad.error || !!transferLoad.error}
+          onRetry={retryResolved}
           error={resolvedError}
           onRestoreSignal={(signal) => restoreSignal(signal.key, reportInResolvedList)}
           onRestoreTie={(tie) => restoreTie(tie.paying_txn_id, reportInResolvedList)}
-          onClose={() => setResolvedSignals(null)}
+          onClose={() => setResolvedOpen(false)}
         />
       )}
 

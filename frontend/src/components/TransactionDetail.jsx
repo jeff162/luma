@@ -40,6 +40,7 @@ import {
   getDetailMonthSectionHeight,
   DetailPanelShell,
   DetailTrendSection,
+  useDetailTrend,
   DetailListFooter,
   DetailRangeControl,
   computeDetailRange,
@@ -71,17 +72,12 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
   // filter bar pass nothing, in which case the payee trend defaults to the merchant's full history.
   const navigate = useNavigate()
   const { pos, size, panelRef, onDragStart, onResizeStart } = useDetailPanelChrome(onClose, { forceFloating, stackIndex })
-  const [trend, setTrend]               = useState([])
   const [displayName, setDisplayName]   = useState(getTxnName(txn))
   const [selectedMonth, setSelectedMonth] = useState(null)
-  const [trendLoading, setTrendLoading] = useState(true)
   const [rulePrompt, setRulePrompt]     = useState(null)
   const [detailCategories, setDetailCategories] = useState(categories)
   const [detailTxn, setDetailTxn] = useState(txn)
   const { tags: availableTags, loading: tagsLoading } = useTags()
-  // Hold the panel invisible until its geometry settles, so it fades in fully formed rather than
-  // visibly growing as the payee trend and tags land (see usePanelReveal).
-  const revealed = usePanelReveal(panelRef, !trendLoading && !tagsLoading)
   const [trashConfirmOpen, setTrashConfirmOpen] = useState(false)
   // A failed trash, surfaced rather than logged: the panel stays open and the row is untouched (the
   // close/reconcile happen only after the delete resolves), which without a notice reads as a dead button.
@@ -172,6 +168,30 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
   const openedMonth = txn?.date
     && (!dateStart || txn.date >= dateStart) && (!dateEnd || txn.date <= dateEnd)
     ? txn.date.slice(0, 7) : null
+  // The owner lens narrows the report as it does the page it was opened from (`lib/OwnerLensContext.jsx`).
+  const { params: lensParams } = useOwnerLens()
+  // When the caller hides the payee-activity section (e.g. the import rule-suggestions report, where
+  // all-time activity would include transactions outside the curated files), the trend is not fetched at
+  // all — it isn't shown, and skipping it also removes an extra paint stage.
+  const fetchTrend = useCallback(
+    () => api.getPayeeTrend(payee, dateStart || undefined, dateEnd || undefined, undefined, lensParams),
+    [payee, dateStart, dateEnd, lensParams],
+  )
+  const landOn = rows => setSelectedMonth(openedMonth || (rows.length > 0 ? rows[rows.length - 1].month : null))
+  const { trend, loading: trendLoading, failed: trendFailed, retry: retryTrend } = useDetailTrend(fetchTrend, {
+    active: showPayeeActivity,
+    view: 'Transaction detail (payee activity)',
+    onLoaded: landOn,
+  })
+  // Another of the payee's transactions opened in this panel lands on its own month; the trend is the same.
+  const [landedFor, setLandedFor] = useState(openedMonth)
+  if (landedFor !== openedMonth) {
+    setLandedFor(openedMonth)
+    if (showPayeeActivity && !trendLoading && !trendFailed) landOn(trend)
+  }
+  // Hold the panel invisible until its geometry settles, so it fades in fully formed rather than
+  // visibly growing as the payee trend and tags land (see usePanelReveal).
+  const revealed = usePanelReveal(panelRef, !trendLoading && !tagsLoading)
   // The transaction list defaults to the selected month but can widen to that bar's year or the whole
   // charted span (DetailRangeControl). `range` derives the fetch window + count/total; `rangeKey` keeps
   // the memo/fetch stable so re-clicking a bar inside the same window doesn't reload identical rows.
@@ -183,8 +203,6 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
     [rangeMode, rangeKey, trend, openedMonth],
   )
   const anchorReady = rangeMode === 'all' ? (trend.length > 0 || !!openedMonth) : !!selectedMonth
-  // The owner lens narrows the report as it does the page it was opened from (`lib/OwnerLensContext.jsx`).
-  const { params: lensParams } = useOwnerLens()
   const activeKey = anchorReady ? `${payee}|${rangeMode}|${rangeKey}|${lensParams.owner_lens || ''}` : null
   // The window + payee: what the list fetches, what "select all matching" resolves, and what a download of
   // the list exports.
@@ -205,31 +223,6 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
   } = usePagedTransactions({ activeKey, loadPage, exportParams: listParams, sortPreferenceKey: 'ui.transactionDetail.transactions.sort' })
 
 
-  useEffect(() => {
-    // When the caller hides the payee-activity section (e.g. the import rule-suggestions report, where
-    // all-time activity would include transactions outside the curated files), skip the trend fetch
-    // entirely — it isn't shown, and skipping it also removes an extra paint stage.
-    if (!showPayeeActivity) { setTrendLoading(false); return }
-    let cancelled = false
-    setTrendLoading(true)
-    api.getPayeeTrend(payee, dateStart || undefined, dateEnd || undefined, undefined, lensParams).then(rows => {
-      if (cancelled) return
-      setTrend(rows)
-      setTrendLoading(false)
-      if (openedMonth) {
-        setSelectedMonth(openedMonth)
-      } else if (rows.length > 0) {
-        setSelectedMonth(rows[rows.length - 1].month)
-      }
-    }).catch(() => {
-      if (cancelled) return
-      // Cleared for the same reason as the account trend: the effect re-runs per payee, so a kept series
-      // would be shown under a different payee's name.
-      setTrend([])
-      setTrendLoading(false)
-    })
-    return () => { cancelled = true }
-  }, [payee, dateStart, dateEnd, showPayeeActivity, openedMonth, lensParams])
 
   // Keep the visible month in sync with the just-saved override so the drawer reflects the manual fix immediately.
   function handleCatSaved(txnId, patch) {
@@ -629,6 +622,8 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
 
           <DetailTrendSection
             loading={trendLoading}
+            failed={trendFailed}
+            onRetry={retryTrend}
             trend={trend}
             emptyMessage="No history found for this payee."
             selectedMonth={selectedMonth}
