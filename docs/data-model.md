@@ -2724,98 +2724,72 @@ When the schema changes:
 
 ## Reporting assumptions
 
-- income groups match money-in transactions and expense groups money-out
-- a branch may still hold the other sign: an expense category holds refunds, an income category holds
-  reversals. Summaries include every matching transaction
-- `exclude_from_totals` is honored by every cross-cutting summary and chart. **A scope the user named
-  explicitly is the exception**: a drill into one group or category shows that group's own activity
-  unfiltered, so `/summary/by-category-in-group` applies no exclusion and the trend endpoints apply it
-  only when no `category_id` or `group_id` scopes them. A group or category include chip names a scope the same way,
-  so its rows count in every summary even when it is excluded: `group: Transfers` reports the transfers.
-  Tag, account and payee chips select rows without naming what they are filed under, so they do not.
-  `append_totals_exclusion` is the one implementation, shared by every summary and the list feed's
-  `view` drill so the two still agree. Asking for an excluded category's figures is not the same as
-  asking for a total
-- pending rows are left out of totals
-- **A group's total equals the sum of its category slices.** It holds because a leaf's type always
-  matches its group's. No single bucket looks wrong when it breaks, which is why it is tested
-  (`backend/tests/test_report_sign_filters.py`). Every category write enforces it, and a restore —
-  which inserts verbatim — has it re-asserted by the registered data step that also repairs a database
-  that already drifted (see [Schema evolution](#schema-evolution))
-- a category total counts the parts of a split, not the whole transaction (see
-  [Reading split rows](#reading-split-rows))
+### What a total counts
 
-### Totals come from the server
+- **A category's type places its transactions on the income or expense side, not their sign.** A refund counts in
+  its expense category and reduces it. Only an uncategorized transaction is placed by its sign.
+- **Pending and trashed transactions are left out.** The transaction list shows pending ones, so its total
+  includes them, except when it is opened on the spending, income or cash flow view.
+- **`exclude_from_totals` leaves a category out of every total, unless the user named what to report on.** Opening
+  one group, category or merchant, or including a group or category with a chip, shows all of its activity:
+  including `Transfers` reports the transfers. A tag, account or payee chip names no category, so the exclusion
+  still applies. Reports and the lists behind them share `append_totals_exclusion`, so that a list shows the
+  transactions its figure counted.
+- **A split counts as its parts** (see [Reading split rows](#reading-split-rows)).
+- **A group's total equals the sum of its categories.** It holds because a category's type is its group's (see
+  [What a group carries](#what-a-group-carries)). No single figure looks wrong when it breaks, so it is tested
+  (`backend/tests/test_report_sign_filters.py`).
+- **The spending and income trends leave out a category with no type**, which is one still in `Unassigned`, so a
+  trend can be lower than the total beside it. An import's unsorted labels are largely card payments and
+  transfers. In the breakdown they mostly cancel out; placed by sign, they would inflate both trends. Moving the
+  category into a group ends it.
 
-A total or breakdown is aggregated server-side, never by summing a fetched page, because the
-`/transactions` list is paginated and a client sum undercounts past the page size. A client gets a
-total from one of:
+### Totals in the client
 
-- a `/summary/*` endpoint, which returns a total and count per bucket
-- `range.total` / `range.count` from the monthly-trend aggregation (`computeDetailRange`)
-- the list response's `total` (count) and `sum_amount` (signed net over the whole filtered set)
+**The server works out every total and count.** The transaction list arrives in pages, so adding up the rows on
+hand gives a figure that is too low and looks right. `limit=0` returns every matching row and is only for a list
+known to be short.
 
-`/transactions` returns a default page; a scoped list that can exceed it paginates
-(`usePagedTransactions`). `limit=0` means "every matching row" and is for scopes known to be bounded.
+### Sign
 
-### One aggregation sign
+**A total is a signed net.** Income is negated so that it reads as positive, and money going the other way stays
+negative: a category whose refunds outweigh its spending is below zero and lowers the total. Dropping the sign
+would show those refunds as spending, and a breakdown would no longer agree with its trend.
 
-Every reporting bucket carries the **signed net**, through `_summary_signed_total_sql`: income-type
-buckets negate so income reads positive, and reverses (a refund in an expense bucket, a return in an
-income bucket) stay negative. A bucket whose refunds outweigh its spend is negative and reduces the
-period total. A total under `ABS` would show a net refund as spending and make the pies disagree with
-the trend.
-
-Charts that cannot draw a negative magnitude floor the geometry at zero on the client. Every displayed
-number keeps the signed value.
-
-**Which side a bucket is on is inherited.** A leaf usually carries no `category_type`, so "is this
-income" is `COALESCE(leaf, parent)` at the category level and `COALESCE(parent, leaf)` at the group
-level, where the bucket is the group. Selection and signing are separate expressions and both must
-resolve the type the same way.
+- **A chart that cannot draw a negative value draws zero.** The number shown beside it keeps its sign.
+- **Which categories are selected and how they are signed use the same type.** A category with no type of its own
+  takes its group's in both, or received income reads as a large negative expense.
 
 ### Averages
 
-An average per unit — month, quarter or year — divides by **elapsed days**, not by the number of
-buckets drawn, and is
-withheld where the window does not cover one whole unit. Buckets are uneven, a partial bucket at either
-end is not a whole one, and `txn.date` has no finer grain than a day.
+- **An average is per elapsed day, scaled to a month, quarter or year.** Dividing by the bars drawn would count a
+  partial month as a whole one. The days run from the first transaction in the window to the last.
+- **There is no average for a window shorter than one whole unit.** Four months of spending turned into a yearly
+  figure is a forecast.
+- **Same-span mode uses the mean of its bars**, because each is the same window in another period and they are
+  equal in length.
+- **One setting, the trend span, limits how far back the multi-period charts reach**, so that they agree on what
+  an average covers. It bases the average on recent history instead of on all the data. It is a limit and not a
+  second period: a selection longer than the span is drawn whole.
 
-- The span is the first and last transaction in the window, inclusive, which is why
-  `/summary/monthly-trend`, `/summary/monthly-cash-flow` and `/summary/monthly-by-group` return
-  `first_date` / `last_date`.
-- `frontend/src/lib/periodAverage.js` is the one implementation. It returns null when the window is too
-  short, and the caller hides the figure and any reference line.
-- Same-span mode on the single-period trend keeps the mean of its buckets, because those buckets are
-  the same window repeated across years and are equal by construction.
-
-The **trend span** (`frontend/src/lib/trendSpan.js`, `ui.dashboard.trendSpan`) limits how far back
-the dashboard's multi-period charts reach. It is one setting, so the charts agree on what an average
-covers, and it is what bases an average on a recent stretch rather than on all the data. It is a limit
-and never a second period: the page sets where each chart ends (the single-period trend at the
-selected period, or the data's last month with none picked; the Trends report's annual chart at the
-year that report shows; the cash-flow yearly trend at the data's last month), and N years is counted
-back from there in whole buckets of the grain drawn. A selection longer than the span is drawn whole.
+`lib/periodAverage.js` and `lib/trendSpan.js` are the only implementations.
 
 ### Cash flow
 
-Cash flow is a frame over the same population: all transactions, minus `exclude_from_totals`, netted.
+Cash flow covers every transaction except those in excluded categories, netted.
 
-- **`exclude_from_totals` is the whole exclusion mechanism.** Excluded from spending means excluded
-  from cash flow. An inflow that funds spending is categorized somewhere counted and reads as income; a
-  transfer to savings is categorized somewhere excluded and drops out. A second exclusion axis would
-  drift against the first.
-- **A credit-card payment** sits under `Transfers` and is excluded, while the card's purchases count at
-  their own dates.
-- **A bucket's side is the sign of its own net**, not its `category_type`. A bucket can change sides
-  between periods, so colour, order and identity are not keyed to the side.
-- **The atom is a category's net for the period.** A period's inflow is the sum of the categories that
-  net money in. A gross reading by row sign nets to the same figure with larger magnitudes on both
-  sides and does not reconcile with the diagram.
-- **A rolling window is calendar months**, so a ledger that skips a month still spans the labelled
-  period. A ledger shorter than the window starts where its data starts.
-- **A tag report has no cash-flow reading.** A signature bucket mixes categories of both directions and
-  has no `category_type`.
+- **`exclude_from_totals` is the only exclusion.** What is left out of spending is left out of cash flow. A second
+  setting would drift from the first.
+- **A credit card payment is excluded, and the card's purchases count on their own dates.** An inflow that funds
+  spending counts as income if its category counts; a transfer to savings does not.
+- **Inflow is the sum of the categories that net money in for the period**, and outflow of those that net it out.
+  Adding up transactions by sign gives the same net with larger figures on both sides, which would not match the
+  diagram.
+- **A category's side is the sign of its net, not its type**, so it can change sides between periods. Its color,
+  order and identity do not depend on the side.
+- **A rolling window is calendar months**, a month with no transactions included. A shorter ledger starts where
+  its data starts.
+- **A tag report has no cash flow view**, since one combination of tags can hold categories of both types.
 
 ## Transaction splits
 
@@ -2871,87 +2845,58 @@ Similar mechanisms are told apart in [`mechanism-index.md`](mechanism-index.md).
 
 ## Attached documents
 
-A **document** (`document`) is paperwork attached to a transaction. The row is the record; the bytes
-are a file under `documents/` beside the data database. The noun is "document" because "attachment"
-already means a tag attachment in this codebase.
+A **document** is a file or pasted text attached to a transaction, such as a receipt. The row (`document`) is the
+record, and the file is stored under `documents/` beside the data database. Both are in the data backup.
 
-- **A document may be stored before its transaction exists**: `txn_id` is NULL, and attaching sets it.
-  One table serves both states, so upload, extraction, viewing and backup are the same and attaching
-  never touches a file.
-- **Nothing cascades a stored document away.** Every wipe of the ledger names `document` explicitly.
-- **Detaching** returns a document to the stored set. **Deleting** removes the row and then the file.
-  Moving a document directly between transactions is refused.
-- **A document outlives every removal of its transaction but the purge.** Undoing or replacing an
-  import, removing a connection's synced transactions and deleting an account with its transactions
-  return its documents to the stored set first (`return_documents_to_stored`), folding into an identical
-  stored copy, so a re-import can have them attached again. A returned document keeps its `created_at`,
-  the date it was added, so it sorts among the stored set by that and not by when it came back. Only
-  purging the trash, deleting the document or wiping the ledger deletes one.
-- **Arriving where an identical file already is keeps the one already there.** The duplicate check on
-  upload applies to the stored set as its own scope.
-- **Several documents may hang off one transaction.**
-- **A name can be changed.** It is display and download text; the file is keyed by id.
+- **A document can be stored before its transaction exists.** `txn_id` is NULL until it is attached. The file is
+  the same either way, so attaching and detaching never touch it.
+- **Every wipe of the ledger names `document`**, because a stored document has no transaction to be deleted with.
+- **A document outlives its transaction, unless the Trash is emptied or the ledger wiped.** Any other
+  delete, such as undoing an import or removing an account, returns it to the stored set first
+  (`return_documents_to_stored`), so that it can be attached again after a re-import. It keeps the date it was
+  added.
+- **A document follows its transaction into the Trash and back.**
+- **A row that replaces its duplicate takes the documents with it.**
+  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
+- **An identical file is kept once** on a transaction, and once in the stored set. Two copies of a receipt could
+  not be told apart, so the copy already there stays.
 
-Storage:
+### Storage
 
-- **Files on disk, not blobs**, so backup and restore copy them between disk and zip member with a
-  fixed buffer.
-- **The directory is derived from the data database's path**, not `DATA_DIR`, so a `DB_PATH` override
-  keeps documents beside the ledger that references them.
-- **The file is written first and the row second.** A crash leaves a file with no row, which a sweep
-  reclaims, and never a row with no file. Each file is written to a temporary name and `os.replace()`d,
-  so a file present under its real name is complete.
-- **`sha256` and `byte_size` describe the stored bytes.** The digest lets a restore tell a complete file
-  from a torn one, extends the backup's integrity check to the files, and is the key for the duplicate
-  check.
-- **Removal is derived.** Whatever destroys documents deletes rows (or lets the cascade) and then sweeps
-  files no row references. Incremental callers spare recently written files, since a file is
-  unreferenced between its write and its row commit.
-- **Documents follow their transaction through the trash**: hidden with it, restored with it, and
-  deleted when it is purged. A stored document has no trash.
-- **They ride the data backup**: rows in the `documents` section, each file as `documents/<id>`. Their
-  digests are not repeated in `meta.json`.
-- **Drift resolves toward keeping the ledger.** An export whose file is missing writes the row without
-  its member. A file that is there but cannot be opened is not drift but a setup mistake (an owner left
-  over from another user), so the export refuses and names it, as the database check does, and serving it answers with the reason
-  instead of a 200 that drops partway. A restore reports a document it could not write or that failed its digest, deletes a
-  corrupt file, and continues.
+- **Documents are files, not blobs**, so a backup and a restore copy them without holding one in memory.
+- **They sit beside the data database, not in `DATA_DIR`**, so a `DB_PATH` override keeps them with the ledger that
+  refers to them.
+- **The file is written before its row, and deleted after it.** The two cannot share a transaction, and in this
+  order a crash leaves an unused file instead of a document that will not open.
+- **Files are removed by comparing the folder with the rows**, never one by one beside each delete. The sweep also
+  clears what a crash left. One that can run while a document is being added has to spare recent files, whose row
+  may not be committed yet.
+- **`sha256` and `byte_size` describe the stored file**, not the upload. The digest shows whether a restored file
+  is complete and finds a second copy.
+- **A missing or damaged file never costs the ledger.** A backup is made without a missing file, and a restore
+  reports one it could not write or that fails its digest, and finishes. A file that is there but cannot be
+  opened does stop a backup, because it is a setup mistake that can be fixed.
 
-Content:
+### Content
 
-- **Accepted kinds**: files, photographs, pasted text, pasted HTML, and a saved email (`.eml`), which is
-  converted at ingest to its HTML or plain part with the subject as the filename. `message/rfc822` is
-  never a stored type.
-- **A formatted paste is stored as `text/html`** when it contains markup, so a receipt's table layout
-  is kept, including any edits made in the preview — unless it is converted to plain text, which stores
-  `text/plain`. An edited paste is stored as the preview's sanitized markup, not the clipboard's.
-- **Every document is served with `Content-Security-Policy: sandbox; default-src 'none'`**, so stored
-  HTML runs no script and fetches nothing. The attach preview rebuilds the same policy on the client
-  (`lib/pastedHtmlPreview.js`).
-- **An oversized photograph is downscaled once at ingest and the original is not kept.** PDFs pass
-  through byte for byte. `MAX_DOCUMENT_BYTES` caps a file.
-- **Editing a `text/plain` document replaces it** (`replace_document_text`): a new file is written, the
-  old row deleted and the new one inserted in one transaction, and the old file removed afterwards.
-  The file cannot be rewritten in place because `sha256` must describe the bytes on disk. The filename
-  and `created_at` carry over; **the id changes**, so every holder of the id swaps it.
+- **A large photo is reduced when it is added, and the original is not kept.** A PDF is stored unchanged.
+- **A saved email is stored as its HTML or text**, named by its subject, because no browser opens an `.eml`.
+- **Formatted text is stored as HTML**, which keeps a receipt's table, unless it is converted to plain text.
+- **Editing a text document replaces it, so its id changes.** Rewriting the file would leave a moment when the
+  digest does not match it. Anything holding the id has to take the new one.
+- **HTML comes from someone else and is shown as untrusted** (`security-model.md` → *Rendering documents a user
+  supplied*).
 
-Text and search:
+### Text and search
 
-- **`document.text`** holds text obtained from the document. NULL means none was obtained, which is
-  distinct from empty.
-- **`text_source`** records how it was obtained, because the sources differ in reliability: `verbatim`
-  (pasted text, exactly as written, never to be replaced by an extraction), `html_text` (markup with
-  tags removed), or a PDF's own text layer. A PDF yielding only stray characters is recorded as having
-  no text.
-- **`document_fts`** is an FTS5 index over `document.text`, maintained by triggers, because rows leave
-  by `ON DELETE CASCADE` and arrive by restore, where no application code runs. It is derived, is not
-  backed up, and is rebuilt when created.
-- A stored document's text is indexed but found from the ledger only once it is attached.
-- The list feed projects `matched_document` on rows whose match came from a document, and
-  `matched_hidden_text` on rows matched through raw or captured text, only when the filter has such a
-  component. A row marked for hidden text or a split label also carries `matched_search_text`, the text
-  searched for, and each matching document entry carries `match_excerpt`, the passage as `{text, hit}`
-  segments from FTS5 `snippet()`, so the hover explaining the match can highlight it.
+- **`document.text` is for search only.** Its spacing is collapsed and its length capped; the file has the
+  original. NULL means there is no text, as for a photo, and the document works without it.
+- **`text_source` records where the text came from**, because the sources differ in reliability: `verbatim` for
+  pasted text, which a later extraction must not replace, `html_text`, or `pdf_text` for a PDF's own text layer.
+- **`document_fts` is maintained by triggers.** Rows are removed by cascade and added by a restore, where no
+  application code runs. It is derived and is not backed up.
+- **A stored document is not found by a ledger search until it is attached.** A row found through its document is
+  marked, since nothing else on the row shows why it matched.
 
 ## Multi-payment purchases
 

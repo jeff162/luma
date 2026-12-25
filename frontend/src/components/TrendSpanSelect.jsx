@@ -6,7 +6,7 @@ import { TREND_SPAN_ALL, TREND_SPAN_PRESET_OPTIONS, parseTrendSpan } from '../li
 
 /*
  * The chooser for how far back a trend chart reaches — see `lib/trendSpan.js` for what the value means
- * and why the three charts share one. Presentational: the setting is read and persisted once by the
+ * and why the charts share one. Presentational: the setting is read and persisted once by the
  * page, so every chart in a frame moves together.
  *
  * Presets only. The span is a limit counted back from where the page ends the chart, so it never names a

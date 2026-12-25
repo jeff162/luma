@@ -10,7 +10,7 @@ The mechanism behind each bound is owned elsewhere:
 | Database concurrency, and why a write transaction contains only its own work | `architecture.md` → *Database concurrency* |
 | Provider request budgets, pacing and pausing | `building-a-connector.md` → *Request budgets and pausing* |
 | Backup/restore streaming and the NDJSON layout | `data-model.md` → *Backups* |
-| The list `limit` contract | `data-model.md` → *Totals come from the server* |
+| The list `limit` contract | `data-model.md` → *Totals in the client* |
 | Windowing and paging rules for a list | `ui-patterns.md` → *Tables and lists* |
 
 ## Contents

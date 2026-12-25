@@ -28,11 +28,11 @@ caller, because the contract each one illustrated still held.
 method below: rewritten, with what they moved now in code comments and the citations to them repointed.
 `data-model.md` is being taken next, ahead of `security-model.md`, a section at a time: *Core hierarchy*,
 *Owners*, *Accounts*, *Transactions*, *Categories*, *Tags*, *Filtering transactions*, *Rules*, *Recurring
-series*, *Reimbursable expenses*, *Multi-payment purchases* and *Transaction splits* are done.
+series*, *Reimbursable expenses*, *Multi-payment purchases*, *Transaction splits*, *Reporting assumptions* and
+*Attached documents* are done.
 
-Proposed for the next sections, not yet agreed: review the short ones together in one or two rounds
-(*Reporting assumptions*, *Attached documents*, *Watched import folders*, *Schema evolution*), and split *Import
-batches and profiles* into two or three.
+Proposed for the next sections, not yet agreed: *Watched import folders* and *Schema evolution* together,
+then *Import batches and profiles* in two or three parts.
 
 ## Scope
 

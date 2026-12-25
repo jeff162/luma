@@ -49,9 +49,8 @@ are separate tiers with real costs (a system binary; a per-call API key) and are
 `text_source` records which tier produced what is stored, so a document extracted by a weaker tier
 stays identifiable when a better one arrives.
 
-See `docs/data-model.md` -> Attached documents for the invariants and the reasoning behind each -- the
-write order, the digest, why ingest is lossy for photographs and lossless for PDFs, and why the per-file
-cap is generous rather than rationing.
+See `docs/data-model.md` -> Attached documents for the invariants that reach beyond this module: what
+happens to a document when its transaction is deleted, and what a backup and a restore rely on.
 """
 
 from __future__ import annotations
@@ -426,10 +425,11 @@ def prepare_document(data: bytes, filename: Optional[str], declared_mime_type: O
 # own text layer is exact, OCR is a guess — and anything reading the text later (a search result's
 # confidence, a decision to re-extract when a better tier becomes available) needs to know which it got.
 TEXT_SOURCE_PDF_LAYER = "pdf_text"
-# The document *is* text — pasted out of a mail client, most often. Nothing was extracted and nothing
-# was interpreted, which is why this is a distinct value rather than reusing an extraction tier: it is
-# the most trustworthy text the store can hold, and a later re-extraction pass must never treat it as a
-# weaker tier's output to be improved upon.
+# The document *is* text — pasted out of a mail client, most often. The words are the document's own, with
+# nothing interpreted, which is why this is a distinct value rather than reusing an extraction tier: a
+# later re-extraction pass must never treat it as a weaker tier's output to be improved upon. Only the
+# words are exact: like every tier's, the text is a search copy, with its spacing collapsed and its length
+# capped, and the file holds what was pasted.
 TEXT_SOURCE_VERBATIM = "verbatim"
 # The document is HTML — a receipt copied out of an email, which keeps the table the mail client drew.
 # Its searchable text is the markup with the tags taken out: derived, but from the document's own words
@@ -457,17 +457,16 @@ def extract_text(data: bytes, mime_type: str) -> tuple[Optional[str], Optional[s
     Photographs return `(None, None)`: reading those is OCR, which is a declared capability behind a
     system binary and deliberately not part of this tier.
 
-    `(None, None)` is a real answer, not a failure. It means *no text was obtained*, which is distinct
-    from a document whose text is genuinely empty, and it is what tells a later pass that this document
-    is a candidate for a tier that does not exist yet. A PDF this cannot parse returns it too: a
-    document whose text could not be read is still a perfectly good document, and refusing the
-    attachment over it would trade the file for its index entry.
+    `(None, None)` is a real answer, not a failure. It means *there is no text to search*, whether the
+    document holds none or none could be read; an empty string is never returned. A PDF this cannot parse
+    returns it too: a document whose text could not be read is still a perfectly good document, and
+    refusing the attachment over it would trade the file for its index entry.
     """
     if mime_type == HTML_MIME_TYPE:
         text = _collapse_whitespace(html_to_text(data.decode("utf-8", errors="replace")))
         return (text[:MAX_EXTRACTED_TEXT_CHARS] or None), (TEXT_SOURCE_HTML_TEXT if text else None)
     if mime_type == TEXT_MIME_TYPE:
-        # No extraction step: the bytes are the text. Decoded leniently because this has already been
+        # No extraction step: the words are the file's own. Decoded leniently because this has already been
         # confirmed as text and a stray undecodable byte is not worth losing a receipt over.
         text = _collapse_whitespace(data.decode("utf-8", errors="replace"))
         return (text[:MAX_EXTRACTED_TEXT_CHARS] or None), (TEXT_SOURCE_VERBATIM if text else None)

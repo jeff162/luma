@@ -14,7 +14,7 @@ can then be wrong, or a split can be lost, with nothing on screen saying so.
 - no category or amount change leaves a claim larger than the Reimbursable money its transaction holds
 - a split's parts add up after a sync or an import revises the amount, and the row is marked as needing review
 - the outstanding total equals the Reimbursable group's balance in every case below
-- replacing a transaction with its duplicate keeps the split and the claims
+- replacing a transaction with its duplicate keeps the split, the claims and the attached documents
 - no purchase is left with one payment
 - a reimbursement written off in full still lists its transaction and shows its marker on the row
 - reopening a reimbursement never fails without an explanation, and never discards a later edit
@@ -31,6 +31,9 @@ Reproduced on a scratch ledger:
   longer add up, or a claim is larger than the charge.
 - **Replacing a duplicate** (`resolve_suspect`, action `replace`) gives the surviving row the category from before
   the split, as a manual one. The split and the claims stay on the trashed row.
+- **Any confirmed duplicate leaves its documents behind**, whether the user or an account merge confirmed it.
+  `carry_user_edits` moves the category, name, notes and tags. The documents stay on the row that was removed,
+  where nothing shows them, and are deleted if it is purged.
 - **Trashing a repayment after its record is completed** leaves the expense in the group, and `outstanding` skips
   completed records.
 - **Emptying a purchase's payment from the Trash** leaves a purchase of one. `trg_purchase_link_prune` acts only

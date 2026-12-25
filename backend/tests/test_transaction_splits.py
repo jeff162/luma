@@ -572,6 +572,17 @@ class SplitReportingTests(SplitFixtureMixin, unittest.TestCase):
             }).json()
             self.assertEqual(cash_flow[0]["total"], -100.0)
 
+    def test_a_window_anchored_to_the_latest_activity_counts_a_split_part_as_activity(self):
+        # The part is the category's newest activity, and `txn.category_id` does not name that category.
+        with api_client() as (client, path):
+            account, _, leaves, _ = self._split_100(client, path)
+            self._add_txn(path, account=account, amount=10.0, date="2015-01-10",
+                          category=leaves["Hardware Fixture"])
+            rows = client.get("/api/transactions/summary/monthly-trend", params={
+                "category_id": leaves["Hardware Fixture"], "months": 36, "anchor": "latest",
+            }).json()
+            self.assertEqual([(r["month"], r["total"]) for r in rows], [("2026-04", 40.0)])
+
     def test_an_excluded_part_drops_out_while_its_sibling_still_counts(self):
         # The half of a purchase moved into a transfer-style excluded group must leave the totals, and
         # the other half must not follow it. Exclusion is per allocation, not per transaction.

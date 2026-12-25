@@ -537,7 +537,7 @@ def monthly_trend(
         _expanded = txn_effective_sql(conn, expand=True)
         if anchor_latest:
             anchor_row = conn.execute(
-                f"SELECT MAX(t.date) AS m FROM txn t {join_sql} {where}",
+                f"SELECT MAX(t.date) AS m FROM {_expanded} t {join_sql} {where}",
                 params,
             ).fetchone()
             anchor_date = anchor_row["m"] if anchor_row else None

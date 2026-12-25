@@ -1040,11 +1040,11 @@ def init_db(db_path: str | None = None):
                 byte_size   INTEGER NOT NULL,
                 sha256      TEXT NOT NULL,
                 created_at  TEXT NOT NULL,
-                -- Text pulled out of the document, and which tier produced it ('pdf_text' for a digital
-                -- PDF's own text layer). NULL means no text was obtained — a photograph before OCR is
-                -- offered, or a PDF with no text layer — which is distinct from a document whose text is
-                -- genuinely empty. Search reads this; nothing else depends on it, so a document with no
-                -- text is fully functional.
+                -- The document's text as search reads it, spacing collapsed and length capped, and where
+                -- it came from ('pdf_text' for a digital PDF's own text layer). The file has the original.
+                -- NULL means there is no text to search: a photograph, a PDF with no text layer, or a
+                -- document with no words in it. An empty string is never stored. Nothing but search
+                -- depends on this, so a document with no text is fully functional.
                 text        TEXT,
                 text_source TEXT
             );

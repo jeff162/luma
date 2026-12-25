@@ -3,20 +3,21 @@
 
 /*
  * How much history the Dashboard's multi-period charts draw — the single-period Trend card, the Trends
- * report's Annual totals chart, and the cash-flow frame's Yearly trend. All three used to run back to
- * the first transaction in the ledger, which is both unreadable at twenty years of bars and the wrong
+ * report's Annual totals chart, the cash-flow frame's Yearly trend, and the Balances history. Running
+ * back to the first transaction in the ledger is both unreadable at twenty years of bars and the wrong
  * denominator for someone asking what a typical recent year looks like.
  *
  * **This is a limit, not a period.** The page decides where a chart ends; the span only says how far
  * back from that end it reaches. The single-period trend ends at the selected period (or at the data's
  * last month when nothing is picked), the Trends report's annual chart at the year that report shows,
- * and the cash-flow yearly trend at the data's last month. Counting back from the chart's own end is
+ * the cash-flow yearly trend at the data's last month, and the Balances history at the period's end or
+ * the last month with a balance, whichever is earlier. Counting back from the chart's own end is
  * what keeps the span from ever disagreeing with the selection: a selection is never older than the
  * history counted back from it. A selection longer than the span is still drawn whole, because a chart
  * that cannot show the period it is captioned with is broken (`calendarTrendBuckets` widens to it).
  *
- * **One setting across the three charts**, persisted under `TREND_SPAN_PREF_KEY`: "how much history do
- * I want to look at" is one answer, and three charts that each remembered their own would let the
+ * **One setting across the charts**, persisted under `TREND_SPAN_PREF_KEY`: "how much history do
+ * I want to look at" is one answer, and charts that each remembered their own would let the
  * reports disagree about what "average" covers. The average is the reason it exists at all: it is what
  * bases a chart's average on a recent stretch rather than on all the data.
  *
