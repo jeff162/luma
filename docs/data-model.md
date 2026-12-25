@@ -1414,9 +1414,10 @@ account and posting date with the same description, has an amount the suspect's 
 a garbling of: the same amount without its cents, or one at least `FAR_TOO_LARGE` times smaller.
 Descriptions compare by their words, without month names, numbers and short words, because a copy can carry
 its date in front. The row beside it may be in the trash, since the real copy may have been set aside as a
-duplicate. New rows from every sync and file import are checked. Rows already held when the feature arrived
-are checked once, and only a connection's: a file's look-alikes are nearly all genuine, and years of them at
-once would bury the real ones.
+duplicate. A row is checked when it first enters the ledger, which for one held back as a duplicate is when it
+is let in. *Import anyway* is the exception, because the user has looked at the row and chosen it. Rows already
+held when the feature arrived are checked once, and only a connection's: a file's look-alikes are nearly all
+genuine, and years of them at once would bury the real ones.
 
 **Wrong dates and amounts** are added by hand, with the right value. An extra copy the check misses is added
 the same way. A connection's rows can also be named by the provider's id, several at once or none, which

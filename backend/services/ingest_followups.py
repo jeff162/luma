@@ -5,8 +5,8 @@
 The checks an ingest owes the rows it brought, recorded with them and run once they have committed.
 
 An import, a sync, Import anyway and a re-judged rejection each bring rows that three checks look at: the
-cross-account duplicate sweep, the garbled-copy check and the marketplace order link. Each reads beyond the
-rows, so it runs after the ingest's transaction rather than inside it (`docs/architecture.md` → *Database
+cross-account duplicate sweep, the garbled-copy check and the marketplace order link. Import anyway owes no
+garbled-copy check, since the user has looked at the row and chosen it. Each check reads beyond the rows, so it runs after the ingest's transaction rather than inside it (`docs/architecture.md` → *Database
 concurrency*), and each looks only at the rows named, so no later ingest goes over them again. A check
 that failed used to be logged and never run again for those rows.
 
@@ -64,13 +64,10 @@ def owe(conn: sqlite3.Connection, check_name: str, *, batch_id: str | None = Non
     ).lastrowid
 
 
-def owe_batch(conn: sqlite3.Connection, batch_id: str, txn_ids: Iterable[str] | None = None, *,
-              garbled_copies: bool = True) -> list[int]:
+def owe_batch(conn: sqlite3.Connection, batch_id: str, txn_ids: Iterable[str] | None = None) -> list[int]:
     """The checks a batch's new rows are owed: `txn_ids`, or the whole batch."""
-    checks = (DUPLICATE_SWEEP, GARBLED_COPIES, MARKETPLACE_LINK) if garbled_copies else (
-        DUPLICATE_SWEEP, MARKETPLACE_LINK)
     ids = None if txn_ids is None else list(txn_ids)
-    return [debt for check in checks if (debt := owe(conn, check, batch_id=batch_id, txn_ids=ids)) is not None]
+    return [debt for check in CHECK_ORDER if (debt := owe(conn, check, batch_id=batch_id, txn_ids=ids)) is not None]
 
 
 def overdue(conn: sqlite3.Connection) -> bool:
@@ -87,7 +84,7 @@ def settle(owed_ids: Iterable[int] | None = None, *,
     """Run the checks `owed_ids` names, or every overdue one when it is None, and delete each debt with the
     check that settled it. Never raises: the ingest has already landed, and a check that fails is logged and
     left owed. `file_lines` is `{txn id: record}` from a file import, the evidence the garbled-copy check
-    keeps; a retry has none, and lists the row without it.
+    keeps; a retry or a re-judged rejection has none, and lists the row without it.
 
     Debts of one check over one batch, with the same options, are run together, which is how a sync's
     per-page debts become one sweep per card."""

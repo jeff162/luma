@@ -138,10 +138,6 @@ Noticed while working on earlier sections. Check each against the code when its 
   `connection.captured_fields`, `connection.realtime_balances`,
   `csv_import_profile.amount_convention`, `enrich_from_source`, and the `watch_purge_*` columns.
 - **JSON columns** (`column_map`, `config_snapshot` and the rest) have not been checked for described contents.
-- ***Data problems*** says new rows from every sync and file import get the garbled-copy check. Rows brought in
-  by *Import anyway*, or by re-judging a rejection, do not (`garbled_copies=False` in
-  `routers/import_export/core.py`), and nothing gives the reason. The docstring of
-  `services/ingest_followups.py` says all three checks look at them. Ask the user which is intended.
 - ***Rule suggestions*:** whether a merchant is split by owner is worked out partly from existing rules, and
   that query (`_generate_rule_suggestions`) also reads rules in the trash. Ask the user whether it should.
 - ***Categorization at import*:** applying a batch's category mappings writes `manual` onto every row with the

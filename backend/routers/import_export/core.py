@@ -5367,8 +5367,8 @@ def rejudge_orphaned_rejections(conn) -> list[int]:
     An enrichment the row no longer stands behind (it is being
     imported, or now names a different match) is reversed.
 
-    The rows it imports are owed the checks a fresh import's are, bar the garbled-copy check
-    (`ingest_followups`). Returns those debts, for `finish_restored_rejections` once the caller has committed."""
+    The rows it imports are owed the checks a fresh import's are (`ingest_followups`): held back until now,
+    they have had none of them. Returns those debts, for `finish_restored_rejections` once the caller has committed."""
     owed: list[int] = []
     orphaned = orphaned_rejections(conn)
     for position, (batch_id, row_numbers) in enumerate(orphaned):
@@ -5456,7 +5456,7 @@ def rejudge_orphaned_rejections(conn) -> list[int]:
                 recategorize_all(conn, txn_ids=imported_ids)
                 suppress_batch_funding_legs(conn, batch_id, txn_ids=imported_ids)
                 owe_recurring_rescan(conn, imported_ids)
-                owed += ingest_followups.owe_batch(conn, batch_id, imported_ids, garbled_copies=False)
+                owed += ingest_followups.owe_batch(conn, batch_id, imported_ids)
     return owed
 
 
@@ -5464,9 +5464,9 @@ def finish_restored_rejections(owed: list[int]) -> None:
     """The post-commit passes a fresh import runs over its rows, for the rejections
     `rejudge_orphaned_rejections` brought in: the checks it owed them — the full duplicate sweep, promotion
     included, since unlike Import anyway no one has overruled anything here, so an exact match inside a
-    merged group is confirmed as a fresh import would confirm it, and the marketplace link — then the refund
-    and wallet-funding pairings. Each opens its own connection, after the caller's transaction, for the
-    reason given on `sweep_import_suspects`."""
+    merged group is confirmed as a fresh import would confirm it, the garbled-copy check and the
+    marketplace link — then the refund and wallet-funding pairings. Each opens its own connection, after the
+    caller's transaction, for the reason given on `sweep_import_suspects`."""
     if not owed:
         return
     ingest_followups.settle(owed)

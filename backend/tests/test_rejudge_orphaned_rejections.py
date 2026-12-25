@@ -172,6 +172,26 @@ class RejudgeOrphanedRejectionsTests(unittest.IsolatedAsyncioTestCase):
                 "WHERE t.import_batch_id = ? AND t.date = '2025-11-03'", (bank,)).fetchone()
         self.assertEqual(restored["suspect_account"], other_id)
 
+    async def test_a_garbled_copy_an_undo_lets_in_is_listed(self):
+        # Both files hold a charge and a copy of it without its cents. The bank's two rows were refused as
+        # duplicates of the aggregator's, so its own import never checked them.
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("INSERT INTO csv_import_profile (id, name, column_map) VALUES ('bank', 'Bank', '{}')")
+        aggregator = await self._import("aggregator.csv", AGGREGATOR_EXPORT + "2025-11-03,CORNER DELI,-14.00\n")
+        bank = await self._import("bank.csv", (
+            "Date,Description,Amount\n"
+            "2025-11-03,POS PURCHASE 0042,-14.50\n"
+            "2025-11-03,POS PURCHASE 0042,-14.00\n"
+            "2025-11-21,WATER UTILITY,-30.00\n"), profile_id="bank")
+        self.assertEqual(len(self._held(bank)), 2)
+
+        self._undo(aggregator)
+
+        with self._use_db_path(), get_db() as conn:
+            suspects = [r["amount"] for r in conn.execute(
+                "SELECT amount FROM data_problem_txn WHERE role = 'suspect'")]
+        self.assertEqual([abs(amount) for amount in suspects], [14.0])
+
     async def test_a_purged_match_does_not_bring_its_duplicate_back(self):
         # The aggregator is still imported; the user deleted its deli row outright. That is a decision
         # about the transaction, and undoing an unrelated file must not reopen the bank's rejection.
