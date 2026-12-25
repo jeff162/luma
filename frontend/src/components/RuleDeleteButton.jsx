@@ -55,7 +55,7 @@ export default function RuleDeleteButton({ onDelete, disabled = false }) {
             />
             <span>
               Also re-evaluate the transactions this rule categorized, so they fall to another matching
-              rule or back to uncategorized. Off leaves their categories as they are.
+              rule or back to uncategorized, and lose this rule’s rename and tags. Off leaves them as they are.
             </span>
           </label>
         </AppConfirmDialog>,

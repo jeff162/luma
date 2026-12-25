@@ -20,6 +20,10 @@ a co-match or a scope split. The one thing it can get wrong is a nesting pair, b
   ambiguity in the rules themselves, so nothing here tries to resolve it: the pair is named and the
   user decides, usually by making the ranges disjoint.
 
+- **`matcher_tie` (warning).** Two rules with the same text, limits, amounts and direction, so only the
+  rule id picks one. The one-rule-per-matcher check admits two such pairs: rules limited to two accounts
+  that have since been merged, and rules that differ only in whether they also read the import text.
+
 - **`matcher_co_match` (warning).** Two rules whose matchers neither repeat nor contain each other, both
   matching one real transaction — `delta` and `hertz` against a "DELTA HERTZ" row. The ordering settles
   it on keyword length, but length is only a stand-in for containment ("a longer substring matches a
@@ -47,7 +51,7 @@ a co-match or a scope split. The one thing it can get wrong is a nesting pair, b
   otherwise the pair changes nothing anyone would see.
 
 **Either warning drops to information when the winner does not change the outcome**
-(`_outcomes_agree`), as `amount_overlap_benign` and `matcher_co_match_benign`. Precedence does not pick
+(`_outcomes_agree`), as `amount_overlap_benign`, `matcher_tie_benign` and `matcher_co_match_benign`. Precedence does not pick
 one rule to apply: every matching rule contributes, and precedence decides each action separately
 (`categorizer.categorize_transaction`). The category is the first matching rule's that sets one, the
 rename likewise, and the tags are every matching rule's. So the winner decides a row only where both
@@ -64,11 +68,11 @@ The action each kind carries follows from that split. The *ambiguous* pair offer
 there is to refine the conditions until the rules are unambiguous, and deleting one is picking a side
 rather than fixing the model. A pair whose winner changes nothing can offer one, through
 `removable_rule_id`, but only where deleting that rule changes nothing, which is the stricter test
-(`_actions_agree`): the deleted rule's tags, rename, series and alert go with it, so both rules must carry
-the same ones. That is a nesting pair's inner rule, from the rules alone, and a benign pair's rule whose
+(`_actions_agree`): the deleted rule's tags, rename and alert go with it, so both rules must carry the
+same ones, and neither may own a recurring series. That is a nesting pair's inner rule, from the rules alone, and a benign pair's rule whose
 every transaction the other rule also matches, read off the ledger scan.
 
-The kinds cannot collide. `amount_overlap` requires identical matcher text and the two nesting kinds
+The kinds cannot collide. `amount_overlap` and `matcher_tie` require identical matcher text and the two nesting kinds
 require one matcher inside the other; `matcher_co_match` takes what is left, matchers that are neither
 the same nor nested. The overlap and co-match kinds require the two rules' priorities and scopes to tie,
 because either difference is a real refinement that precedence reads before any of this.
@@ -110,6 +114,7 @@ import math
 import sqlite3
 
 from backend.services.account_groups import effective_account_id_sql, joined_group_owner_sql
+from backend.services.rule_fields import rules_interchangeable
 from backend.services.categorizer import (
     MerchantMatcher,
     merchant_matcher,
@@ -128,6 +133,8 @@ _SEVERITY_ORDER = {SEVERITY_WARNING: 0, SEVERITY_INFO: 1}
 
 KIND_AMOUNT_OVERLAP = "amount_overlap"
 KIND_AMOUNT_OVERLAP_BENIGN = "amount_overlap_benign"
+KIND_TIE = "matcher_tie"
+KIND_TIE_BENIGN = "matcher_tie_benign"
 KIND_MATCHER_NESTING = "matcher_nesting"
 KIND_SCOPE_SPLIT = "matcher_scope_split"
 KIND_CO_MATCH = "matcher_co_match"
@@ -142,8 +149,8 @@ KIND_PRIORITY_SHADOW = "matcher_priority_shadow"
 # cannot hide a warning.
 # A priority shadow changes the outcome but is dismissible all the same, because what picks its winner is
 # the user's own priority setting rather than an accident of the ordering.
-DISMISSIBLE_KINDS = (KIND_MATCHER_NESTING, KIND_SCOPE_SPLIT, KIND_AMOUNT_OVERLAP_BENIGN, KIND_CO_MATCH_BENIGN,
-                     KIND_PRIORITY_SHADOW)
+DISMISSIBLE_KINDS = (KIND_MATCHER_NESTING, KIND_SCOPE_SPLIT, KIND_AMOUNT_OVERLAP_BENIGN, KIND_TIE_BENIGN,
+                     KIND_CO_MATCH_BENIGN, KIND_PRIORITY_SHADOW)
 
 # A row matching more than this many rules contributes no pairs. The pair enumeration below is O(k^2) in
 # that count, and a row drawing dozens of rules is itself the finding — reporting hundreds of pairs off it
@@ -345,27 +352,20 @@ def _outcomes_agree(a: dict, b: dict) -> bool:
 
 
 def _actions_agree(a: dict, b: dict, tags: dict[str, frozenset]) -> bool:
-    """Do the two rules carry the same actions: category, rename, tags, the recurring flag and the alert?
+    """Do the two rules take the same actions (`rule_fields.RULE_ACTIONS`)?
 
     The test for deleting one of them, which is stricter than `_outcomes_agree`. A rename or tag only one
     rule carries changes nothing about which of the two wins, but it goes when that rule is deleted.
     """
-    if a["category_id"] != b["category_id"]:
-        return False
-    if normalize_clean_name(a["clean_name"]) != normalize_clean_name(b["clean_name"]):
-        return False
-    if bool(a["is_recurring"]) != bool(b["is_recurring"]):
-        return False
-    if bool(a["alert"]) != bool(b["alert"]) or (a["alert_message"] or "") != (b["alert_message"] or ""):
-        return False
-    return tags.get(a["id"], frozenset()) == tags.get(b["id"], frozenset())
+    return rules_interchangeable(a, b, tags.get(a["id"], frozenset()), tags.get(b["id"], frozenset()))
 
 
 def _contention_kind(a: dict, b: dict, texts_a: MerchantMatcher, texts_b: MerchantMatcher) -> str | None:
     """For two rules that can claim one row: the warning kind when precedence picks between them on
     nothing about the two rules, else None. Identical matchers are settled by the amount span, which is a
-    refinement only when one range contains the other; other matchers by text length, which is one only
-    when they nest. A scope difference is read before either and is always a refinement.
+    refinement only when one range contains the other, or by the direction where the ranges are the same;
+    with those the same too, only the rule id is left. Other matchers are settled by text length, which is
+    a refinement only when they nest. A scope difference is read before either and is always a refinement.
 
     A priority difference is read before everything, and is the user's own decision about the pair.
 
@@ -377,6 +377,10 @@ def _contention_kind(a: dict, b: dict, texts_a: MerchantMatcher, texts_b: Mercha
         return None
     if texts_a == texts_b:
         range_a, range_b = _amount_range(a), _amount_range(b)
+        if range_a == range_b:
+            # Direction is the one term left, and a rule limited to one side is the narrower.
+            same_direction = str(a["debit_credit"] or "both") == str(b["debit_credit"] or "both")
+            return KIND_TIE if same_direction else None
         if _range_contains(range_a, range_b) or _range_contains(range_b, range_a):
             return None
         return KIND_AMOUNT_OVERLAP
@@ -475,7 +479,7 @@ def _co_match_findings(rules: list[dict], texts: dict, rank, tags, pairs, rule_c
     unrelated keywords ever land in one merchant name is a fact about the ledger.
 
     Three filters over what the scan found, and each drops a pair precedence resolves honestly:
-    identical matchers belong to `amount_overlap`, nesting matchers to `matcher_nesting`, and a pair whose
+    identical matchers belong to `amount_overlap` and `matcher_tie`, nesting matchers to `matcher_nesting`, and a pair whose
     scopes differ is separated by scope — a term that *is* a refinement — before matcher length is read.
     """
     by_id = {rule["id"]: rule for rule in rules}
@@ -582,17 +586,18 @@ def find_rule_overlaps(conn: sqlite3.Connection, *, include_dismissed: bool = Fa
 
             texts_a, texts_b = texts[first["id"]], texts[second["id"]]
             if texts_a == texts_b:
-                if _contention_kind(first, second, texts_a, texts_b) != KIND_AMOUNT_OVERLAP:
+                kind = _contention_kind(first, second, texts_a, texts_b)
+                if kind is None:
                     continue
                 benign = _outcomes_agree(first, second)
                 evidence = pairs.get(tuple(sorted((first["id"], second["id"]))))
-                findings.append(
-                    _amount_overlap_finding(
-                        first, second, range_a, range_b, rank, benign=benign,
-                        removable=(_removable_by_coverage(first, second, evidence, rule_counts, rank)
-                                   if benign and _actions_agree(first, second, tags) else None),
-                    )
-                )
+                removable = (_removable_by_coverage(first, second, evidence, rule_counts, rank)
+                             if benign and _actions_agree(first, second, tags) else None)
+                if kind == KIND_TIE:
+                    findings.append(_tie_finding(first, second, rank, benign=benign, removable=removable))
+                else:
+                    findings.append(_amount_overlap_finding(
+                        first, second, range_a, range_b, rank, benign=benign, removable=removable))
             else:
                 # A rule with no merchant text matches everything in its scope, so it nests every rule
                 # with text that shares a row with it. Precedence settles each such pair on scope or on
@@ -714,17 +719,37 @@ def _amount_overlap_finding(a: dict, b: dict, range_a, range_b, rank, *, benign:
     }
 
 
+def _tie_finding(a: dict, b: dict, rank, *, benign: bool, removable: str | None) -> dict:
+    """Two rules precedence cannot tell apart, listed winner first. Nothing but the rule id picks it."""
+    winner_id = _winner(a["id"], b["id"], rank)
+    winner, other = (a, b) if winner_id == a["id"] else (b, a)
+    kind = KIND_TIE_BENIGN if benign else KIND_TIE
+    low, high = sorted((a["id"], b["id"]))
+    return {
+        "kind": kind,
+        "severity": SEVERITY_INFO if benign else SEVERITY_WARNING,
+        "key": f"{kind}:{low}:{high}" + (":r" if removable else ""),
+        "rule_ids": [winner["id"], other["id"]],
+        "winner_rule_id": winner["id"],
+        "removable_rule_id": removable,
+        "sort_width": 0,
+        "sort_label": _matcher_label(_matcher_texts(a)),
+    }
+
+
 def _narrower_is_redundant(broader: dict, narrower: dict, ranges, tags) -> bool:
     """Would deleting the narrower rule leave every row it owns exactly as it is now?
 
     The pair already nests on text and on owner and account limits. The broader rule must also do the
-    same thing (`_actions_agree`: category, rename, tags and the recurring flag), take every charge the
-    narrower one does (its amount range contains the other's, and its direction is no narrower) — or
-    some of the narrower rule's rows would be left to nothing, or to a rule doing something else.
+    same thing (`_actions_agree`) and take every charge the narrower one does: its amount range contains
+    the other's, its direction is no narrower, and it reads the import text if the narrower one does.
+    Otherwise some of the narrower rule's rows would be left to nothing, or to a rule doing something else.
     """
     if not _actions_agree(broader, narrower, tags):
         return False
     if not _range_contains(ranges[broader["id"]], ranges[narrower["id"]]):
+        return False
+    if narrower["match_source_text"] and not broader["match_source_text"]:
         return False
     direction = str(broader["debit_credit"] or "both")
     return direction == "both" or direction == str(narrower["debit_credit"] or "both")

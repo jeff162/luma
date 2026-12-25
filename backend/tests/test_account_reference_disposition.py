@@ -248,6 +248,32 @@ class ReassignCarriesEveryReferenceTests(_ReissuedCardFixture):
             self.replacement,
         )
 
+    def test_a_moved_rule_never_shares_a_matcher_with_the_targets_rule(self):
+        for case, moved_category, live_category in (("agree", None, "Streaming"), ("conflict", "Dining", "Streaming")):
+            with self.subTest(case=case):
+                retired = self._insert_account("Harborline Old", mask="2222")
+                kept = self._insert_rule(account_id=self.replacement)
+                moved = self._insert_rule(account_id=retired)
+                moved_leaf = self._leaf_category(moved_category) if moved_category else None
+                with self._use_db_path(), get_db() as conn:
+                    conn.execute("UPDATE category_rule SET category_id = ?, clean_name = 'Fablestream' WHERE id = ?",
+                                 (moved_leaf, moved))
+                with self._use_db_path():
+                    accounts_module.delete_account(
+                        retired, transactions="reassign", target_account_id=self.replacement)
+                    with get_db() as conn:
+                        live = conn.execute("SELECT * FROM category_rule WHERE deleted_at IS NULL").fetchall()
+                        trashed = conn.execute(
+                            "SELECT id, account_id FROM category_rule WHERE deleted_at IS NOT NULL").fetchall()
+                        conn.execute("DELETE FROM category_rule")
+                self.assertEqual([r["id"] for r in live], [kept])
+                if case == "agree":
+                    self.assertEqual(live[0]["clean_name"], "Fablestream")
+                    self.assertEqual(trashed, [])
+                else:
+                    self.assertIsNone(live[0]["clean_name"])
+                    self.assertEqual([tuple(r) for r in trashed], [(moved, self.replacement)])
+
     def test_a_recurring_series_follows_rather_than_becoming_unscoped(self):
         # The silent widening this guards: `recurring_series.account_id` is ON DELETE SET NULL, and
         # recurring_detection skips the account test when the scope is NULL — so a series pinned to one

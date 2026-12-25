@@ -4,7 +4,7 @@
 /*
  * What is wrong with the rule set, in one panel, run from the Rules page.
  *
- * Five sections with different intents, and keeping them visually distinct is the point of the layout.
+ * The sections have different intents, and keeping them visually distinct is the point of the layout.
  *
  * **Charges outside a rule's range** is the only one that arrives on its own. An amount range is a
  * matching gate, so a bill that grows past the bound stops matching: the row loses the rule's category,
@@ -18,7 +18,8 @@
  * the rules themselves and a one-click "fix" would dress a coin flip as a decision. The two differ only
  * in how the pair reaches that state — one by ranges that overlap, one by two matchers landing in one
  * merchant name — and the second carries the transaction that proves it, since without a real row there
- * is nothing to report.
+ * is nothing to report. **Rules with the same conditions** is the same kind of work: the two are equal on
+ * everything precedence reads.
  *
  * What these cards do offer is each rule's **priority**, because that is the user making the decision
  * rather than the panel guessing one: a generic rule set to low gives way to every normal rule it meets,
@@ -34,7 +35,7 @@
  * separately, so a category or rename only one rule sets, and either rule's tags, apply whichever wins
  * (`docs/data-model.md` → *How matching rules combine*).
  *
- * Only the drift section arrives on its own. Three of the other four are an *audit* that changes when a
+ * Only the drift section arrives on its own. Most of the others are an *audit* that changes when a
  * rule is edited — which is why none is badged — and the co-match section also moves when transactions
  * arrive, since it is the one finding read from the ledger rather than from the rules.
  *
@@ -230,6 +231,7 @@ function DismissedTab({ finding, borderColor }) {
 const cardPadding = finding => (finding.dismissed ? '28px 12px 10px' : '10px 12px')
 
 const isOverlapKind = kind => kind === 'amount_overlap' || kind === 'amount_overlap_benign'
+const isTieKind = kind => kind === 'matcher_tie' || kind === 'matcher_tie_benign'
 const isCoMatchKind = kind => kind === 'matcher_co_match' || kind === 'matcher_co_match_benign'
 
 // A card about a real collision leads with the evidence, because the evidence *is* the finding: these
@@ -247,9 +249,11 @@ function evidenceNote(finding) {
 function nestingNote(finding, broader, narrower) {
   const differences = actionDifferences(narrower, broader, ['#2', '#1'])
   if (differences.length) return sentence(differences)
-  return finding.removable_rule_id
-    ? 'Both rules take the same action.'
-    : 'Both rules take the same action, but #1 does not take every charge #2 does, so #2 is still needed.'
+  if (finding.removable_rule_id) return 'Both rules take the same action.'
+  if (broader.is_recurring && narrower.is_recurring) {
+    return 'Both rules take the same action, and each tracks a recurring series of its own.'
+  }
+  return 'Both rules take the same action, but #1 does not take every charge #2 does, so #2 is still needed.'
 }
 
 // The limit that put #1 first, named the way the rule's own summary names it.
@@ -272,7 +276,7 @@ function priorityShadowNote(broader, narrower) {
 }
 
 // The cards whose pair a priority settles, or unsettles.
-const PRIORITY_KINDS = ['amount_overlap', 'matcher_co_match', 'matcher_priority_shadow']
+const PRIORITY_KINDS = ['amount_overlap', 'matcher_tie', 'matcher_co_match', 'matcher_priority_shadow']
 
 // Said only on a pair that offers a Delete, because that is the claim the Delete rests on.
 function coverageNote(finding) {
@@ -287,11 +291,14 @@ function FindingCard({ finding, rules, onEditRule, onDelete, onSetPriority, onDi
   // Styling follows severity rather than kind now that both warnings have a benign twin: a pair whose
   // rules file identically is not the thing the red border is for.
   const isWarning = finding.severity === 'warning'
-  const isBenign = finding.kind === 'amount_overlap_benign' || finding.kind === 'matcher_co_match_benign'
+  const isBenign = ['amount_overlap_benign', 'matcher_tie_benign', 'matcher_co_match_benign'].includes(finding.kind)
   let note = null
   if (isOverlapKind(finding.kind)) {
     note = `Both rules claim ${overlapBandText(finding)}, and neither range completely contains the other.`
     if (finding.kind === 'amount_overlap') note += ' Which rule wins is arbitrary. Adjust the ranges so they do not overlap.'
+  } else if (isTieKind(finding.kind)) {
+    note = 'Both rules match the same text with the same limits.'
+    if (finding.kind === 'matcher_tie') note += ' Which rule wins is arbitrary.'
   } else if (isCoMatchKind(finding.kind)) {
     note = evidenceNote(finding)
   } else if (first && second) {
@@ -579,13 +586,15 @@ export default function RuleFindingsDialog({ onClose, onEditRule, onRulesChanged
   // The header counts the *open* set from each server's own tally, never the rendered rows: with the
   // toggle on, counting what is on screen would report acknowledged findings as work still to do.
   const openDrift = drift?.count || 0
-  const openOverlaps = (overlaps?.counts?.amount_overlap || 0) + (overlaps?.counts?.matcher_co_match || 0)
+  const openOverlaps = (overlaps?.counts?.amount_overlap || 0) + (overlaps?.counts?.matcher_tie || 0)
+    + (overlaps?.counts?.matcher_co_match || 0)
     + (overlaps?.counts?.matcher_priority_shadow || 0)
   // The informational tally is everything listed for knowledge rather than for action: nesting pairs,
   // and the competing pairs whose two rules turn out to do the same thing.
   const openNesting = (overlaps?.counts?.matcher_nesting || 0)
     + (overlaps?.counts?.matcher_scope_split || 0)
     + (overlaps?.counts?.amount_overlap_benign || 0)
+    + (overlaps?.counts?.matcher_tie_benign || 0)
     + (overlaps?.counts?.matcher_co_match_benign || 0)
   const dismissedCount = (overlaps?.dismissed_count || 0) + (drift?.dismissed_count || 0)
 
@@ -685,6 +694,11 @@ export default function RuleFindingsDialog({ onClose, onEditRule, onRulesChanged
                 ['amount_overlap'],
               )}
               {pairSection(
+                'Rules with the same conditions',
+                'Two rules match the same text with the same limits and do different things. This happens when each is limited to an account and the accounts are merged, or when only one also matches the imported text. Delete one, change its conditions, or set it to low priority.',
+                ['matcher_tie'],
+              )}
+              {pairSection(
                 'Rules that match the same transaction',
                 'Two rules whose keywords don’t contain each other match the same transaction with different results. Adjust the rules so only one applies, or set the more generic one to low priority.',
                 ['matcher_co_match'],
@@ -710,7 +724,7 @@ export default function RuleFindingsDialog({ onClose, onEditRule, onRulesChanged
               {pairSection(
                 'Competing rules that file the same way',
                 'These rules have transactions in common, and the result is the same whichever one wins: a category or rename only one of them sets applies either way, and both rules’ tags are added. Where both take the same actions and neither has transactions outside the common set, one could be removed.',
-                ['amount_overlap_benign', 'matcher_co_match_benign'],
+                ['amount_overlap_benign', 'matcher_tie_benign', 'matcher_co_match_benign'],
               )}
             </>
           )}

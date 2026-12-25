@@ -194,7 +194,7 @@ function RuleRow({ rule, owners, accounts, onEdit, onDelete, matchesCache, match
         {confirmDel ? (
           <span ref={confirmRef} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <label
-              title="Also re-evaluate the transactions this rule categorized, so they revert (to another matching rule or uncategorized) instead of keeping this rule's category. Off keeps them as they are."
+              title="Also re-evaluate the transactions this rule categorized, so they revert (to another matching rule or uncategorized) instead of keeping this rule's category, rename and tags. Off keeps them as they are."
               style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--muted)', cursor: 'pointer', whiteSpace: 'nowrap' }}
             >
               <input type="checkbox" checked={reconcileDel} onChange={e => setReconcileDel(e.target.checked)} />
@@ -319,7 +319,7 @@ export function EditRuleOverlay({ rule, categories, owners, accounts, onSave, on
       actions={(
         <>
           <label
-            title="Re-evaluate the transactions this rule previously categorized: rows this edit no longer covers revert (to another matching rule or uncategorized) instead of keeping this rule's old category. Off leaves existing categorizations as they are."
+            title="Re-evaluate the transactions this rule previously categorized: rows this edit no longer covers revert (to another matching rule or uncategorized) instead of keeping this rule's old category, rename and tags. Off leaves existing categorizations as they are."
             style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--muted)', cursor: working ? 'not-allowed' : 'pointer' }}
           >
             <input type="checkbox" checked={reconcile} onChange={e => setReconcile(e.target.checked)} disabled={working} />

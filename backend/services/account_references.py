@@ -188,6 +188,24 @@ def release_connection_mapping(conn, source_account_id: str) -> None:
     )
 
 
+def _settle_colliding_rules(conn, moved_rule_ids: list[str]) -> None:
+    """Keep one live rule per matcher after rules limited to the removed account moved to the target, where
+    another rule can already have the same matcher. A moved rule folds into that one where the two agree, as
+    an edit that lands on another rule's matcher does. Where they disagree the target's rule stays and the
+    moved one goes to the trash, since nobody is asked to choose here and the trash keeps it."""
+    # Imported here: `rules` is a router that reaches this module.
+    from backend.routers.rules import RuleUpdate, _trash_rule, update_rule_core
+    from backend.services.rule_fields import live_rule_with_matcher
+
+    for rule_id in moved_rule_ids:
+        rule = conn.execute("SELECT * FROM category_rule WHERE id = ?", (rule_id,)).fetchone()
+        if not live_rule_with_matcher(conn, rule, exclude_id=rule_id):
+            continue
+        result, _, _ = update_rule_core(conn, rule_id, RuleUpdate(), on_existing="merge")
+        if result["status"] == "conflict":
+            _trash_rule(conn, rule_id)
+
+
 def reassign_account_references(conn, source_account_id: str, target_account_id: str) -> None:
     """Hand everything the source account held over to the target, short of the account row itself.
 
@@ -197,8 +215,11 @@ def reassign_account_references(conn, source_account_id: str, target_account_id:
     """
     owe_full_recurring_scan(conn)
     _drop_colliding_amazon_overrides(conn, source_account_id, target_account_id)
+    moved_rule_ids = [r["id"] for r in conn.execute(
+        "SELECT id FROM category_rule WHERE account_id = ? AND deleted_at IS NULL", (source_account_id,))]
     for reference in _references_with(FOLLOW, on="on_reassign"):
         _repoint(conn, reference, source_account_id, target_account_id)
+    _settle_colliding_rules(conn, moved_rule_ids)
     _clear_references(conn, source_account_id, on="on_reassign")
     replace_account_reference_in_profile_column_maps(conn, source_account_id, target_account_id)
     replace_account_reference_in_batch_snapshots(conn, source_account_id, target_account_id)

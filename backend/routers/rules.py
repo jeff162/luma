@@ -38,6 +38,7 @@ from backend.services.categorizer import (
     RULE_PRIORITY_NORMAL,
 )
 from backend.services.rule_overlaps import find_rule_overlaps, dismiss_finding, restore_finding
+from backend.services.rule_fields import live_rule_with_matcher, rule_has_action, rule_tag_ids
 from backend.services.rule_owner_reach import rule_owner_reach
 from backend.services.rule_range_drift import find_range_drift
 from backend.services import rule_alerts, rule_conflicts, signal_dismissals
@@ -529,13 +530,7 @@ def preview_rule(body: RulePreview):
 @router.get("/overlaps")
 def rule_overlaps(include_dismissed: bool = Query(False)):
     """Rule pairs that compete for the same transactions — the on-demand check behind the Rules page's
-    *Rule checkup* control. Four shapes: an `amount_overlap` the precedence order cannot meaningfully
-    settle, a `matcher_co_match` where two unrelated matchers both hit one real transaction, a
-    `matcher_nesting` where one rule matches a subset of the other's rows, and a `matcher_scope_split`
-    where an owner or account limit decides between nested matchers (the last two are information). The
-    first two come in a `_benign` variant, used when the two rules file identically so the winner
-    changes nothing.
-    See `services/rule_overlaps.py` for what qualifies and why.
+    *Rule checkup* control. See `services/rule_overlaps.py` for the kinds of finding, what qualifies and why.
 
     The co-match half scans the ledger, which the rest of this check does not — it is the one question
     the rules alone cannot answer. That makes this the slowest of the findings endpoints, which is why
@@ -836,28 +831,6 @@ def _resolve_matcher(clauses, alternatives, keyword_field) -> tuple[str, Optiona
     return (keyword_field or "").lower().strip(), None
 
 
-def _existing_rule_for_matcher(conn, keyword: str, match_expr: Optional[str], body: "RuleCreate"):
-    # The matcher is keyword + match_expr + the full scope (owner, account, account *type*, amount range,
-    # direction) + whether the rule also matches source text. match_expr distinguishes a multi-clause rule
-    # from a single-keyword one that happens to share the derived keyword; it is a canonical JSON string
-    # (clauses sorted) so clause order never forks a phantom duplicate. `IS` is SQLite's null-safe compare.
-    return conn.execute(
-        """SELECT id, category_id, clean_name, alert, alert_message, is_recurring FROM category_rule
-           WHERE keyword = ?
-             AND match_expr   IS ?
-             AND owner_id     IS ?
-             AND account_id   IS ?
-             AND account_type IS ?
-             AND amount_min   IS ?
-             AND amount_max   IS ?
-             AND debit_credit IS ?
-             AND match_source_text IS ?
-             AND deleted_at IS NULL""",
-        (keyword, match_expr, body.owner_id, body.account_id, body.account_type, body.amount_min,
-         body.amount_max, body.debit_credit, int(bool(body.match_source_text))),
-    ).fetchone()
-
-
 def _classify_rule_collision(existing: dict, existing_tag_ids: set, *, category_id, clean_name, tag_ids,
                              alert=False, alert_message=None, is_recurring=False) -> str:
     """Relationship of a proposed/edited rule's actions to an existing rule that shares its matcher.
@@ -963,14 +936,16 @@ def create_rule_core(conn, body: "RuleCreate", on_existing: str = "reject", *,
     writes to is appended to it (`_rule_snapshot`), so an undoable caller can put that rule back as it was.
     """
     _check_priority_level(body.priority_level)
-    if (not body.category_id and not (body.clean_name or "").strip() and not body.tag_ids and not body.is_recurring
-            and not body.alert):
+    if not rule_has_action(body.model_dump(), body.tag_ids):
         raise HTTPException(status_code=400, detail=_NO_ACTION_DETAIL)
     alert_message = rule_alerts.normalize_alert_message(body.alert_message) if body.alert else None
     _refuse_shared_owner(conn, body.owner_id)
     keyword, match_expr = _resolve_matcher(body.clauses, body.alternatives, body.keyword)
     _require_matcher_or_scope(keyword, body.owner_id, body.account_id, body.account_type)
-    existing = _existing_rule_for_matcher(conn, keyword, match_expr, body)
+    existing = live_rule_with_matcher(conn, {
+        **body.model_dump(), "keyword": keyword, "match_expr": match_expr,
+        "match_source_text": int(bool(body.match_source_text)),
+    })
     if existing:
         existing_tag_ids = {
             row["tag_id"] for row in
@@ -981,9 +956,8 @@ def create_rule_core(conn, body: "RuleCreate", on_existing: str = "reject", *,
             category_id=body.category_id, clean_name=body.clean_name, tag_ids=body.tag_ids,
             alert=body.alert, alert_message=alert_message,
         )
-        # Turning an existing matcher recurring is always an additive, non-conflicting action, so a save
-        # that only adds is_recurring should merge rather than be reported as a bare duplicate.
-        if on_existing == "merge" and (relation in ("mergeable", "duplicate") or body.is_recurring):
+        # A save that only adds the recurring flag is classified a duplicate, and merges.
+        if on_existing == "merge" and relation in ("mergeable", "duplicate"):
             _capture_rule_snapshot(conn, capture_rules, existing["id"])
             _merge_actions_into_rule(
                 conn, existing,
@@ -1074,28 +1048,6 @@ def _resulting_alert(current: dict, body: RuleUpdate) -> dict:
     return {"alert": alert, "alert_message": message}
 
 
-def _colliding_rule(conn, rule_id: str, resulting: dict):
-    """Another live rule whose matcher would be identical to `resulting` — the collision `update_rule`
-    reports instead of writing, and `widen_rule_range` refuses. `IS` is null-safe."""
-    return conn.execute(
-        """SELECT id, category_id, clean_name, alert, alert_message, is_recurring FROM category_rule
-           WHERE id != ?
-             AND keyword = ?
-             AND match_expr   IS ?
-             AND owner_id     IS ?
-             AND account_id   IS ?
-             AND account_type IS ?
-             AND amount_min   IS ?
-             AND amount_max   IS ?
-             AND debit_credit IS ?
-             AND match_source_text IS ?
-             AND deleted_at IS NULL""",
-        (rule_id, resulting["keyword"], resulting["match_expr"], resulting["owner_id"], resulting["account_id"],
-         resulting["account_type"], resulting["amount_min"], resulting["amount_max"],
-         resulting["debit_credit"], resulting["match_source_text"]),
-    ).fetchone()
-
-
 @router.patch("/{rule_id}")
 def update_rule(rule_id: str, body: RuleUpdate, on_existing: Literal["reject", "merge"] = "reject",
                 reconcile: bool = False):
@@ -1160,7 +1112,7 @@ def update_rule_core(conn, rule_id: str, body: RuleUpdate, *, on_existing: str =
         else [r["tag_id"] for r in conn.execute("SELECT tag_id FROM rule_tag WHERE rule_id = ?", (rule_id,)).fetchall()]
     )
     # Another rule (not this one) that the edited matcher would now collide with.
-    other = _colliding_rule(conn, rule_id, resulting)
+    other = live_rule_with_matcher(conn, resulting, exclude_id=rule_id)
     if other:
         other_tag_ids = {
             r["tag_id"] for r in
@@ -1251,12 +1203,7 @@ def update_rule_core(conn, rule_id: str, body: RuleUpdate, *, on_existing: str =
         "SELECT category_id, clean_name, is_recurring, alert FROM category_rule WHERE id = ?",
         (rule_id,),
     ).fetchone()
-    post_tag_ids = [
-        row["tag_id"]
-        for row in conn.execute("SELECT tag_id FROM rule_tag WHERE rule_id = ?", (rule_id,)).fetchall()
-    ]
-    if (post and post["category_id"] is None and not (post["clean_name"] or "").strip() and not post_tag_ids
-            and not post["is_recurring"] and not post["alert"]):
+    if post and not rule_has_action(post, rule_tag_ids(conn, rule_id)):
         raise HTTPException(status_code=400, detail=_NO_ACTION_DETAIL)
     if current["alert"] and post and not post["alert"]:
         rule_alerts.forget(conn, rule_id)
@@ -1367,7 +1314,7 @@ def widen_rule_range(rule_id: str, body: RuleWidenBody):
         if (new_bound < existing) if body.bound == "max" else (new_bound > existing):
             raise HTTPException(status_code=400, detail="That amount is already inside the rule's range.")
         resulting = _resulting_rule_state(current, RuleUpdate(**{column: new_bound}))
-        if _colliding_rule(conn, rule_id, resulting):
+        if live_rule_with_matcher(conn, resulting, exclude_id=rule_id):
             raise HTTPException(
                 status_code=409,
                 detail="Widening would make this rule match exactly what another rule matches. "
@@ -1508,9 +1455,9 @@ def _restore_rule_snapshot(conn, snapshot: dict) -> Optional[str]:
     """Put a rule back exactly as `_rule_snapshot` found it — row, tags and recurring series.
 
     An upsert rather than an update, because the edit being reversed may have been a collision merge that
-    deleted the rule outright. Restoring writes the pre-edit matcher, which by definition did not collide
-    with the rule that survived that merge, so the one-rule-per-matcher invariant holds without a guard
-    here."""
+    deleted the rule outright. A rule made since can hold the matcher this writes back, so the caller owes
+    `refuse_shared_matchers` once every rule is in place: an undo of several rules can pass through a state
+    where two share one."""
     rule = dict(snapshot.get("rule") or {})
     if not _write_snapshot_row(conn, "category_rule", rule):
         return None
@@ -1523,6 +1470,15 @@ def _restore_rule_snapshot(conn, snapshot: dict) -> Optional[str]:
     else:
         _drop_recurring_series_for_rule(conn, rule_id)
     return rule_id
+
+
+def refuse_shared_matchers(conn, rule_ids) -> None:
+    """Refuse, and so roll back, a write that left any of these rules live with another live rule's matcher."""
+    for rule_id in rule_ids:
+        rule = conn.execute(
+            "SELECT * FROM category_rule WHERE id = ? AND deleted_at IS NULL", (rule_id,)).fetchone()
+        if rule and live_rule_with_matcher(conn, rule, exclude_id=rule_id):
+            raise HTTPException(status_code=409, detail="An active rule with the same matcher already exists")
 
 
 def _trash_rule(conn, rule_id: str, *, reconcile: bool = False) -> tuple[list[str], set]:
@@ -1611,15 +1567,7 @@ def _restore_trashed_rule(conn, rule_id: str) -> None:
     ).fetchone()
     if not rule:
         raise HTTPException(status_code=404, detail="Trashed rule not found")
-    clash = conn.execute(
-        """SELECT id FROM category_rule
-           WHERE id != ? AND deleted_at IS NULL
-             AND keyword = ? AND match_expr IS ? AND owner_id IS ? AND account_id IS ?
-             AND account_type IS ? AND amount_min IS ? AND amount_max IS ? AND debit_credit IS ?
-             AND match_source_text IS ?""",
-        (rule_id, rule["keyword"], rule["match_expr"], rule["owner_id"], rule["account_id"],
-         rule["account_type"], rule["amount_min"], rule["amount_max"], rule["debit_credit"], rule["match_source_text"]),
-    ).fetchone()
+    clash = live_rule_with_matcher(conn, rule, exclude_id=rule_id)
     if clash:
         raise HTTPException(status_code=409, detail="An active rule with the same matcher already exists")
     conn.execute("UPDATE category_rule SET deleted_at = NULL, trashed_series_json = NULL WHERE id = ?", (rule_id,))

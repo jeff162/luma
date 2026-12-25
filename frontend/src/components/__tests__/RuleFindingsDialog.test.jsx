@@ -121,6 +121,11 @@ const CO_MATCH_BENIGN = {
   ...CO_MATCH, kind: 'matcher_co_match_benign', key: 'matcher_co_match_benign:long:short',
   severity: 'info', dismissible: true,
 }
+// Two rules equal on everything precedence reads, so there is no amount or transaction to name.
+const TIE = {
+  kind: 'matcher_tie', key: 'matcher_tie:broad:narrow', severity: 'warning', dismissible: false,
+  rule_ids: ['broad', 'narrow'], winner_rule_id: 'broad', removable_rule_id: null,
+}
 const OVERLAP_BENIGN = {
   kind: 'amount_overlap_benign', key: 'amount_overlap_benign:broad:narrow', severity: 'info',
   dismissible: true, rule_ids: ['broad', 'narrow'], overlap_min: 3000, overlap_max: 4000,
@@ -188,6 +193,14 @@ describe('RuleFindingsDialog', () => {
     const note = screen.getByText(/#1 is limited to Alex/).textContent
     expect(note).toMatch(/#1 files to Shopping where #2 files to Subscriptions/)
     expect(note).not.toMatch(/renames/)
+  })
+
+  it('lists two rules with the same conditions as work to settle, with a priority to settle it by', async () => {
+    renderDialog([TIE])
+    expect(await screen.findByText('1 to settle')).toBeTruthy()
+    expect(screen.getByText(/Which rule wins is arbitrary/)).toBeTruthy()
+    expect(screen.getAllByRole('combobox').length).toBe(2)
+    expect(screen.queryByText('Dismiss')).toBeNull()
   })
 
   it('separates the kinds and counts them apart', async () => {

@@ -44,6 +44,7 @@ from backend.routers.rules import (
     _restore_trashed_rule,
     _trash_rule,
     create_rule_core,
+    refuse_shared_matchers,
     update_rule_core,
 )
 from backend.routers.transactions import (
@@ -52,6 +53,7 @@ from backend.routers.transactions import (
     settle_rejected_suggestion_rows,
 )
 from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
+from backend.services.rule_fields import rule_tag_ids
 
 from .core import (
     RULE_SUGGESTION_REVIEW_STATUSES,
@@ -347,9 +349,9 @@ def _note_merge(summary: dict, response: dict) -> None:
 def _settle_rule_conflict(conn, suggestion_id: str, merchant_label: Optional[str], proposed: RuleCreate,
                           response: dict, *, replace_existing: bool, summary: dict,
                           effects: "_ActionEffects") -> Optional[str]:
-    """A same-matcher rule already assigns something different. Replacing overwrites that rule's category and
-    rename and returns its id; otherwise the conflict is named in the summary and the suggestion stays
-    pending (None)."""
+    """A same-matcher rule already assigns something different. Replacing puts the suggestion's actions on
+    that rule and returns its id: what the two disagree on is overwritten, and what only the existing rule does
+    stays. Otherwise the conflict is named in the summary and the suggestion stays pending (None)."""
     existing_rule_id = response.get("existing_rule_id")
     if not (replace_existing and existing_rule_id):
         summary["conflicts"].append({
@@ -366,7 +368,13 @@ def _settle_rule_conflict(conn, suggestion_id: str, merchant_label: Optional[str
     updated, _, _ = update_rule_core(
         conn,
         existing_rule_id,
-        RuleUpdate(category_id=proposed.category_id or None, clean_name=proposed.clean_name or None),
+        RuleUpdate(
+            category_id=proposed.category_id or None, clean_name=proposed.clean_name or None,
+            is_recurring=proposed.is_recurring or None, cadence=proposed.cadence,
+            alert=proposed.alert or None, alert_message=proposed.alert_message or None,
+            tag_ids=(list(dict.fromkeys([*rule_tag_ids(conn, existing_rule_id), *proposed.tag_ids]))
+                     if proposed.tag_ids else None),
+        ),
         on_existing="merge",
         capture_rules=effects.rule_snapshots,
     )
@@ -695,8 +703,7 @@ def _apply_reconciled_rules(open_scope: _ReviewScopeOpener, body: RuleSuggestion
 def _undo_rule_suggestion_action(open_scope: _ReviewScopeOpener, body: RuleSuggestionUndoRequest) -> dict:
     with get_db() as conn:
         scope = open_scope(conn)
-        for snapshot in body.rules:
-            _restore_rule_snapshot(conn, snapshot)
+        restored_rule_ids = [_restore_rule_snapshot(conn, snapshot) for snapshot in body.rules]
         for rule_id in body.trash_rule_ids:
             _trash_rule(conn, rule_id)
         for rule_id in body.restore_rule_ids:
@@ -704,6 +711,7 @@ def _undo_rule_suggestion_action(open_scope: _ReviewScopeOpener, body: RuleSugge
                 "SELECT 1 FROM category_rule WHERE id = ? AND deleted_at IS NOT NULL", (rule_id,),
             ).fetchone():
                 _restore_trashed_rule(conn, rule_id)
+        refuse_shared_matchers(conn, restored_rule_ids)
         restored_ids = restore_categorization_rows(conn, [row.model_dump() for row in body.rows])
         review_state = scope.review_state
         for suggestion_id, snapshot in body.review.items():

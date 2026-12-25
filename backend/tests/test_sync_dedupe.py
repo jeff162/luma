@@ -32,6 +32,8 @@ from unittest import mock
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
 from backend.routers import sync as sync_module
+from backend.routers.rules import RuleCreate, create_rule_core
+from backend.services.rule_alerts import open_alerts
 from backend.tests._fake_adapter import FakeCursorAdapter
 
 
@@ -523,6 +525,14 @@ class SyncDedupeTests(unittest.TestCase):
                 "UPDATE connection_account SET coverage_start_date = '2026-01-01',"
                 " coverage_through_date = '2026-08-01'"
             )
+
+    def test_a_synced_row_sets_off_a_rule_alert(self):
+        self._map("new")
+        with self._db() as conn:
+            rule_id = create_rule_core(conn, RuleCreate(keyword="coffee", alert=True))["id"]
+        self._sync([self._synced("p1", "2026-08-09", 5.0, "Coffee Cart", "COFFEE CART")])
+        with self._db() as conn:
+            self.assertEqual([(a["rule"]["id"], a["count"]) for a in open_alerts(conn)], [(rule_id, 1)])
 
     def test_a_failed_sync_leaves_the_coverage_claim_where_it_was(self):
         self._established_coverage()

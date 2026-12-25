@@ -710,7 +710,7 @@ class RulePass:
     """The rules one pass applies, loaded once, and the credit the pass owes them.
 
     Every path that applies the rules to rows goes through one, so each matches a row the same way and
-    each credits the rules it applied (`docs/data-model.md` → *Rule hygiene columns*): the pass calls
+    each credits the rules it applied (`docs/data-model.md` → *Rule use, trash and cleanup*): the pass calls
     `credit` for each row it writes and `save_credit` before its transaction commits. `rules` narrows the
     pass to a subset (the alerting rules); by default it is every live rule."""
 
@@ -824,7 +824,7 @@ class _RowPlan(NamedTuple):
     category_id: Optional[str]
     category_source: Optional[str]
     display_name: str
-    renamed_by_rule: bool
+    name_source: Optional[str]          # display_name_source to write; None leaves it as it is
     changed: bool
     tag_target: set | list
     falls_back_to_label: bool           # reconcile cleared it and it still carries a file label
@@ -848,10 +848,13 @@ class _RecategorizePass:
         effects = decide_rule_effects(result, protection)
         matched_tag_ids = result.get("tag_ids", []) if isinstance(result, dict) else []
         name_effects = rule_scalar_effects(effects, fallback_name=txn["merchant_name"] or txn["raw_name"])
-        # A fallback name (no rule clean_name) is not a rename, so it never restamps.
-        renamed_by_rule = name_effects["renamed_by_rule"]
         current_name = txn["display_name"] or txn["merchant_name"] or txn["raw_name"]
-        display_name = name_effects["display_name"] if renamed_by_rule else current_name
+        display_name, name_source = current_name, None
+        if name_effects["renamed_by_rule"]:
+            display_name, name_source = name_effects["display_name"], "rule"
+        elif not self.retain_unmatched and txn["display_name_source"] == "rule":
+            # A reconcile takes a rename no rule makes any more back to the name the row arrived with.
+            display_name, name_source = name_effects["display_name"], "import"
 
         # Category: a rule match sets/changes it to 'rule'; a protected category is never touched; on no
         # match we retain (leave it) or, in a reconcile pass, clear it (a `cleared` row keeps its marker so
@@ -868,7 +871,7 @@ class _RecategorizePass:
             category_source = "cleared" if txn["category_source"] == "cleared" else None
             falls_back_to_label = category_source is None and bool(str(txn["imported_category"] or "").strip())
         changed = (category_id != txn["category_id"] or category_source != txn["category_source"]
-                   or display_name != current_name)
+                   or display_name != current_name or name_source == "import")
 
         # Tags follow the category: reconcile syncs to exactly the matched set (dropping rule-tags whose
         # rule no longer matches); retain is additive — it unions the matched tags with the row's existing
@@ -878,7 +881,7 @@ class _RecategorizePass:
             tag_target = existing | {str(t) for t in matched_tag_ids if t}
         else:
             tag_target = matched_tag_ids
-        return _RowPlan(result, category_id, category_source, display_name, renamed_by_rule, changed,
+        return _RowPlan(result, category_id, category_source, display_name, name_source, changed,
                         tag_target, falls_back_to_label)
 
 
@@ -906,9 +909,9 @@ def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] =
       * **`False` (reconcile):** a no-match rule row falls back to what import would have given it with no
         rule in the way — its **file category**, when its batch is trusted for categories and the label
         still names an active category — and otherwise to uncategorized (a `cleared` row keeps its marker);
-        its rule-tags are removed either way. A no-match `import` row is left as it is: nothing claimed
-        it, so it already holds exactly that fallback. Reserved for a **scoped** pass
-        (`txn_ids` set) invoked deliberately: the opt-in "re-evaluate this rule's transactions" on a rule
+        its rule-tags are removed either way, and so is a rename no rule makes any more, back to the name
+        the row arrived with. A no-match `import` row keeps its category: nothing claimed it, so it already
+        holds exactly that fallback. Reserved for a **scoped** pass (`txn_ids` set) invoked deliberately: the opt-in "re-evaluate this rule's transactions" on a rule
         edit/delete, and the money-movement "remove a type" path. Scoping it to one rule's rows is what
         keeps this from mass-reverting the orphaned-rule rows retain has accumulated across the ledger.
 
@@ -928,11 +931,13 @@ def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] =
             label_fallback_ids.append(txn["id"])
         if plan.changed:
             set_parts = ["category_id = ?", "display_name = ?", "category_source = ?"]
-            if plan.renamed_by_rule:
-                set_parts.append("display_name_source = 'rule'")
+            values = [plan.category_id, plan.display_name, plan.category_source]
+            if plan.name_source:
+                set_parts.append("display_name_source = ?")
+                values.append(plan.name_source)
             conn.execute(
                 f"UPDATE txn SET {', '.join(set_parts)} WHERE id = ?",
-                (plan.category_id, plan.display_name, plan.category_source, txn["id"]),
+                (*values, txn["id"]),
             )
         tags_changed = sync_rule_tags_for_transaction(conn, txn["id"], plan.tag_target)
         if plan.changed or tags_changed:

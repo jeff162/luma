@@ -121,7 +121,9 @@ owned and replaced differently.
   `backend/tests/test_import_duplicate_detection.py` and `backend/tests/test_backup_restore.py` are the
   references.
 - **Add a guard that fails on omission wherever one is possible**, such as deriving the table list from
-  `sqlite_master` and asserting every table is in the backup payload.
+  `sqlite_master` and asserting every table is in the backup payload. Where several places each have to
+  consider every member of a set, declare the set once, have them read it, and test each member against each
+  place (`services/rule_fields.py`), because the place that was missed is the one nobody thought to check.
 - **Some properties are out of a unit runner's reach, so a green run says nothing about them.** jsdom
   does no layout, so chart geometry produces nothing to assert: two of the worst chart bugs here had
   every tooltip figure correct. A virtualized list renders only with stubbed geometry, keyed by row

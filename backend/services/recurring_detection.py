@@ -45,7 +45,9 @@ from backend.db.database import get_db
 from backend.services.account_groups import (
     effective_account_id_sql, group_owner_sql, joined_group_owner_sql, replace_account_token,
 )
-from backend.services.categorizer import rule_matches_row, rule_scope_account_sql, rule_specificity_order_sql
+from backend.services.categorizer import (
+    bump_rule_effect_dates, rule_matches_row, rule_scope_account_sql, rule_specificity_order_sql,
+)
 from backend.services.excluded_categories import money_movement_sql
 from backend.services.link_held_rows import is_second_record_sql
 from backend.services.transaction_facets import UNASSIGNED_OWNER_ID, owner_lens_admits
@@ -1248,6 +1250,9 @@ def reconcile_series(conn: sqlite3.Connection, series_list, pool: list[dict], *,
         if series["source"] == "rule" and series["rule_id"]:
             conn.execute("UPDATE recurring_series SET rule_fingerprint = ? WHERE id = ?",
                          (_rule_fingerprint(series_rules, series["rule_id"]), sid))
+            # Holding a charge in its series is the rule in use, which the stale-rule cleanup reads.
+            if occ:
+                bump_rule_effect_dates(conn, {series["rule_id"]: max(o["date"] for o in occ).isoformat()})
         claimed.update(member_ids)
     return ReconcileResult(claimed, resumed)
 

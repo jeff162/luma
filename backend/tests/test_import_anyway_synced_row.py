@@ -21,9 +21,11 @@ from fastapi import HTTPException
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
 from backend.routers.import_export.core import BatchDuplicateImportRequest, import_batch_duplicates
+from backend.routers.rules import RuleCreate, create_rule_core
 from backend.routers.sync import record_sync_duplicate
 from backend.services.duplicate_detection import DedupeVerdict
 from backend.services.import_enrichment import enrich_duplicate_row
+from backend.services.rule_alerts import open_alerts
 
 CARD = "card-1"
 EVIDENCE = {"description": {"header": "Description", "value": "STREAMING SVC 0412"}}
@@ -89,6 +91,16 @@ class ImportAnywaySyncedRowTests(unittest.TestCase):
         self.assertEqual(row["external_transaction_id"], "plaid:t-1")
         self.assertEqual(json.loads(row["import_evidence_json"]), EVIDENCE)
         self.assertEqual(row["display_name"], "Streaming Service")
+
+    def test_a_duplicate_brought_in_sets_off_a_rule_alert(self):
+        with get_db(self.db_path) as conn:
+            rule_id = create_rule_core(conn, RuleCreate(keyword="streaming", alert=True))["id"]
+        self._hold("plaid:t-1")
+        with get_db(self.db_path) as conn:
+            self.assertEqual(open_alerts(conn), [])
+        self._import_anyway()
+        with get_db(self.db_path) as conn:
+            self.assertEqual([(a["rule"]["id"], a["count"]) for a in open_alerts(conn)], [(rule_id, 1)])
 
     def test_a_report_held_in_the_old_shape_imports_the_same_way(self):
         # Evidence as a JSON string: what the sync wrote until its payload took the import shape.

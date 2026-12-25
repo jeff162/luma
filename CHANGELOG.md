@@ -41,6 +41,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   resets its recurring series to monthly or loses the series' name and the transactions removed from it.
 - Deleting an owner deletes the rules limited to that owner. They used to stay and apply to everyone's
   transactions. The confirmation now lists what will be deleted.
+- **Rule checkup** no longer offers to delete a rule that still does something the other rule does not: one that
+  also matches the imported text, or one with its own recurring series. It also reports two rules with the same
+  conditions, which merging accounts can produce.
+- Removing an account and moving its transactions to another no longer leaves two rules with the same conditions.
+  They are merged, or if they disagree the removed account's rule goes to the trash.
+- Undoing a change while reviewing rule suggestions is refused if it would bring back a rule with the same
+  conditions as a newer one.
+- A rule that only tracks a recurring series shows when it was last used, and is no longer offered for clean-up
+  as never used.
+- Marking a series as not recurring, or deleting it, no longer deletes its rule when the rule also raises an
+  alert.
+- Accepting a suggested recurring rule whose category disagrees with an existing rule's reports the conflict. It
+  used to keep the existing category without saying so.
+- Replacing an existing rule with a suggested one also brings the suggestion's tags and alert.
+- Re-evaluating a rule's transactions, when deleting or editing the rule, also takes back the name it gave them.
 - Restarting Luma no longer undoes changes to the built-in category groups. It turned **Exclude from totals**
   back on for Transfers, reset the other groups' exclusion and income or expense type, and brought back groups
   that had been deleted or renamed.

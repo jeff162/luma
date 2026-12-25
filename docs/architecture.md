@@ -126,7 +126,8 @@ and how a component works is in the header comment of its own file.
 
 For many inline edits the UI updates first and the API call is fire-and-forget. The backend remains the
 durable source of truth and concurrent editing is rare, so responsiveness is preferred over confirming
-each write.
+each write. When two people edit the same field of one transaction, the last write wins. Each edit writes only
+its own field, so edits to different fields do not overwrite each other.
 
 **A change made elsewhere reaches an open page through an epoch.** A tablet keeps a backgrounded page
 alive for days, and nothing pushes the server's writes to it. Instead, counters in `db_meta` are moved by

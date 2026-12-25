@@ -50,6 +50,7 @@ from backend.services.recurring_signals import (
     dismissed_signals,
     narrow_signals,
 )
+from backend.services.rule_fields import rule_has_action, rule_tag_ids
 from backend.services.signal_dismissals import dismiss, restore
 from backend.services.transaction_facets import split_ids
 
@@ -365,16 +366,15 @@ def _clear_backing_rule_flag(conn: sqlite3.Connection, series: sqlite3.Row) -> N
     isn't a series', so they clear that flag — otherwise the rule would keep re-declaring the series on the
     next scan. (End deliberately does NOT clear it, so a resubscribe can resume the series.)
 
-    A recurring-only rule would be left with no action at all — dead weight, against the 'a rule must do
+    A rule with no other action (`rule_fields.RULE_ACTIONS`) would be left with none — dead weight, against the 'a rule must do
     something' invariant the rule create/update guards enforce — so it goes to the **rules trash** instead,
     like any deleted rule, rather than being destroyed: its matcher, amount range and tags are the user's
     configuration. Its flag is left set, so restoring it from Settings → Trash re-creates the series."""
     if not (series["source"] == "rule" and series["rule_id"]):
         return
     rid = series["rule_id"]
-    r = conn.execute("SELECT category_id, clean_name FROM category_rule WHERE id = ?", (rid,)).fetchone()
-    has_tag = conn.execute("SELECT 1 FROM rule_tag WHERE rule_id = ? LIMIT 1", (rid,)).fetchone()
-    if r and r["category_id"] is None and not (r["clean_name"] or "").strip() and not has_tag:
+    rule = conn.execute("SELECT * FROM category_rule WHERE id = ?", (rid,)).fetchone()
+    if rule and not rule_has_action(rule, rule_tag_ids(conn, rid), without="recurring"):
         _trash_rule(conn, rid)
     else:
         conn.execute("UPDATE category_rule SET is_recurring = 0 WHERE id = ?", (rid,))

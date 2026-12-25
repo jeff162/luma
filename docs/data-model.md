@@ -10,6 +10,7 @@ they are exposed through the API and the UI is in `architecture.md`.
 - [Accounts](#accounts)
 - [Transactions](#transactions)
 - [Categories](#categories)
+- [Tags](#tags)
 - [Filtering transactions](#filtering-transactions)
 - [Rules](#rules)
 - [Recurring series](#recurring-series)
@@ -524,6 +525,35 @@ A date can be edited on any row. Both edits restamp `content_hash` and owe a rec
 What each source allows is in
 [How an existing transaction's category can change](#how-an-existing-transactions-category-can-change).
 
+### How an existing transaction's category can change
+
+| `category_source` | Locked | What can change it |
+| --- | --- | --- |
+| `manual` | yes | a manual edit, or a rule applied with hand edits overridden |
+| `split` | yes | removing the split |
+| `enrichment` | no | the feature that set it, or a manual edit |
+| `refund` | no | its payment, or a manual edit, which ends the following |
+| `rule`, `import`, `cleared`, NULL | no | any rule, or a manual edit |
+
+- **Features own `split`, `enrichment` and `refund`** (`FEATURE_OWNED_CATEGORY_SOURCES`), and no rule takes them.
+  A split's parts are stored nowhere else, and taking an `enrichment` category would count the money twice. The
+  rule's name and tags still apply.
+- **A row that a link keeps out of the totals is protected from a rule applied on its own, whatever its source**
+  (`services/link_held_rows.py`), because a hand edit can make such a row `manual`. Unlinking it, or filing it in
+  a counted category, releases it. *Run categorization* checks only the source.
+- **`import` is not locked.** A rule wins over a file's category on arrival, so one created later has to win too,
+  or the result would depend on which came first.
+- **A stored categorization is put back through `category_lock_for`.** Older ones locked `import` rows, and
+  copying that lock would keep rules off the row for good.
+- **`cleared` means the user discarded the file's category.** Rules can still set one, but the file's label is
+  not used again. NULL could not show the difference.
+
+**Running the rules again never removes a category.** A row that no rule matches any more keeps what it had, so
+deleting an old rule does not uncategorize its history. Removing them is a separate choice, limited to the
+transactions of the rule being edited or deleted, or of a money-movement type being removed. Each then gets what
+it would have had without that rule: another rule's category, the file's, or none. The rule's tags and name are
+taken back too.
+
 ### Name fields
 
 - `raw_name`: the text exactly as the source gave it
@@ -715,6 +745,27 @@ reference instead of refusing, so money filed in a missed one becomes uncategori
 saying so. The empty-category cleanup also counts the category a split had before it was split; the counts on
 the Categories page and in the delete confirmation do not, since they say what is filed there now.
 
+## Tags
+
+A tag is a label that cuts across categories. `tag` holds its name, color and order. A transaction's **effective
+tags** come from four places, and every filter, report and list uses them:
+
+| Source | Table |
+| --- | --- |
+| the transaction, added by a rule or by hand | `txn_tag` |
+| its category | `category_tag` |
+| its category's group | `category_tag` |
+| its account, or the group's main account | `account_tag` |
+
+All are the source of truth and backed up.
+
+- **`txn_tag` keeps the rule's part and the user's part separately** (`rule_present`, `manual_state`), so running
+  the rules again never undoes a hand edit.
+- **Removing a tag by hand blocks it on that transaction, whatever its source** (`manual_state = -1`). Only
+  applying a rule that adds the tag, with hand edits overridden, clears the block.
+- **A merged account's own tags are unused while it is merged** and apply again when it is detached. Tags copied
+  to the main account during the merge belong to that account and stay.
+
 ## Filtering transactions
 
 One set of filters narrows the transaction list, every summary and chart, the CSV export and "select all
@@ -769,402 +820,185 @@ series or needing review. Most match a marker shown on the row and use the same 
 
 ## Rules
 
-A rule (`category_rule`) matches transactions by merchant text and optional scopes, and assigns a
-category, a rename (`clean_name`), tags, a recurring series, an alert, or any combination.
+A rule matches transactions by merchant text and optional limits, and gives them a category, a new name, tags,
+a recurring series, an alert, or any combination.
+
+| Table | A row is | Kept |
+| --- | --- | --- |
+| `category_rule` | a rule, live or in the trash | source of truth, backed up |
+| `rule_tag` | a tag a rule adds | source of truth, backed up |
+| `rule_alert_hit` | a transaction a rule's alert caught when it arrived | source of truth, backed up |
+| `rule_overlap_dismissal` | a checkup finding the user dismissed | source of truth, backed up |
+| `rule_conflict` | two rules seen competing for a transaction | derived, not backed up |
+
+**Every condition and action is declared in `services/rule_fields.py`**, because several places have to
+consider all of them and one that misses a new one fails quietly. `tests/test_rule_fields.py` fails until a new
+one is declared and has a case for each of those places.
 
 ### The matcher
 
-- **Merchant text** is a set of **alternatives**, at least one of which must appear, then **filters**,
-  every one of which must also appear: `(alt₁ or alt₂) and f₁ and f₂`, each a case-insensitive
-  `contains`, in any order. It is how one rule claims the several descriptors one payee arrives under.
-  A plain rule is a single `keyword`. Filters alone are stored as
-  `{"op":"and","clauses":[{"type":"contains","text":"…"}]}`; with alternatives, as
-  `{"op":"any_and","any":[…],"all":[…]}`. `MAX_MATCH_CLAUSES` caps each list, and a longer one is
-  refused rather than cut, since a dropped filter would store a broader rule than the one written.
-- **The text matched is the names as they arrived**: `merchant_name` and `raw_name`
-  (`categorizer.name_match_text`), plus the import evidence for a `match_source_text` rule. Never
-  `display_name`, which holds what a rule's `clean_name` or the user last wrote: matching it would let
-  one rule match another's output, so a second categorization pass would not see what the first saw,
-  and a rename meant for one rule could hand the row to an unrelated rule with a longer keyword. A
-  rule-suggestion keyword is taken from the same two names, so an accepted suggestion matches the rows
-  it came from.
-- **Every alternative gets the same filters.** "`alt₁` must also contain X but `alt₂` need not" is two
-  different conditions, and belongs in two rules.
-- **Canonical form**, owned by `build_match_expr`: each list is trimmed, lowercased, de-duplicated and
-  sorted, and a single alternative folds into the filters, so two spellings of one matcher store one
-  form and matcher identity cannot fork a duplicate. `match_expr` is NULL for a single-keyword rule.
-  `keyword` is derived from every text (alternatives, then filters, space-joined) so it stays the search
-  target. `merchant_matcher` parses a stored matcher, and every match site uses
-  `merchant_matcher_matches`.
-- **An alternatives matcher carries no `clauses` key, so a build that predates it fails closed.** Such a
-  build reads only `clauses`, finds none, and falls back to `keyword`, which as one joined substring
-  matches essentially nothing. Storing the filters under `clauses` would instead have it fire on the
-  filters alone, far more broadly than the rule was written.
-- **`match_source_text`** (default off) tests the text against the row's captured import free text as
-  well: the `import_evidence_json` description slot and extra fields, not the account label. The
-  per-row evidence parse runs only when the rule set holds at least one such rule. Import and sync both
-  pass the evidence at insert, so the rule applies the same way whichever route a row arrived by.
-- **Amount** conditions compare absolute values. **Direction** (debit or credit) is a separate scope
-  applied through the sign.
-- **Owner** scope (a person, not [Shared](#owners)), **account** scope (one account, resolved through its group), and **account type**
-  scope (`account_type`), which matches every account whose effective account
-  (`COALESCE(parent, self)`) has that type.
-- **No merchant text** (an empty `keyword`, no `match_expr`) matches every transaction in the rule's scope,
-  so such a rule must carry an owner, account or account type: without one it would match the whole
-  ledger. The rule checkup skips its pairs with rules that have text, since it nests every one of them
-  and precedence settles each pair on scope or text length.
-- The type scope is the account's type and not the batch's `source_kind`, because a type applies to
-  every row on the account, while `source_kind` is stamped only on batches imported after that field
-  existed.
-- **Changing an account's owner or type re-applies the rules to its rows** (`settle_account_change`), as
-  "Run categorization" does: hand-set categories, names and tags are kept, and so is a rule category
-  nothing matches any more, so flipping an owner away and back loses nothing.
+The matcher is the set of conditions that select transactions: merchant text, owner, account, account type,
+amount range and direction. Amounts are compared without their sign; direction limits a rule to debits or
+credits.
+
+- **Merchant text is a set of alternatives and a set of filters.** At least one alternative and every filter
+  must appear, in any order and ignoring case. Alternatives let one rule cover the several descriptions one
+  payee arrives under. They all share the same filters; a filter for only one of them needs a second rule.
+- **Rules match the names as they arrived** (`merchant_name` and `raw_name`), never `display_name`. That holds
+  what a rule or the user last wrote, so matching it would let one rule match another's output, and a second run
+  would give a different result from the first.
+- **`match_source_text` also matches the text the import captured** (`import_evidence_json`), without the
+  source's name for the account. Every path that applies rules has to supply that text, or the result depends on
+  how a row arrived.
+- **A list that is too long is refused, not shortened** (`MAX_MATCH_CLAUSES`). Dropping a filter would store a
+  broader rule than the one written.
+- **A matcher an older version cannot read must match almost nothing there, never more than was written.** This
+  is why alternatives are stored under different JSON keys from filters alone.
+- **A rule with no text needs an owner, account or account type**, or it would match the whole ledger.
+- **An owner limit names a person**, never [Shared](#owners). An account limit covers the account's group.
+- **An account type limit reads the account**, not the batch's `source_kind`, which older batches do not have.
+
+Changing an account's owner or type can change which rules match its transactions (see
+[Changing an account's settings](#changing-an-accounts-settings)).
 
 ### One rule per matcher
 
-A matcher is the keyword, the clause set, owner, account, account type, amount range, direction and the
-`match_source_text` flag. Priority is not part of it, since it does not change which rows match. At most
-one live rule exists per matcher, because duplicates would make
-"which rule wins" depend on row order and leave one copy firing after the other is edited.
+**At most one live rule has a given matcher.** With two, row order would choose between them, and editing one
+would leave the other running. Priority is not part of the matcher, since it does not change which transactions
+match.
 
-Saving a rule whose matcher exists is classified and reconciled:
+The schema does not enforce this. Every write that creates a rule, changes its conditions or brings one back
+checks `live_rule_with_matcher`. When another rule has the matcher, the new one is:
 
-- **duplicate** (adds nothing): reported, not written
-- **mergeable** (adds a category, rename, alert or alert message the existing rule lacks, or new tags):
-  folded into the existing rule
-- **conflict** (a category, rename or alert message that disagrees): reported for the user to resolve
+- a **duplicate**, which adds nothing and is not written
+- **mergeable**, when it only adds what the other rule lacks
+- a **conflict**, when the two disagree on a category, name or alert message. The user resolves it; it is never
+  merged.
 
-`create_rule` and `update_rule` take `on_existing = reject` (classify and report, the default) or
-`merge`. When an edit makes a rule collide with a different rule, the merge folds the edited rule into
-the other and deletes the edited one. The edited rule's recurring series moves to the surviving rule, name,
-cadence and removed transactions included, unless that rule already has one, so an edit that brings only a
-series is mergeable rather than a duplicate. A create that adds only recurring is still reported as a
-duplicate, and its callers offer or make the merge. A merge keeps the surviving rule's priority, because the bulk
-callers send the default and must not reset a rule set to low. Tags still union across different matching rules.
+A merge keeps the surviving rule's priority, because bulk creation sends the default and would reset one the user
+set. When an edit merges a rule away, its recurring series moves to the surviving rule, unless that rule has its
+own.
+
+When a removed account's transactions move to another account, its rules move too and can meet a rule already
+there. Nobody is asked at that point, so a conflict keeps the rule already there and puts the moved one in the
+trash.
 
 ### Precedence
 
-Precedence is computed, apart from one term the user sets. `categorizer.rule_specificity_order_sql` is
-the one definition, used by the engine, by the preview and apply in `routers/rules`, by the rules list,
-by rule-backed recurring series, and by the rule checkup.
+When several rules match, precedence ranks them. `rule_specificity_order_sql` is the only definition, and
+everything that ranks rules uses it, so a preview or the checkup cannot disagree with an import.
 
-1. **Priority** (`priority_level`), higher first. Every other term is inferred from the rules, and the
-   inference is blind where two matchers do not nest: a generic `electronic payment` and a payee's
-   `northgate` both land in "NORTHGATE MUTUAL ELECTRONIC PAYMENT", and text length picks the generic one
-   for no reason about either rule. Setting the generic rule low answers every such pair at once. It
-   outranks everything, so a low rule loses even to a normal rule it is nested inside. Stored as an
-   integer so another level needs no schema change; `categorizer.RULE_PRIORITY_LEVELS` lists the levels
-   the API accepts. The column is not called `priority`, because older backups carry a column of that
-   name with another meaning and restore copies any payload column the table has.
-2. **Scope**, in this order: an owner-scoped rule, then one pinned to a single account, then one
-   covering an account type, then a global one.
-3. **Text length**: `LENGTH(keyword)`. For a multi-clause rule that is the summed clause length, so a
-   rule whose clauses are a superset of another's is always longer and wins where both match. An
-   alternative widens a rule rather than narrowing it, so a rule with alternatives is as broad as its
-   shortest one: its length is that alternative plus every filter, with the joined keyword's separators,
-   which ranks it exactly as the AND rule of its shortest alternative. It is computed from `match_expr`
-   in the ORDER BY rather than stored, so no write path can leave it stale.
-4. **Amount span**: `COALESCE(amount_max, sentinel) − COALESCE(amount_min, 0)`. A range contained in
-   another has the smaller span, so `>= 3000` beats `>= 300`. Counting bounds cannot distinguish them.
-5. **Direction**: a rule limited to debits or to credits before one taking both.
-6. **Rule id**, so a tie is stable across a `VACUUM` or an index change.
+1. **Priority**, set by the user. The other terms are inferred, and inference fails where neither text contains
+   the other: "electronic payment" and "northgate" both match "NORTHGATE MUTUAL ELECTRONIC PAYMENT", and the
+   longer one is the generic one. Priority outranks everything, so a low rule loses even to a broader one.
+2. **Limits**: owner, then account, then account type, then none.
+3. **Text length.** Longer text containing shorter text matches fewer transactions. An alternative makes a rule
+   broader, so only the shortest one counts, with every filter.
+4. **Amount range**, narrower first. `>= 3000` beats `>= 300`, which counting bounds would not show.
+5. **Direction**: debits or credits before both.
+6. **Rule id**, so that a tie always has the same result.
 
-**A priority change moves the rows at once.** Saving a new priority re-derives every row the rule matches
-(the retaining pass Categorize runs, so hand categorizations stay), since those are the only rows whose
-winner it can change and a priority that waits for the next Categorize looks like it did nothing. The
-priority is also part of a rule-backed series' fingerprint, so the next scan reconciles the series.
-
-Two ranges that overlap without one containing the other have no principled winner; that case is
-reported, below.
+**A priority change is applied at once** to the transactions the rule matches, keeping hand edits. If it waited
+for the next run it would appear to have done nothing.
 
 ### How matching rules combine
 
-Matching does not stop at the first rule. Every rule is tested against every row, and every rule that
-matches contributes (`categorizer.categorize_transaction`). Precedence picks a winner for each action
-separately:
+Every matching rule contributes. Precedence picks a winner for each action separately:
 
 | Action | Comes from |
 | --- | --- |
-| Category | the first matching rule, in precedence order, that sets one |
-| Rename | the first matching rule that sets one, which need not be the rule that set the category |
-| Tags | every matching rule: they are added together |
-| Alert | every matching rule with one, for a row new to the ledger only; see *Rule alerts* |
-| Recurring series | the first matching rule that is recurring, decided by the recurring scan; see *Rule-backed series* |
+| Category | the first matching rule that sets one |
+| Name | the first matching rule that sets one, which can be a different rule |
+| Recurring series | the first matching rule that has one (see [Rule-backed series](#rule-backed-series)) |
+| Tags | every matching rule |
+| Alert | every matching rule, for a newly arrived transaction only (see [Rule alerts](#rule-alerts)) |
 
-So which of two matching rules wins changes a row only where both set a category and the categories
-differ, or both rename and the names differ. A category or rename only one of them sets applies either
-way, and both rules' tags apply either way. Two recurring rules count the same way as two categories: a
-row belongs to one series, so only the winner's series gets it. The rule checkup's test for this is
-`rule_overlaps._outcomes_agree`.
-
-Deleting a rule is a different question from which rule wins: its tags, rename and series go with it
-even where it never decided anything, which is why the checkup offers a delete only when both rules
-carry the same actions (`_actions_agree`).
+So which of two rules wins matters only where both set a category, a name or a series and the results differ.
+Deleting a rule is a different matter: its tags, alert and series go with it even where it never won.
 
 ### Rules and hand edits
 
-**A rule never overwrites a field set by hand, and everything else it does still applies.** The winner
-for each action is chosen as above, with no regard to hand edits; a field holding a hand-set value is
-then left alone. A hand-set category is kept even when the rule's category is the same, so the row stays
-`manual`. A name typed by hand (`display_name_source = 'manual'`) is kept. A category a feature owns
-(split, refund, `enrichment`) or a link holds is protected the same way. **Tags are outside it**: every
-matching rule's tags apply, and a tag removed from a row by hand stays removed. A full-force apply is the
-exception the user asks for: it overrides a hand-set category, a typed name and a removed tag, but never a
-category a feature owns or a link holds.
+**A rule never overwrites a field set by hand, and everything else it does still applies.** The winner is chosen
+first, ignoring hand edits, so a protected field is left alone and not passed to the next rule. A category owned
+by a feature or held by a link is protected in the same way. Tags still apply, except one removed from the
+transaction by hand.
 
-The decision is made in one place, `decide_rule_effects` (`services/categorizer.py`), from the row's
-protection (`hand_edit_protection`) and the matching rules in precedence order; every apply path —
-import, sync, *Run categorization*, a single-rule apply and their previews — writes only what it returns.
+Applying a rule to existing transactions can override hand edits when the user asks for it, but never a category
+that a feature owns or a link holds.
+
+`decide_rule_effects` makes this decision, and every path that applies rules writes only what it returns.
 
 Three policies were weighed, and each has a fair case:
 
-- **Skip the field** (in force). Mistakes show and correct themselves: an unwanted rename or tag appears
-  on the row, and removing it by hand protects it from then on. The cost is that a row someone reviewed
-  can still gain a rename or tag they did not anticipate.
-- **Skip the row on any hand edit.** A hand edit says the user has looked at the row and may have
-  settled other fields too, so rules leave it alone entirely. Predictable, but a rule written later never
-  reaches the row, and the omission shows nowhere — a tag report quietly comes up short. "Any hand edit"
-  also needs a definition (category, name, tags, notes, a split, a duplicate decision), and each field
-  counted widens what rules silently stop reaching.
-- **Skip the rule** whose actions touch a hand-set field. Whether a rule reaches a row then depends on
-  what else the rule does: adding a category to a tag-only rule would stop it tagging hand-categorized
-  rows. And a skipped rule hands its other fields to a lower-precedence rule, so editing a row's name
-  could change its category, unless the skipped rule still wins and writes nothing.
+- **Skip the field** (in force). Mistakes show and correct themselves: an unwanted rename or tag appears on the
+  row, and removing it by hand protects it from then on. The cost is that a row someone reviewed can still gain a
+  rename or tag they did not anticipate.
+- **Skip the row on any hand edit.** A hand edit shows that the user has looked at the row and may have settled
+  other fields too, so rules leave it alone entirely. Predictable, but a rule written later never reaches the
+  row, and the omission shows nowhere: a tag report quietly comes up short. "Any hand edit" also needs a
+  definition (category, name, tags, notes, a split, a duplicate decision), and each field counted widens what
+  rules silently stop reaching.
+- **Skip the rule** whose actions touch a hand-set field. Whether a rule reaches a row then depends on what else
+  the rule does: adding a category to a tag-only rule would stop it tagging hand-categorized rows. And a skipped
+  rule hands its other fields to a lower-precedence rule, so editing a row's name could change its category,
+  unless the skipped rule still wins and writes nothing.
 
 Adopting another replaces the body of `decide_rule_effects`; its inputs carry what each policy needs.
 
 ### Rule checkup
 
-- **Range drift** (`GET /rules/range-drift`, `services/rule_range_drift.py`). An amount range is a
-  matching gate, so a bill that drifts past a bound loses the rule's category and its place in the
-  rule's series with nothing else noticing. The finding is derived on read and shares the recurring
-  signals' dismissal store (`services/signal_dismissals.py`). A row already carrying the rule's
-  category is never reported, and a dismissal does not consume a rule's per-rule cap.
-- **Widening is one transaction** (`POST /rules/{id}/widen`): the bound moves and the rule is applied
-  together.
-- **Overlaps** (`GET /rules/overlaps`, `services/rule_overlaps.py`). Five ways two rules contend. An
-  **amount overlap** is two rules with the same matcher, priority and scope whose ranges intersect with
-  neither containing the other. A **matcher co-match** is two matchers that neither repeat nor contain
-  each other, under the same priority and scope, both matching a real transaction. A **matcher nesting** is one rule
-  matching a subset of the other's rows, decided from the rules alone: its matcher sits inside the
-  other's (every row it matches carries each of the outer one's filters and one of its alternatives) and
-  its owner and account limits sit inside the other's. A **scope split** is a matcher inside another
-  where the outer rule carries an owner or account limit the inner one lacks, so neither contains the
-  other and the limit decides; it is reported only when a real transaction matches both and the two
-  rules' outcomes differ, and only between rules of one priority. A **priority shadow** is a nesting
-  whose inner rule has the lower priority, so the outer rule wins where both match, reported when the
-  two outcomes differ: the inner rule's category or rename then applies only where the outer rule does
-  not match, which is more often a priority set on the wrong rule than a plan. Which rule wins is read
-  from `rule_specificity_order_sql`.
-- **A priority difference settles a pair.** It is the user's own answer to which rule should win, so
-  two rules of different priority are never an overlap, co-match or scope split, and a recorded
-  `rule_conflict` between them stops counting.
-- **The co-match check reads the ledger; nothing else here does.** Whether two unrelated keywords ever
-  land in one merchant name is a fact about the transactions, not about `category_rule`. It matters
-  because precedence settles such a pair on text length, and that term stands for containment —
-  between matchers that do not nest there is no subset relation for it to stand for, so it decides on
-  nothing. See *Scale and limits* for the scan.
-- **A pair whose winner changes nothing is information, not a warning.** `_outcomes_agree` applies
-  *How matching rules combine*: where the two rules do not both set differing categories, do not both
-  set differing renames, and are not both recurring, the finding is reported as `amount_overlap_benign`
-  or `matcher_co_match_benign`. The split is by kind
-  rather than severity because dismissibility is keyed on kind, and it rides in the finding key, so an
-  acknowledgement lapses as soon as the two rules stop agreeing.
-- **`removable_rule_id`** names a rule whose deletion changes no row, and is the only rule a finding
-  offers to delete. It requires both rules to carry the same category, rename, tags and recurring flag
-  (`_actions_agree`), which is stricter than the benign test. For a nesting pair it is the inner rule,
-  when the outer one's amount range and direction also take every charge the inner one does. For a
-  benign pair it is a rule whose every transaction the other rule also matches, read off the co-match
-  scan's per-rule counts; that is a fact about the ledger so far, not about the rules.
-- Containment is not a finding, since precedence resolves it. Bounds are inclusive, so two rules split
-  at one value overlap on that value. Managed rules, trashed rules and rules targeting an inactive
-  category are left out; so are pending and trashed transactions, as evidence.
-- **`rule_overlap_dismissal`**, keyed by the finding's fingerprint, is the check's only stored answer.
-  `rule_overlaps.DISMISSIBLE_KINDS` admits the kinds whose winner changes nothing (nestings and the two
-  benign variants), and the scope split and priority shadow, whose winner is decided by a limit or a
-  priority the user set. A live amount overlap or co-match is settled only by the ordering's last terms:
-  reproducibly, but on no basis that is about the two rules. The key carries the pair and the
-  redundancy verdict, so a dismissal lapses when the situation changes. It is not a foreign key; a
-  dismissal whose pair dissolves stops matching. It is shared across users and rides the data backup.
-- **`rule_conflict`** (`services/rule_conflicts.py`) brings the two warnings forward to when the rules
-  are applied, so they surface without the checkup being run. Every pass that applies rules (import,
-  sync, Amazon order categorization, Run categorization, a rule's own apply) records the pairs it meets on
-  a live, posted row not categorized by hand, judged by `rule_overlaps.conflict_kind`, the checkup's own
-  test. One row per pair, ids sorted, carrying the newest transaction that showed it. It is a note, not a
-  verdict: each read re-tests the pair against the current rules and that transaction and deletes what no
-  longer holds, so an edit resolves it without another pass. The open count drives the `rule_conflict`
-  task and the checkup button's badge; the task is dismissed by count, as every task is, while the pair
-  itself cannot be acknowledged. Not backed up, since the next pass that meets a pair records it again.
+The checkup reports rules that may not do what the user expects. Each kind of finding is described in
+`services/rule_overlaps.py` and `services/rule_range_drift.py`.
+
+- **A pair is a problem when its winner is arbitrary and changes the result**: amount ranges that partly overlap,
+  texts where neither contains the other, or rules equal on everything but id. One rule inside another is not a
+  problem, since the narrower one is meant to win.
+- **A different priority settles a pair**, because it is the user's answer. The exception is a narrower rule with
+  the lower priority. It is still reported, because the priority is more often on the wrong rule than intended.
+- **An arbitrary winner that changes the result cannot be dismissed.** Anything else can. A dismissal covers the
+  situation as well as the pair, so the finding returns when the situation changes.
+- **A rule is offered for deletion only when that changes no transaction.** Both rules must take the same
+  actions, neither may have a recurring series, and the other must match everything this one does. For rules that
+  do not nest, that last part is judged from the ledger so far.
+- **A charge just outside a rule's amount range is reported**, because a bill that grows past the limit loses its
+  category and its place in the series with no other sign. Widening the range moves the limit and applies the
+  rule in one transaction.
+- **Conflicts are also recorded when rules are applied**, so they show without a checkup. A new path that applies
+  rules records them too (`services/rule_conflicts.py`). Each is tested again when read, so fixing a rule clears
+  it.
 
 ### Rule alerts
 
-A rule with `alert` set raises a Task when a matching transaction arrives (`services/rule_alerts.py`).
-It is for activity that should not happen, such as a charge from a merchant that was cancelled, where
-nothing written onto the row would get anyone's attention. A charge on a closed account needs no rule
-(see [Closing an account](#closing-an-account)).
+An alert creates a task when a matching transaction arrives. It is for activity that should not happen, such as a
+charge from a cancelled merchant. A charge on a closed account needs no rule (see
+[Closing an account](#closing-an-account)).
 
-- **An alert records an arrival, not a match.** `rule_alert_hit` gets a `(rule_id, txn_id)` row only for
-  a row new to the ledger: a file import, an Amazon orders import, a sync's added rows, a held duplicate
-  brought in. Each path calls `record_arrivals` inside its own transaction. A transaction entered by hand
-  is not an arrival: the person who typed it already knows it is there. Categorize, a rule's apply,
-  the re-check after a rule edit and the re-apply after an account change never record one, so saving
-  an alert rule does not report the account's history. A pending row that settles keeps its id, and the
-  primary key makes a second hand-over a no-op.
-- **A rule edit leaves what was caught.** Those rows matched when they arrived. Turning the alert off
-  deletes the rule's hits and clears its message, so turning it on again starts from the next arrival. A
-  collision merge moves the edited rule's hits to the rule it folds into.
-- **The Task counts the rule's hits on live transactions.** One Task per live alerting rule.
-  `alert_message` is its title; with none, the title describes the rule's condition. The count only
-  rises, so a dismissal, per person and by count as for every Task, returns with the next arrival.
-- **The Task is `mutable`**: a mute, kept with that person's dismissal marks (`ui.tasks.muted`), hides it
-  however high the count goes, until it is dismissed or restored.
-- **Under the owner lens the Task counts the caught rows' owners**, so a rule scoped to an account shows to
-  that account's owner, and one that applies to everyone shows each owner their own rows.
-- An alert that fires advances the rule's `last_effect_date`, so an alert-only rule is not a cleanup
-  candidate while it is catching something.
-- Backed up (`rule_alert_hits`): nothing re-derives a hit, so a restore without them would drop every
-  alert still waiting to be seen.
+- **An alert records an arrival, not a match.** Every path that brings in transactions calls `record_arrivals` in
+  the same database transaction. Applying rules to existing transactions never does, or saving an alert would
+  report the account's whole history. A transaction entered by hand is not an arrival.
+- **Editing the rule keeps what it caught; turning the alert off clears it.** Turned on again, it starts from the
+  next arrival.
+- **What it caught is backed up**, because nothing can work it out again.
+- **Under the owner lens, the count covers that owner's transactions**, whoever the rule is limited to.
 
-### Rule hygiene columns
+### Rule use, trash and cleanup
 
-- **`last_effect_date`**: the newest transaction date the rule has applied a live effect to, kept as a
-  forward-only maximum. It is the transaction's date, never wall-clock, so a re-run cannot drift it.
-  Every path that applies the rules credits the rules it applied, through `RulePass`
-  (`services/categorizer.py`), so a new path owes the same; the seed attributes a row the same way, and a
-  rule alert that fires counts as an effect.
-  A rule is credited for a row it wins even when an import or a manual edit holds that row's category;
-  a rule that always loses to a more specific one reads as never used.
-- **`deleted_at`**: the rules trash. The categorizer and the matcher-identity checks filter
-  `deleted_at IS NULL`, so a trashed rule neither categorizes nor blocks re-creation of its matcher.
-  Restore refuses with a 409 when a live rule now holds the matcher. A recurring
-  rule's series is deleted on trash and kept on the rule in `trashed_series_json`, with the transactions
-  removed from it, and restore brings it back as the same row.
-- **`is_managed`**: 1 for rules the app maintains (the money-movement `Type` rules). Cleanup skips them.
-- **Cleanup** (`POST /rules/cleanup`) trashes the reviewed set of live, unmanaged rules whose
-  `last_effect_date` is older than a user-chosen window or NULL. Categorizations are left in place
-  unless the user opts into a revert.
+- **`last_effect_date` is the date of the newest transaction the rule had an effect on**, not the day it ran, and
+  it only moves forward. Running the rules again therefore does not make an old rule look used.
+- **Every action counts as use**, including an alert and a charge in the rule's series. So does winning a
+  transaction whose category is protected. In an ordinary run, a rule that always loses is unused.
+- **`deleted_at` puts a rule in the trash.** It stops matching and no longer holds its matcher. It keeps its
+  tags, and its series is stored with it (`trashed_series_json`), since the name, cadence and removed
+  transactions are the user's. It cannot be restored while a live rule has its matcher.
+- **Cleanup trashes unused rules the user has reviewed** and leaves their categories in place unless asked.
+- **`is_managed` marks a rule Luma maintains.** Cleanup and the checkup skip it.
 
-A rule must target an **active** category. Deleting a category moves the rules pointing into it to the
-replacement category, or deletes them when none is chosen, and the categorizer skips a rule whose target is
-inactive. A tag-only rule has no category and is unaffected.
+What happens to a rule when its category is deleted is in [Lifecycle flags](#lifecycle-flags).
 
-### How rules come into being
+### Creating rules
 
-Four paths write `category_rule`, and all go through the matcher reconciliation above
-(`create_rule_core`): turning a manual categorization into a rule; *Generate rules*, which derives
-suggestions from rows that arrived categorized by their file (see [Rule suggestions](#rule-suggestions));
-the opt-in starter rules, which are created only where no live rule holds the matcher; and the managed
-money-movement `Type` rules.
-Rules mutate transactions, so both bulk paths are reviewed per rule before anything is created.
-
-### Concurrent writes
-
-SQLite has no row versioning, so two writes to one field of one transaction are last-write-wins. Three
-properties keep that narrow:
-
-- edits are **field-scoped PATCHes** (`/category`, `/merchant`, `/notes`, `/tags`, `/uncategorize`), so
-  two writers collide only on the same field
-- a sync revision refreshes provider-owned fields and the content hash and leaves the user's category
-  and name edits
-- `category_overridden` keeps a manual categorization out of every automatic pass
-
-What remains is two people writing the same field of the same row within seconds.
-
-### How an existing transaction's category can change
-
-`category_source` and `category_overridden` decide it:
-
-| source | locked | who may change it |
-| --- | --- | --- |
-| `manual` | yes | another manual edit, or a full-force rule apply |
-| `split` | yes | un-splitting only; no rule apply takes it |
-| `rule` | no | any automatic pass |
-| `import` | no | any automatic pass |
-| `cleared` | no | any automatic pass |
-| `enrichment` | no | the owning feature's reversal only; no rule apply takes it |
-| `refund` | no | follows its payment; a manual edit ends that, and no rule apply takes it |
-| NULL | no | any automatic pass |
-
-`enrichment`, `split` and `refund` are `FEATURE_OWNED_CATEGORY_SOURCES` (`services/categorizer.py`),
-whose category every automatic pass keeps by source. A locked or feature-owned category stops only the
-category: the row still takes a rule's rename and tags ([Rules and hand edits](#rules-and-hand-edits)).
-
-**A row a link holds out of the totals has its category protected from every single-rule apply, whatever
-its source**
-(`held_txn_ids_sql`, `services/link_held_rows.py`): an Amazon order's charge, a wallet funding leg, or a
-PayPal pair row, while it sits in an excluded category. The source alone cannot carry this, because a
-hand edit that files such a row back in an excluded category makes it `manual`, which the full-force
-apply takes. Filing it in a counted category, or unlinking it, is the user's own decision and releases it.
-*Run categorization* does not test the link, only the source: a held row whose excluded category a rule
-set (a PayPal money-movement `Type` rule) must leave Money movement when that rule is removed.
-
-- **A trusted import is not locked.** A rule beats a file's label at import, so a rule created later
-  has to beat it too, or the ledger's categories would depend on which arrived first.
-- **Every write-back of a stashed categorization derives the lock through `category_lock_for`.** Link
-  priors, reimbursement completion records, undo snapshots and held duplicate payloads can predate the
-  point where `import` stopped being locked, and restoring the bit verbatim would re-lock the row.
-- **`enrichment`** marks a row a feature moved into an excluded category and joined to a `txn_link`
-  that stashes its prior (an Amazon funding charge, a wallet funding leg, a PayPal pair). A rule
-  reclaiming it would un-exclude the row and double-count the spend.
-- **`split`**: the row's categorization is its `txn_split` allocations, and `category_id` is the stashed
-  pre-split value. A full-force apply and a bulk category edit refuse a split row and report how many
-  they declined, because the allocations exist nowhere else. `PATCH /transactions/{id}/category` and
-  `PATCH /transactions/{id}/uncategorize` refuse outright — the second matters because it also resets
-  `category_source` and the lock bit, which on a still-split row would take it out of
-  `FEATURE_OWNED_CATEGORY_SOURCES` and hand the prior slot to the next automatic pass. A rule's rename
-  and tags still apply.
-- **`refund`**: the row carries its payment's category and a trigger moves it with the payment (see
-  [Refunds](#refunds)). A category deletion rewrites it like any row and ends the following.
-- **`cleared`** is a row whose file label the user discarded. It is rule-eligible and keeps its
-  `imported_category` text, and it is skipped by the trust-flag re-derivation
-  (`_set_batch_imported_category_usage`), which fills ordinary NULL rows. NULL alone could not carry
-  that difference. `recategorize_all` keeps the marker when no rule matches.
-
-The operations:
-
-- **Run categorization** (`recategorize_all`) reaches every row and writes what
-  [Rules and hand edits](#rules-and-hand-edits) allows. It only sets or changes a category, a rename
-  and rule tags; a `rule` row that now matches nothing keeps its category, so deleting or narrowing a
-  rule does not un-categorize history. A matched `import` row becomes `rule`.
-- **Reconcile** (`recategorize_all(retain_unmatched=False)`) clears a no-match `rule` row and removes
-  its rule tags. It runs only over an explicit row set (`txn_ids`): one rule's matched rows on a rule
-  delete or edit with `?reconcile=true`, or the *Money movement* leaf's rows when a type is removed. A
-  cleared row falls back to what import would have given it with no rule in the way: its file label's
-  category as `import` when its batch is trusted (through `adopt_file_categories`), else uncategorized.
-  A no-match `import` row is left as it is, and a protected category is never cleared.
-- **Full-force apply** (`POST /rules/{id}/apply`, the rule editor's "apply to existing") re-categorizes
-  every match whose category no feature owns and no link holds, `manual` included, to `rule` and
-  unlocked, overwrites a typed name, and clears a hand block on the rule's tags. An explicit apply is the
-  user asking the rule to own those rows. A feature-owned or link-held row keeps its category and takes
-  the rename and tags: taking an excluded charge or leg would count its spend twice, and nothing the
-  apply could intend needs that, since unlinking is what puts the row back in a counted category. A
-  split's declined category is reported. The preview judges each row the same way (`_apply_protection`).
-- **Preserve-manual apply** (`?preserve_manual=true`, or `_apply_rule_to_existing` over a row list)
-  keeps what was set by hand — category, typed name, removed tag — and reclaims `import` rows.
-- **Manual edits** write `manual` and the lock.
-
-### Tags
-
-Tags are separate from the category tree. A transaction's **effective tags** are the union of these
-sources, most specific first:
-
-- **direct** (`txn_tag`): added by a matching rule (`rule_present`) or by hand (`manual_state = 1`)
-- **category** (`category_tag` on the leaf)
-- **group** (`category_tag` on the leaf's parent)
-- **account** (`account_tag` on the effective account). A child account's own tags are not consulted
-  while it is merged and apply again on detach. The Accounts page offers to copy a child's tags the
-  parent lacks onto the parent at merge; those become the parent's own and a detach does not remove
-  them.
-
-`manual_state = -1` on a `txn_tag` row **blocks** that tag on that transaction whichever source would
-contribute it. Blocks are keyed `(txn_id, tag_id)` and survive rule reruns; only a full-force rule
-apply (`clear_manual_blocks`, which requires `rule_present`) clears one.
-`get_visible_transaction_tag_map` applies blocks last, and `get_blocked_transaction_tag_map` reports
-them.
-
-Recategorizing a transaction changes its effective tags in a way no client can compute, so every
-endpoint that moves a transaction between categories answers with the resolved `tags` and
-`blocked_tags`. Tag filters and aggregations match on effective tags.
+Every path that creates a rule uses `create_rule_core`, which checks the matcher. Rules change transactions, so
+rules created in bulk are reviewed before any is written (see [Rule suggestions](#rule-suggestions)).
 
 ## Recurring series
 

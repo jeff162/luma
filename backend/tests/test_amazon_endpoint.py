@@ -52,6 +52,19 @@ class AmazonEndpointTests(unittest.TestCase):
             self.assertEqual(len(txns), 1)
             self.assertAlmostEqual(txns[0]["amount"], 37.32, places=2)
 
+    def test_an_imported_order_sets_off_a_rule_alert(self):
+        with api_client() as (client, _):
+            account = client.post("/api/accounts", json={"name": "Amazon", "type": "amazon"}).json()
+            rule = client.post("/api/rules", json={"keyword": "", "account_id": account["id"], "alert": True}).json()
+            client.post(
+                "/api/import-export/amazon/import",
+                files=[("files", ("orders.csv", ORDERS_CSV, "text/csv")),
+                       ("files", ("items.csv", ITEMS_CSV, "text/csv"))],
+                data={"account_id": account["id"]},
+            )
+            tasks = {task["id"]: task for task in client.get("/api/tasks").json()["tasks"]}
+            self.assertEqual(tasks[f"rule_alert_{rule['id']}"]["count"], 1)
+
     def test_unrecognized_file_is_rejected(self):
         with api_client() as (client, _):
             account = client.post("/api/accounts", json={"name": "Amazon", "type": "other"}).json()

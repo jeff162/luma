@@ -1737,7 +1737,7 @@ export const HELP_TOPICS = [
         <p>
           When a rule turns out to be wrong, deleting or editing it offers to <strong>re-evaluate</strong> the
           transactions it categorized. Each one goes to another matching rule, back to the category from
-          its imported file, or to uncategorized.
+          its imported file, or to uncategorized. A rename and tags only that rule gave are removed too.
         </p>
         <p>
           A <HelpLink to="/help/transaction-splits">split transaction</HelpLink>&apos;s category is never
@@ -1796,8 +1796,8 @@ export const HELP_TOPICS = [
         <p>The findings are either <strong>to settle</strong> or <strong>for information</strong>.</p>
         <ul>
           <li>
-            <strong>Amount ranges that overlap</strong> and <strong>Rules that match the same
-              transaction</strong> are to settle: which rule wins is arbitrary. Narrow one rule's keyword
+            <strong>Amount ranges that overlap</strong>, <strong>Rules with the same conditions</strong> and{' '}
+            <strong>Rules that match the same transaction</strong> are to settle: which rule wins is arbitrary. Narrow one rule's keyword
             or range, or set the more generic rule to low priority. These can't be dismissed, and an
             import, sync or Categorize that runs into one also raises a task on the Tasks page.
           </li>

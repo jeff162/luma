@@ -75,8 +75,11 @@ from backend.routers.import_export.rule_suggestion_actions import set_system_rul
 from backend.routers.recurring import MembershipOverride, SeriesUpdate, set_membership, update_series
 from backend.routers.rules import (
     RuleCreate,
+    RuleUpdate,
     _apply_rule_to_existing,
+    _rule_snapshot,
     create_rule,
+    update_rule_core,
 )
 from backend.routers.transactions import CategoryOverride, set_imported_category
 
@@ -2179,6 +2182,18 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
         self.assertIsNone(survivor["category_id"])             # and the fold into the other rule is reversed
         self.assertEqual(survivor["tag_ids"], [])
         self.assertEqual(survivor["clean_name"], "Riverstone")
+
+    def test_undo_is_refused_when_a_newer_rule_has_the_restored_matcher(self):
+        with self._use_db_path():
+            rule_id = create_rule(RuleCreate(keyword="riverstone dues", clean_name="Dues"))["id"]
+            with get_db() as conn:
+                snapshot = _rule_snapshot(conn, rule_id)
+                update_rule_core(conn, rule_id, RuleUpdate(keyword="riverstone club"))
+            create_rule(RuleCreate(keyword="riverstone dues", clean_name="Newer"))
+            with self.assertRaises(HTTPException) as refused:
+                undo_system_rule_suggestion_action(RuleSuggestionUndoRequest(rules=[snapshot]))
+        self.assertEqual(refused.exception.status_code, 409)
+        self.assertEqual(self._rule_state(rule_id)["keyword"], "riverstone club")
 
     def test_undo_gives_a_recurring_rule_back_its_series(self):
         """The name, cadence and removed transactions are the user's, so undo must bring back the series
