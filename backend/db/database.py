@@ -1009,9 +1009,9 @@ def init_db(db_path: str | None = None):
                 amount      REAL NOT NULL,
                 sort_order  INTEGER NOT NULL DEFAULT 0,
                 -- Free text naming what this allocation covers, defaulted from an imported order's
-                -- item description and meant to be cut down by the user. Descriptive only: no report,
-                -- filter or total reads it, which is why it can be edited freely without any of the
-                -- protection the category and amount carry.
+                -- item description and meant to be cut down by the user. Descriptive only: the
+                -- ledger's search matches it and no total reads it, which is why it can be edited
+                -- freely without any of the protection the category and amount carry.
                 label       TEXT
             );
 

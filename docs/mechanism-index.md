@@ -91,7 +91,7 @@ splitting stays a manual act.
   invariant here is enforced in a service on save. A new write path that bypasses the service bypasses
   the invariants with it.
 - **Split pre-fill has refusal edges that must not be guessed around.** An item with no list price is
-  excluded from the proportional weighting and lands as a **zero part for the user to fill**, rather
+  excluded from the proportional weighting and its **amount is left blank for the user to fill**, rather
   than being dropped or estimated; pre-fill is refused outright when net cash is zero (a fully
   gift-carded or points order) or when the list prices sum to zero.
 - **Expansion is opt-in per query.** Summaries and trends always expand a split into its parts because

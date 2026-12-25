@@ -2742,10 +2742,8 @@ When the schema changes:
   (`backend/tests/test_report_sign_filters.py`). Every category write enforces it, and a restore —
   which inserts verbatim — has it re-asserted by the registered data step that also repairs a database
   that already drifted (see [Schema evolution](#schema-evolution))
-- **Every category rollup counts allocations, not transactions.** A split transaction contributes one
-  row per `txn_split` part, with that part's category and amount. A new aggregation gets this by
-  selecting from `txn_effective_sql` and loses it by selecting from `txn` (see
-  [Transaction splits](#transaction-splits))
+- a category total counts the parts of a split, not the whole transaction (see
+  [Reading split rows](#reading-split-rows))
 
 ### Totals come from the server
 
@@ -2821,59 +2819,55 @@ Cash flow is a frame over the same population: all transactions, minus `exclude_
 
 ## Transaction splits
 
-A purchase that spans categories is **one ledger row with a set of allocations** (`txn_split`). There
-are no child transactions, so nothing can count twice and editing, undo and import handle one row.
+A split divides one transaction's amount across categories. The transaction stays one row of `txn`, and each row
+of `txn_split` is a *part* of it: a category, an amount and an optional label naming what it covers. There are no
+child transactions, so nothing can count twice, and editing, undo and import handle one row. The parts exist
+nowhere else. They are backed up, and deleted with their transaction.
 
-Enforced on save in `services/txn_splits.py`, since no SQLite constraint expresses a cross-row sum:
+SQLite cannot enforce a sum across rows, so `services/txn_splits.py` checks these when a split is saved:
 
-- the parts sum to the transaction's amount, to the cent
-- every part shares the transaction's sign, because `_summary_signed_total_sql` needs a bucket's type
-  to be constant
-- a part names a leaf
-- at least two parts; one part is a category assignment
-- several parts may name the same category. A split records the items a payment covered, and two items
-  can classify alike. Every summary therefore counts `DISTINCT` transactions
+- **The parts add up to the transaction's amount, to the cent.** The amount of a split row cannot be edited by
+  hand. When a source revises it, the difference goes to the largest part outside Reimbursable and the row is
+  marked as needing review.
+  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
+- **Every part moves money in the transaction's direction**, so what a reimbursement can claim from a row has one
+  direction.
+- **There are at least two parts, each filed in a leaf.** One part is a category assignment.
+- **Parts may share a category**, because they record items and two items can belong together. A summary
+  therefore counts distinct transactions, not rows.
 
-A part's optional **`label`** is free text naming what it covers, defaulted from an imported order's
-item description. No report reads it. It is shown under the merchant name on a part row and is read by
-the ledger's plain search (`matched_split_label`). The stored value is capped.
+**A split is never lost silently.** No rule takes one, and a row that replaces its duplicate takes the split with
+it.
+*(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
 
-- **`txn.category_id` is kept while a row is split**, as the prior that un-splitting restores.
-  **`txn.is_split`** marks the row. Because the column is the prior and not the categorization,
-  anything asking what a category holds has to read the allocations (see
-  [Categories](#lifecycle-flags) on removing one).
-- **`txn_effective_sql` is the expansion seam.** It left-joins `txn` to its allocations and substitutes
-  the part's `category_id` and `amount` where one matched, so every filter, sign expression and
-  exclusion written against `t.category_id` / `t.amount` applies per allocation. The substitution keys
-  on whether a part row matched, so a part whose category was deleted stays uncategorized. It is a left
-  join because a union reads `txn` twice on every summary, split or not.
-- **`split_part_id`** is the allocation that matched, NULL where none did. Under expansion `t.id` does
-  not identify a row, since two parts may share a category and an amount, so windowed lists key on the
-  part id. An expanded row also carries the transaction's `is_split` with the part's amount;
-  `split_part_id IS NOT NULL` is the test for "this row is one allocation" (`lib/splitRows.js`).
-- **Expansion is chosen by what a query is for.** Summaries and trends always expand. The list expands
-  only when a category-shaped facet scopes it — a category or group filter, included or excluded, or
-  any of the `spending` / `income` / `cash_flow` views, since each of those resolves through the
-  category — so a drill-down's rows sum to the total it came from. Dedupe, rule matching, recurring
-  detection and import read plain `txn`.
-- **A filter on the category column reads the row source it runs on.** Expanded, a part row carries its
-  own category; on plain `txn` a split's `category_id` is the prior, so there a split is *Uncategorized*
-  when a part has no category and *Excluded from totals* (the row's ⊘) when a part is filed where totals
-  leave it out (`Attribute.unexpanded_sql`). The Uncategorized task count reads the same predicate.
-- **The CSV export follows the list.** Unscoped, a split exports once at its full amount with Category
-  and Group reading `--split--`, since `category_id` on a split is the stashed prior and an empty cell
-  would read as uncategorized.
-- The list feed carries `split_parts` and `split_part_count` for rows flagged `is_split`.
-- **A part is shown in the transaction's direction**: surfaces multiply by `transactionDirection`, since
-  the ledger displays stored amounts negated.
-- **Tags resolve per part.** A direct tag applies to the whole transaction; an inherited tag follows
-  each part's category. In the tag-signature report a split can contribute to two buckets.
-- **Pre-fill from an order's items**: an item with no list price becomes a zero part for the user to
-  fill, and pre-fill is refused when net cash or the list prices sum to zero.
+- **`txn.category_id` keeps the category from before the split**, which removing the split restores. While
+  `is_split` is set, a query about what a category holds reads the parts.
+- **A part whose category was deleted is uncategorized.** It does not fall back to the category from before the
+  split.
+- **A tag on the transaction applies to every part.** A tag on a category applies only to the parts filed there.
 
-Which paths may overwrite a split is in
+### Reading split rows
+
+- **A query that totals or filters by category reads `txn_effective_sql`**, which gives one row per part with the
+  part's category and amount. Selecting from `txn` raises no error and files the whole amount under the old
+  category.
+- **A query about the payment itself reads `txn`**: duplicate detection, rule matching, recurring detection and
+  import.
+- **The transaction list shows a split once, at its full amount, until a filter depends on category.** It then
+  shows the matching parts, so the rows add up to the figure that opened the list.
+- **`split_part_id` identifies a row that is one part.** `t.id` does not, since two parts can share a
+  transaction, a category and an amount.
+- **An attribute that depends on category needs a second test for the unexpanded list**
+  (`Attribute.unexpanded_sql`). There a split is *Uncategorized* or *Excluded from totals* when any part is.
+- **In the CSV export a whole split has `--split--` for its category**, because an empty cell would read as
+  uncategorized.
+
+An imported order's items can pre-fill a split. The amount paid is divided in proportion to list price, and an
+item with no price is left blank instead of guessed.
+
+Which changes a split blocks is in
 [How an existing transaction's category can change](#how-an-existing-transactions-category-can-change).
-Neighbouring mechanisms are told apart in [`mechanism-index.md`](mechanism-index.md).
+Similar mechanisms are told apart in [`mechanism-index.md`](mechanism-index.md).
 
 ## Attached documents
 
@@ -2961,135 +2955,99 @@ Text and search:
 
 ## Multi-payment purchases
 
-A deposit and a final payment are several real movements that buy one thing. A **purchase**
-(`txn_link` `kind='purchase'`, `services/purchase_links.py`) groups them.
+A deposit and a final payment are several movements of money that buy one thing. A **purchase** groups them: a
+`txn_link` of kind `purchase` (`services/purchase_links.py`).
 
-**Nothing is excluded, restated or netted.** Every payment is real money on its own date, so the totals
-are already right and the link adds only the relationship. No report reads it.
+**Nothing is excluded, restated or netted.** Every payment is real money on its own date, so the totals are
+already right. The link adds the relationship, and no report reads it.
 
-- Members carry role `payment`. One role serves every member, since the dates already say which
-  payment came first.
-- `external_ref` is an invoice or order number. `metadata_json` holds `label` and `expected_total`.
-- **`expected_total` is stored signed**, in the ledger's convention. The UI derives the sign from the
-  payments (`lib/purchaseLinks.js` → `signedExpectedTotal`).
-- **`unaccounted` is `expected_total − linked_total`.** It may be a payment not made or one not linked.
-  It is NULL when no expected total was stated, which is different from zero.
-
-Enforced in the service:
-
-- **A transaction belongs to at most one purchase**, or one payment would count whole into two totals.
+- **A transaction belongs to at most one purchase**, or one payment would count whole in two purchase totals.
   Dividing one payment is a [split](#transaction-splits).
-- **At least two payments.** Removing one that would leave fewer deletes the link.
-- **Signs are not constrained.** A refund against the purchase is part of what it cost.
-- **Totals count live payments.** A trashed payment stays listed and is not counted, and a trashed row
-  cannot be added.
+- **A purchase has at least two payments.** One left with fewer is deleted, whether the payment was unlinked or
+  deleted for good.
+  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
+  A payment in the Trash still belongs, since it can be restored, but is not counted.
+- **Payments may differ in sign.** A refund is part of what the purchase cost.
+- **Every member has the role `payment`.** The dates show which came first.
 
-**`trg_purchase_link_prune`** drops a purchase link when its last member row goes, because a link has
-no foreign key to `txn` and transactions are hard-deleted from several places. Its `WHEN` clause is
-limited to `kind='purchase'`, since other kinds run multi-step reversals.
+`external_ref` is an invoice or order number. `metadata_json` holds a `label` and an `expected_total`, signed as
+the ledger signs amounts. **`unaccounted` is the expected total less the linked payments.** It may be a payment
+not made or one not linked, and nothing in the ledger shows which. NULL means no expected total was entered, which
+is different from zero.
 
 ## Reimbursable expenses
 
-Money that leaves as an expense and comes back later. Both movements are recorded correctly; the
-problem is that the netting crosses a period boundary, so one month overstates spending and a later one
-shows an inflow that is not income.
+Money goes out as an expense and comes back later, often in another month. Both movements are recorded
+correctly, but the first month overstates spending and the later one shows an inflow that is not income.
 
 ### The holding category
 
-The reimbursable portion of the expense is allocated, through `txn_split`, to a leaf under the seeded,
-excluded **`Reimbursable`** group, and the repayment is filed in the same group. Each period then
-reports correctly on its own, and **the outstanding balance is the group's sum**, with nothing paired.
-Nothing is assumed about a repayment that may never arrive.
+The part owed back is filed in a category in the excluded **`Reimbursable`** group, and so is the repayment. Each
+month is then right on its own, and **what is still owed is the group's balance**, with nothing paired. A
+repayment that never arrives needs no assumption.
 
-- **The group's identity is `system_key = 'reimbursable'`.** The empty-category sweep skips keyed rows,
-  and a receivable category is empty exactly when nothing is outstanding.
-- **Leaves are the user's**, added to the group on the Categories page like any other, and **any active
-  leaf in the group is a receivable** — the feature keys on the group, never on one blessed leaf
-  (`reimbursable_leaf_ids`). A leaf is named for what the money is for, so it stays true after
-  repayment.
-- **The group cannot be deleted, moved, or have `exclude_from_totals` changed.** A moved group becomes a
-  leaf, which no lookup finds, and clearing the exclusion restores the overstatement. Renaming and
-  re-sorting are allowed.
-- **A leaf holding claimed money stays in the group.** Moving or deleting it is refused while any
-  reimbursement, completed ones included, claims money in it. A delete whose replacement is another
-  Reimbursable leaf is allowed.
-- **A completed pair stays where it is.** It is `+n` and `−n` in one excluded group and nets to zero.
+- **Every active category in the group counts.** The user creates them, named for what the money is for, so the
+  name stays true after repayment.
+- **The group stays excluded and stays a group** (see [System groups](#system-groups)). Counting it would bring
+  back the overstated month, and moved into another group it would no longer be found.
+- **An empty category here is normal**: nothing is owed at the moment. The empty-category cleanup leaves the
+  group alone.
+- **The outstanding total equals the group's balance**, whatever has happened to the records below.
+  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
+  A filter on the report marks matching entries and never changes the total.
 
 ### Reimbursement records
 
-A record is a `txn_link` with `kind='reimbursement'` (`services/reimbursements.py`). `external_ref` is
-the counterparty. `metadata_json` holds the per-transaction **claims**, an optional reminder date, and
-once finished the **completion record**.
+A record names who owes the money and pairs an expense with its repayment. It is optional, except that settling
+needs one. It is a `txn_link` of kind `reimbursement` (`services/reimbursements.py`): `external_ref` is the
+person or employer, and `metadata_json` holds the claims, a reminder date and, once completed, the completion.
 
-- **A claim is how much of one transaction's receivable belongs to this record.** A row may appear in
-  as many records as it has receivable to divide: one charge split between two people is two debts.
-- **Claims are amounts, not split-part ids.** `save_split` deletes and reinserts parts on every edit,
-  so part ids are not stable. A part's label is kept as display provenance. When settling draws from a
-  row with several shares, which allocation shrinks is taken in order.
-- **A transaction's claims across all records may not exceed its receivable.** The remainder is
-  **unclaimed**. Each claim is non-zero and has the sign of the row's receivable. A transaction
-  allocating nothing to the group cannot join.
-- **The receivable cannot be moved out from under a standing claim.** It is decided by the row's
-  category or its allocations, so recategorizing, re-splitting or un-splitting the row would otherwise
-  leave the claims behind: a record claiming more than its row holds reports a residual nobody owes, and
-  a row left with nothing in the group drops out of the outstanding report while its record stays live,
-  so the headline reads as nothing owed. `receivable_change_refusal` asks what the edit would *leave*
-  and refuses only what would not cover the claims — raising a receivable, or lowering it to a figure
-  that still covers them, is an ordinary correction, and moving the money between two receivable leaves
-  changes nothing. It guards the single category edit, the uncategorize, the split save and the
-  un-split; the bulk category edit declines those rows and counts them (`skipped_claimed`), since the
-  user selected a set and the rest of it is still correct to act on; both counts are kept out of
-  `updated_count` and named in the notice, so the total is what changed and the difference is
-  accounted for. Detaching the claim is the way through, which is what the refusal names.
-- **One claim per transaction per record**, keyed by transaction id. Attaching again replaces it, so
-  choosing several portions means one claim for their sum.
-- **Roles are derived from the claim's sign**: positive is an `expense`, negative a `repayment`.
-- **The expected total is not stored.** It is the sum of the expense claims.
-- **Tracking is optional.** The outstanding total is the open records' residuals plus the unclaimed
-  money in the group. A record adds a counterparty and the pairing that settling needs.
-- **Moving a claim between records releases and re-attaches in one transaction, in that order**, since
-  the invariant counts claims across every record.
-- **The FilterBar marks entries; it never removes them.** `GET /reimbursements/outstanding` takes the
-  ledger's date, facet and amount filters and reads them through the list feed's own filter
-  (`transaction_ids_matching`). A record is tested against its expense members, or its repayments when it
-  has no expense, because that is whose debt it is; a loose row is tested itself. The total stays the
-  group's whole balance. The report narrows only the Expected side, so a repayment outside the filters
-  can still be paired.
+- **A claim is how much of one transaction's Reimbursable money belongs to this record.** One charge split between
+  two friends is two debts, so a transaction can be in several records. It has one claim in each, and claiming
+  again replaces it.
+- **A claim is an amount, not a split part's id**, because saving a split replaces its parts. The part's label is
+  kept for display only.
+- **Claims on a transaction never exceed the Reimbursable money it holds**, and have its sign. What is left over is
+  *unclaimed* and still counts as owed.
+- **That has to stay true when the transaction changes.** Any write that recategorizes a claimed row, changes its
+  split or its amount, or moves or deletes the category it is in has to leave enough to cover the claims.
+  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
+  Otherwise the report shows money nobody owes, or shows nothing owed when something is. An edit is refused with
+  the reason. A bulk edit or a rule skips the row, and a bulk edit reports how many it skipped.
+- **A claim's sign gives its role**: positive is an expense, negative a repayment.
+- **The amount expected back is not stored.** It is the sum of the expense claims.
 
 ### Settling and completing
 
-A repayment rarely equals the expense. Repaid short leaves a real cost, repaid over a real gain, and a
-short repayment cannot be told from an unpaid one by amount, so settling is an explicit act.
+A repayment rarely equals the expense. Repaid short is a real cost and repaid over is a real gain, and the amounts
+alone cannot tell a short repayment from one still to come. So the user completes a record, and chooses the
+category for any difference.
 
-- **A positive residual settles on an expense.** The shortfall is money spent, and this restates the
-  original period.
-- **A negative residual settles on the repayment**, in the period the surplus arrived. This is legal at
-  any size, since every part of an inbound repayment has the same sign, so no mixed-sign split is
-  needed.
-- **Settling is per record**, because moving a residual means rewriting a named transaction's
-  allocations.
-- **Settling draws against this record's claim**, and the claim is reduced with the allocation, so
-  another record's portion of the same row is not consumed.
-- **`complete`** marks the record finished. It moves a residual where there is one and requires a
-  destination category for it. No path closes a record leaving money in the holding group, which keeps
-  the group's balance meaning "still owed".
-- **The completion record stashes the target's prior allocations, category and provenance**, and
-  `reopen` restores from it. It does not recompute an inverse, because the destination may have been
-  edited since.
-- **A record with only repayments is a credit**, named as such in summary text. It completes like a
-  surplus.
+- **A shortfall settles on an expense**, which restates the original month: that money was spent then.
+- **A surplus settles on the repayment**, in the month it arrived. Settled on the expense it could need a part of
+  the opposite sign.
+- **Settling reduces only this record's claim**, so another record's share of the same charge is untouched.
+- **A completed record leaves nothing of its own in the group.** A fully repaid pair stays there and nets to zero.
+- **A completed record still lists its transactions**, one written off in full included, since nothing else
+  records what was written off.
+  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
+- **Reopening puts back what completing changed**, from a saved copy of the transaction's split, category and
+  provenance. If the transaction or a category in the copy has changed since, it is refused with the reason,
+  because restoring would discard that change.
+  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
+- **A record with only repayments is a credit.** It completes like a surplus.
 
 ### Reminders
 
-- **The reminder date lives on the record**, since one charge split between two people is two debts
-  with two dates. Unclaimed money follows only the household default.
-- **Three states**: absent follows the default, empty is switched off, a date is chosen.
-- **The default is ledger-level**, in a reserved shared scope of `ui_preference`. Zero disables it.
-- **The clock runs from the oldest expense's transaction date**, so recording a debt late or receiving a
-  part payment does not postpone it.
-- **Only money still owed is due.** A surplus, an unmatched credit and a completed record raise nothing.
-- **The signal is grouped by the owner of the expense side**, and only where the household has more
-  than one personal owner.
+- **The date belongs to the record**, since one charge can be two debts with two dates. Unclaimed money has only
+  the household default.
+- **No date means follow the default, and an empty one means no reminder.** The two are stored differently so that
+  turning a reminder off lasts.
+- **The default is shared by the household and backed up.** Zero turns it off.
+- **Time is counted from the oldest expense**, so recording a debt late or receiving part of it does not postpone
+  the reminder.
+- **Only money still owed is due.** A surplus, a credit or a completed record raises nothing.
+- **Reminders are grouped by the owner of the expense**, where the household has more than one personal owner.
 
 ## Open
 

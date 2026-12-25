@@ -27,13 +27,12 @@ caller, because the contract each one illustrated still held.
 **Where it stands:** `architecture.md` and `scale-and-limits.md` have been through all four steps of the
 method below: rewritten, with what they moved now in code comments and the citations to them repointed.
 `data-model.md` is being taken next, ahead of `security-model.md`, a section at a time: *Core hierarchy*,
-*Owners*, *Accounts*, *Transactions*, *Categories*, *Tags*, *Filtering transactions*, *Rules* and *Recurring
-series* are done.
+*Owners*, *Accounts*, *Transactions*, *Categories*, *Tags*, *Filtering transactions*, *Rules*, *Recurring
+series*, *Reimbursable expenses*, *Multi-payment purchases* and *Transaction splits* are done.
 
-Proposed for the sections that remain, not yet agreed: review the short ones together in two or three rounds
-(*Reimbursable expenses*, *Reporting assumptions*, *Attached documents*, *Watched import folders*, *Transaction
-splits*, *Schema evolution*, *Multi-payment purchases*), and split *Import batches and profiles* into two or
-three.
+Proposed for the next sections, not yet agreed: review the short ones together in one or two rounds
+(*Reporting assumptions*, *Attached documents*, *Watched import folders*, *Schema evolution*), and split *Import
+batches and profiles* into two or three.
 
 ## Scope
 

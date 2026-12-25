@@ -706,7 +706,7 @@ export const api = {
   clearOverride:       (id)         => request(`/transactions/${id}/uncategorize`, { method: 'PATCH' }),
   // Splits: allocating one transaction's amount across several categories. `parts` is an ordered
   // [{ category_id, amount }]; the backend enforces the invariants (sum to the amount, share its sign,
-  // one part per category) and answers a failure with a 400 whose detail is written for the user, so a
+  // at least two parts) and answers a failure with a 400 whose detail is written for the user, so a
   // caller shows that message rather than composing its own. `getSplitSuggestion` proposes an
   // allocation from an imported order's captured per-item detail — `{ available: false }` when there is
   // nothing to propose.

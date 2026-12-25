@@ -74,9 +74,8 @@ Follows the ``txn_link`` contract: the link never mutates what it joins. Settlem
 and recorded in ``metadata_json`` — the target's prior allocations *and* the prior claims — so it can be
 reversed exactly.
 
-See ``docs/data-model.md`` -> *Reimbursable expenses* for the model, its invariants, the reminder rules
-and the alternatives rejected on the way; ``docs/mechanism-index.md`` for the neighbouring mechanisms
-this is not.
+See ``docs/data-model.md`` -> *Reimbursable expenses* for the model, its invariants and the reminder
+rules; ``docs/mechanism-index.md`` for the neighbouring mechanisms this is not.
 """
 
 from __future__ import annotations
@@ -1191,8 +1190,9 @@ def complete(
     settled_claims = dict(prior_claims)
     reduced = round(settled_claims[target["txn_id"]]["amount"] - residual, 2)
     if abs(reduced) < _CENT:
-        # The portion is fully accounted for. The membership stays so the reimbursement still lists the
-        # transaction it was about; only the claim on the row is spent.
+        # The portion is fully accounted for, so the claim is spent and the membership stays. The record
+        # does not list the transaction, though: `_read_claims` drops a zero claim. It is meant to
+        # (docs/data-model.md -> Settling and completing, marked not yet built).
         settled_claims[target["txn_id"]] = {**settled_claims[target["txn_id"]], "amount": 0.0}
     else:
         settled_claims[target["txn_id"]] = {**settled_claims[target["txn_id"]], "amount": reduced}
@@ -1260,7 +1260,7 @@ def outstanding(conn: sqlite3.Connection) -> dict:
     state of a reimbursable between the purchase and the repayment.
 
     **Only open reimbursements are listed.** A completed one has no work left on it and is deliberately
-    not offered as a second list to read; it stays reachable from any of its transactions. The headline
+    not offered as a second list to read; it is reached from a transaction it still claims. The headline
     total is unaffected either way, because a completed reimbursement's claims sum to zero.
 
     Loose is measured per *portion*, not per row, so a $750 charge with one $250 portion already claimed

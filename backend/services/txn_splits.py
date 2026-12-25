@@ -20,8 +20,8 @@ yields itself and a split transaction yields one row per allocation carrying the
 amount. Every facet helper, uncategorized sentinel, signed-total expression, and `exclude_from_totals`
 guard then applies per allocation without being touched. Expansion is opt-in per query because the
 ledger must still show one row per purchase: summaries always expand, the transaction list expands only
-when a category-shaped facet scopes it, and everything else (dedupe, rules, import, export) reads plain
-``txn``.
+when a category-shaped facet scopes it, the CSV export follows the list, and everything else (dedupe,
+rules, import) reads plain ``txn``.
 
 **Protection.** A split is *feature-owned* categorization (``category_source = 'split'``), the same shape
 as an enrichment exclusion rather than a plain manual override: the automatic passes skip it by source,
@@ -30,8 +30,7 @@ count instead. The reason splits diverge from enrichment there is that an enrich
 recoverable from its link metadata, while a split is hand-built work with no other record.
 
 See ``docs/data-model.md`` -> "Transaction splits" for the invariants, and
-``docs/mechanism-index.md`` for the alternatives that were rejected and the neighbouring mechanisms
-a split is not.
+``docs/mechanism-index.md`` for the neighbouring mechanisms a split is not.
 """
 
 from __future__ import annotations
@@ -238,9 +237,8 @@ def validate_parts(conn: sqlite3.Connection, amount: float, parts: Sequence[dict
             raise SplitValidationError("Every category in a split needs an amount.")
         if abs(part_amount) < _CENT:
             raise SplitValidationError("An amount in a split cannot be zero.")
-        # Same sign as the transaction. A mixed-sign split (one part representing a refunded item) is a
-        # coherent idea but it breaks the reporting sign convention, where a bucket's type is what
-        # decides whether its total negates — see docs/data-model.md, Reporting assumptions.
+        # Same sign as the transaction, so what a reimbursement can claim from a row has one direction
+        # (`reimbursements.receivable_amounts` nets a row's Reimbursable parts into one figure).
         if (part_amount > 0) != (amount > 0):
             raise SplitValidationError(
                 "Every amount in a split has to move money the same direction as the transaction."
