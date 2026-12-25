@@ -128,7 +128,7 @@ with sign-in protection off the admin check passes everyone. The confinement is
 checked on every way in — saving a path, the picker, the scan, the delete, handing a parked file back —
 against the path resolved through symbolic links, for the folder and for every file read from it, so a link
 inside a root reaches nothing outside it (`operations.md` → *Watched folders on a server*). The delete is constrained further —
-only a file this app recorded importing is eligible, and its recorded content hash is re-checked against
+only a file whose import is still in place is eligible, and its recorded content hash is re-checked against
 the bytes on disk immediately before the unlink, so a file swapped in under the same name is never
 removed. A restore from another instance switches watching off rather than carrying another machine's
 paths onto this one (`data-model.md` → *Watched import folders*).

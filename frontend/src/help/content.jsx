@@ -3115,8 +3115,9 @@ export const HELP_TOPICS = [
           Nothing, unless the data source says otherwise. <strong>Once a file is imported</strong> offers
           keeping every file, deleting one a set number of days after it was imported, or deleting it as
           soon as it is imported. Only a file whose contents still match what was imported from it is
-          ever deleted, so a file replaced under the same name is left in place and reported. A file that
-          cannot be deleted is reported too, rather than passed over quietly.
+          ever deleted, so a file replaced under the same name is left in place and reported. A file whose
+          import was undone is kept. A file that cannot be deleted is reported too, and tried again on every
+          check.
         </p>
         <h4>When the check happens</h4>
         <p>

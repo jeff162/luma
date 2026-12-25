@@ -1715,6 +1715,12 @@ def init_db(db_path: str | None = None):
             stamp_detection_version(conn)
             log_info(f"[db] created new database at schema version {CURRENT_VERSION}", keep_in_file=True)
         else:
+            # Everything from here to the end of the block is one transaction, so an upgrade that fails leaves
+            # the old database as it was and the next start can run it again. Opened here because Python opens
+            # one only before a statement that changes rows: an ALTER TABLE ahead of the first of those would
+            # be kept. The CREATE script above has already committed, which is safe, since it only adds what is
+            # missing.
+            conn.execute("BEGIN IMMEDIATE")
             _ensure_system_groups(conn)
             # Advance an existing database in place. init_db's schema is all `CREATE TABLE IF NOT
             # EXISTS`, so structural changes belong in registered migrations, which run here.

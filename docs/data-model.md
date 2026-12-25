@@ -1932,16 +1932,14 @@ with nobody present (`routers/import_export/watch.py`). The result is an ordinar
   account and cards are checked on every file.
 - **A file is tried again at every scan when its fix lies outside the file**: a parked file waits on the ledger, and
   one that could not be opened waits on its permissions. So does one that could not be deleted.
-  *(not yet built: [watched folders and upgrades that fail safely](backlog/import-and-upgrade-fixes.md))*
 - **A file whose import failed is not tried again**, because the cause is unknown. It waits until the file changes or
   is imported by hand.
-  *(not yet built: [watched folders and upgrades that fail safely](backlog/import-and-upgrade-fixes.md))*
 - **A file whose import was undone is not imported again**, or the next scan would reverse the undo.
 
 **A file is deleted only if the source is set to delete files, and only while Luma can prove it holds the
 contents.** The file's import has to still be in place, and its content is compared with the recorded hash
-immediately before the delete.
-*(not yet built: [watched folders and upgrades that fail safely](backlog/import-and-upgrade-fixes.md))*
+immediately before the delete. An Amazon file with rows that matched no order is kept until those orders are
+imported, because until then it can be imported again.
 What this ability risks is in `security-model.md` → *Reading and deleting outside the data directory*.
 
 **A restore from another system turns watching off and keeps the path**, because the path is another machine's and
@@ -2663,7 +2661,6 @@ of them affects only users with older databases, so a test compares the two resu
 - **v17 is the oldest version that can be upgraded.** A database from before the rename to Luma has no upgrade path
   and comes across by backup and restore.
 - **A failed upgrade leaves the database at its old version, unchanged**, so that it can be run again.
-  *(not yet built: [watched folders and upgrades that fail safely](backlog/import-and-upgrade-fixes.md))*
 - **A migration that derives data from existing rows also has to run after a restore.** A restore loads old rows into
   the current schema, so only the data half of each migration newer than the backup is missing. That half is a
   function registered in `POST_RESTORE_DATA_INIT`. It runs once, on data older than itself, and may do damage if it
@@ -2673,8 +2670,8 @@ When the schema changes:
 
 - **Change `init_db` and register a migration.** Raise `CURRENT_VERSION` last: a development server applies the
   migration as soon as the file is saved.
-- **Register the data half, or record why a restore does not need it.** A test fails otherwise.
-  *(not yet built: [watched folders and upgrades that fail safely](backlog/import-and-upgrade-fixes.md))*
+- **Register the data half, or record in `RESTORE_NEEDS_NO_DATA_INIT` why a restore does not need it.** A test
+  fails otherwise.
 - **Test a change to existing data from a database at the version before it.** A new database proves nothing about
   an upgrade.
 - **Expect `init_db`'s CREATE script to have run first.** It creates a missing table in today's shape, so a migration

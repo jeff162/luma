@@ -1335,7 +1335,7 @@ def _remember_transfer_pairing_answers(conn):
     # The user's answers to the one question the transfer review asks — see the baseline CREATE. Additive
     # and empty on an existing database: nothing has been asked yet, so there is nothing to backfill, and
     # an unanswered question behaves exactly as it did before this existed.
-    conn.executescript("""
+    conn.execute("""
         -- What the user answered when the pairing pass could not tell which of two transactions
         -- was the other half of a movement. `receiving_txn_id` names the counterpart; NULL is the
         -- dismissal ("this one has none, stop asking") — one column for both answers, because they
@@ -1373,6 +1373,12 @@ def _transfers_group_gets_a_durable_identity(conn):
     # who renamed the group before this ran has no row to match: they keep whatever groups they have, and
     # the first write after this creates a keyed `Transfers` for the app to use from then on — the same
     # outcome as before this migration, minus the further splitting.
+    _key_the_transfers_group(conn)
+
+
+def _key_the_transfers_group(conn):
+    # The data half of v53. Also a restore step, so the group of an older backup is found by its key at once
+    # rather than from the next start, which a rename in between would defeat.
     # Guarded on the table and the column existing: the isolated per-migration unit tests hand-build
     # minimal schemas and then run the whole chain, so a migration that assumes the full schema fails
     # there rather than in anything a real database would hit.
@@ -1384,7 +1390,8 @@ def _transfers_group_gets_a_durable_identity(conn):
         return
     conn.execute(
         """UPDATE category SET system_key = 'transfers'
-           WHERE name = 'Transfers' AND parent_id IS NULL AND system_key IS NULL"""
+           WHERE name = 'Transfers' AND parent_id IS NULL AND system_key IS NULL
+             AND NOT EXISTS (SELECT 1 FROM category WHERE system_key = 'transfers')"""
     )
 
 
@@ -1829,6 +1836,14 @@ def _duplicate_rows_carry_their_review_substate(conn):
     columns = {r["name"] for r in conn.execute("PRAGMA table_info(import_batch_duplicate)")}
     if "review_substate" not in columns:
         conn.execute("ALTER TABLE import_batch_duplicate ADD COLUMN review_substate TEXT")
+    _classify_stored_duplicates(conn)
+
+
+def _classify_stored_duplicates(conn):
+    """Fill `review_substate` on every stored duplicate row. Also a restore step: a backup older than v61 has
+    no value for it, and NULL would present every one of its rows as settled, and v72's step deletes some of those."""
+    if "import_batch_duplicate" not in _table_names(conn):
+        return
     # Imported here rather than at module scope: `services.duplicate_detection` imports this module.
     from backend.services.duplicate_detection import coverage_review_substate
     updates = []
@@ -3124,8 +3139,10 @@ POST_RESTORE_DATA_INIT = {
     15: _seed_rule_cleanup_data,
     24: _backfill_connection_account_mapping,
     25: _widen_unset_csv_terminal_window,
+    53: _key_the_transfers_group,
     54: _unlock_trusted_import_categories,
     55: _backfill_import_batch_provider,
+    61: _classify_stored_duplicates,
     64: _restore_trashed_accounts,
     65: _backfill_import_batch_coverage,
     71: _namespace_plaid_transaction_ids,
@@ -3144,6 +3161,31 @@ POST_RESTORE_DATA_INIT = {
     111: _classify_series_names,
     115: _list_garbled_copies,
     121: _repair_category_tree,
+}
+
+# Every other migration that changes rows, with why a restored older backup does not need the change made to
+# it. A migration in neither fails `test_restore_data_steps.py`.
+_CONNECTIONS_CAME_LATER = "Backups did not hold connections until after this version, so an older one has none to change."
+_REBUILD_ONLY = "Only copies rows into a rebuilt table; a restore inserts them into the current one directly."
+_NOT_BACKED_UP = "Changes only data that a backup does not hold."
+RESTORE_NEEDS_NO_DATA_INIT = {
+    18: _CONNECTIONS_CAME_LATER,
+    20: "The restore translates an older account's link itself (`_reconcile_restored_account_links`).",
+    27: _CONNECTIONS_CAME_LATER,
+    28: "States the columns' defaults, which rows restored without them take.",
+    30: _CONNECTIONS_CAME_LATER,
+    38: _CONNECTIONS_CAME_LATER,
+    56: _REBUILD_ONLY,
+    57: "Costs an older backup its pending refinements and nothing else; the migration says why that is accepted.",
+    58: _REBUILD_ONLY,
+    59: "The restore re-dates each row as it is inserted (`_transaction_transform`, `_redate_held_duplicate`), "
+        "because the column it reads no longer exists afterwards.",
+    60: _REBUILD_ONLY,
+    74: "Removes a retired setting that nothing reads.",
+    104: "Moves epochs, which the restore's own writes move.",
+    105: _NOT_BACKED_UP,
+    110: _NOT_BACKED_UP,
+    112: _NOT_BACKED_UP,
 }
 
 
@@ -3169,6 +3211,9 @@ def run_migrations(conn):
     # its recorded version, in order, stamping the version as it goes. Fresh installs never reach here —
     # they are created at the current schema and stamped directly (see init_db). The chain was reset at
     # the Luma rebrand (baseline 1); post-rebrand migrations register from v2 upward.
+    #
+    # The caller holds one transaction around the whole run (see init_db), which is what undoes a failed
+    # upgrade. So a migration never commits, and never calls `executescript`, which commits first.
     current = get_db_version(conn)
     if current >= CURRENT_VERSION:
         log_info(f"[db] database is at version {current}")

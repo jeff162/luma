@@ -84,6 +84,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   that was not split.
 - The Duplicate detection report names a merged account by its own name, followed by the group's, so a
   transaction can be looked up at its source. It showed only the group's name for every account in the group.
+- A watched folder set to delete files after import keeps a file whose import was undone. It used to delete it,
+  leaving neither the transactions nor the file. An Amazon file with rows that matched no order is also kept until
+  those orders are imported.
+- A file a watched folder could not delete is tried again at every check, and one whose import failed is no longer
+  listed once it has been imported by hand.
+- An upgrade that fails partway leaves the database as it was and runs again at the next start. It could leave a
+  partly upgraded database that Luma could not open.
+- Restoring a backup from an older version no longer marks duplicates that need review as settled, or drops them
+  from the duplicate report.
 
 ## [0.3.3] - 2026-12-15
 

@@ -17,10 +17,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import HTTPException
+from unittest import mock
 
 from backend.db.database import get_db, init_db, reset_current_db_path, set_current_db_path
 from backend.routers.import_export import watch
-from backend.routers.import_export.core import PAYPAL_SOURCE_KIND, _get_or_create_paypal_profile, run_import_core
+from backend.routers.import_export.core import (
+    PAYPAL_SOURCE_KIND, _get_or_create_paypal_profile, run_import_core, undo_batch,
+)
 from backend.routers.import_export.paypal_statement import COLUMN_MAP as STATEMENT_COLUMN_MAP
 from backend.routers.import_export.paypal_statement import import_paypal_statements
 from backend.tests._pdf_fixture import make_text_pdf
@@ -31,7 +34,6 @@ def _as_desktop(test):
     folder may be watched. Both are read per call from process-wide state — whether another device has
     been seen, the developer's `.env` — that other tests in the same worker can set, so a test about
     something else must not inherit them."""
-    from unittest import mock
     for patcher in (mock.patch.object(watch, "reachable_from_network", return_value=False),
                     mock.patch.object(watch.app_config, "watch_folder_roots", return_value=[])):
         patcher.start()
@@ -394,6 +396,97 @@ class ImportWatchTests(_WatchFolderCase):
         self.assertTrue((self.watched / "february.csv").exists(),
                         "a file whose content changed after import must not be deleted")
 
+    def _set_source(self, **columns):
+        with get_db(str(self.db_path)) as conn:
+            for column, value in columns.items():
+                conn.execute(f"UPDATE csv_import_profile SET {column} = ? WHERE id = 'src-1'", (value,))
+
+    def _undo(self, filename):
+        with get_db(str(self.db_path)) as conn:
+            batch_id = conn.execute("SELECT id FROM import_batch WHERE filename = ?", (filename,)).fetchone()["id"]
+        with self._use_db_path():
+            undo_batch(batch_id, force=True)
+
+    def _waiting(self):
+        with get_db(str(self.db_path)) as conn:
+            return watch.attention_counts(conn)["total"]
+
+    def test_a_file_whose_import_was_undone_is_never_deleted(self):
+        self._create_source()
+        self._prove_source()
+        path = self._drop("january.csv")
+        copy = self._drop("january-copy.csv")
+        self._scan(); self._scan()
+        states = {row["state"] for row in self._files().values()}
+        self.assertEqual(states, {watch.WATCH_STATE_IMPORTED, watch.WATCH_STATE_DUPLICATE})
+        with get_db(str(self.db_path)) as conn:
+            name = conn.execute("SELECT filename FROM import_batch WHERE filename != 'proof.csv'").fetchone()[0]
+            conn.execute("UPDATE import_watch_file SET resolved_at = '2020-01-01T00:00:00Z'")
+        self._undo(name)
+        for mode in (watch.PURGE_ON_IMPORT, watch.PURGE_AFTER_DAYS):
+            self._set_source(watch_purge_mode=mode)
+            self._scan()
+            self.assertTrue(path.exists() and copy.exists(), mode)
+        self.assertEqual(self._waiting(), 0)
+
+    def test_a_failed_delete_is_tried_again_at_every_scan_until_it_succeeds(self):
+        for mode in (watch.PURGE_ON_IMPORT, watch.PURGE_AFTER_DAYS):
+            with self.subTest(mode=mode):
+                if mode == watch.PURGE_ON_IMPORT:
+                    self._create_source(purge_mode=mode)
+                    self._prove_source()
+                else:
+                    self._set_source(watch_purge_mode=mode)
+                path = self._drop(f"{mode}.csv", HEADER + f"2026-02-03,{mode},7.00,Checking\n")
+                with mock.patch.object(watch.os, "remove", side_effect=PermissionError(13, "Permission denied")):
+                    self._scan(); self._scan()
+                    with get_db(str(self.db_path)) as conn:
+                        conn.execute("UPDATE import_watch_file SET resolved_at = '2020-01-01T00:00:00Z'")
+                    self._scan(); self._scan()
+                self.assertEqual(self._files()[path.name]["state"], watch.WATCH_STATE_PURGE_FAILED)
+                self.assertEqual(self._waiting(), 1)
+                self._scan()
+                self.assertFalse(path.exists())
+                self.assertEqual(self._waiting(), 0)
+
+    def test_a_failed_delete_stops_waiting_once_the_file_is_to_be_kept(self):
+        """Because its import was undone, or because the source no longer deletes files."""
+        self._create_source(purge_mode=watch.PURGE_ON_IMPORT)
+        self._prove_source()
+        for name, keep in (("undone.csv", lambda: self._undo("undone.csv")),
+                           ("kept.csv", lambda: self._set_source(watch_purge_mode=watch.PURGE_NEVER))):
+            with self.subTest(name):
+                path = self._drop(name, HEADER + f"2026-02-03,{name},7.00,Checking\n")
+                with mock.patch.object(watch.os, "remove", side_effect=PermissionError(13, "Permission denied")):
+                    self._scan(); self._scan()
+                self.assertEqual(self._waiting(), 1)
+                keep()
+                self._scan()
+                self.assertTrue(path.exists())
+                self.assertEqual(self._waiting(), 0)
+
+    def test_a_failed_import_clears_once_the_file_is_imported_by_hand_and_is_never_run_again(self):
+        self._create_source()
+        self._prove_source()
+        self._drop("january.csv")
+        with mock.patch.object(watch, "run_import_parsed", side_effect=RuntimeError("boom")) as importer:
+            self._scan(); self._scan(); self._scan()
+            self.assertEqual(importer.call_count, 1)
+        self.assertEqual(self._files()["january.csv"]["reason_code"], watch.REASON_IMPORT_FAILED)
+        self.assertEqual(self._waiting(), 1)
+        self._scan()
+        self.assertEqual(self._waiting(), 1, "a scan never runs a failed import again")
+
+        with self._use_db_path():
+            run_import_core(
+                HEADER + ROW,
+                {"profile_id": "src-1", "account_map": {"Checking": "acc-chk"}, "column_map": self._column_map(),
+                 "date_format": "%Y-%m-%d", "amount_convention": "single_signed", "apply_categorization": False},
+                filename="by-hand.csv")
+        self._scan()
+        self.assertEqual(self._waiting(), 0)
+        self.assertEqual(self._files()["january.csv"]["state"], watch.WATCH_STATE_DUPLICATE)
+
     def test_purge_never_is_the_default_and_leaves_everything_in_place(self):
         self._create_source()
         self._prove_source()
@@ -698,6 +791,10 @@ class AmazonWatchedFolderTests(unittest.TestCase):
         "order id,order url,items,to,date,total,shipping,shipping_refund,gift,tax,refund,payments\n"
         '111-000,,Air Widget; ,J,2024-11-19,37.32,0,,,2.19,,"Test Card ending in 4321: 2024-11-19: $37.32; "\n'
     )
+    ITEMS_CSV = (
+        "order id,order url,order date,quantity,description,item url,price,subscribe & save,ASIN,category\n"
+        "111-000,,2024-11-19,1,Air Widget,,34.99,,B0AAA,\n"
+    )
 
     def setUp(self):
         _as_desktop(self)
@@ -858,6 +955,21 @@ class AmazonWatchedFolderTests(unittest.TestCase):
                 """SELECT COUNT(*) AS n FROM import_batch
                    WHERE source_kind = 'marketplace:amazon'""").fetchone()["n"], 1)
 
+    def test_an_items_file_waiting_for_its_orders_is_deleted_only_once_they_arrive(self):
+        """Its rows matched no order, so it is left importable again and no import claims to hold it."""
+        self._map_card()
+        with get_db(str(self.db_path)) as conn:
+            conn.execute("UPDATE csv_import_profile SET watch_purge_mode = 'on_import' WHERE id = 'amz-1'")
+        items = self._drop("2024-items.csv", self.ITEMS_CSV)
+        self._scan_twice()
+        self.assertEqual(self._file_state("2024-items.csv")[0], watch.WATCH_STATE_IMPORTED)
+        self.assertTrue(items.exists())
+
+        # The items card folds into the orders card, so the card this file was imported onto is gone by then.
+        orders = self._drop("2024-orders.csv")
+        self._scan_twice()
+        self.assertFalse(orders.exists() or items.exists())
+
 
 class PaypalStatementWatchedFolderTests(unittest.TestCase):
     """The PayPal source watching a folder takes statement PDFs as well as activity CSVs. The question a
@@ -988,6 +1100,14 @@ class PaypalStatementWatchedFolderTests(unittest.TestCase):
                          (self.profile_id,))
         may = txn("05/03/2026", "Mobile Payment: Sam Okafor", "-12.00", "9MM00000MM0000009")
         path = self._drop("may.pdf", statement_pdf([may], period=("May 1, 2026 - May 31,", "2026")))
+        self._scan_twice()
+        self.assertFalse(path.exists())
+
+    def test_a_statement_with_no_activity_is_deleted_though_it_has_no_import(self):
+        with get_db(str(self.db_path)) as conn:
+            conn.execute("UPDATE csv_import_profile SET watch_purge_mode = 'on_import' WHERE id = ?",
+                         (self.profile_id,))
+        path = self._drop("empty.pdf", statement_pdf([]))
         self._scan_twice()
         self.assertFalse(path.exists())
 

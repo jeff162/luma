@@ -34,10 +34,10 @@ wrong — a replacement that keeps the count is missed. A file edited in place g
 re-hashed, and is then matched against `import_batch.file_content_hash`, which is the durable answer
 to "have we taken this exact file".
 
-**Purging is opt-in and never guesses.** Only a file this app recorded as imported is eligible, and
-the recorded content hash is re-checked against what is on disk immediately before the delete, so a
-file swapped in under the same name is never removed. A delete that fails is recorded and reported
-rather than swallowed.
+**Purging is opt-in and never guesses.** Only a file that a completed import still claims is eligible, so
+one whose import was undone stays, and the recorded content hash is re-checked against what is on disk
+immediately before the delete, so a file swapped in under the same name is never removed. A delete that
+fails is reported rather than swallowed, and tried again at every scan.
 
 **Where a source may watch, beyond the app's own imports folder, is the operator's call.** On an
 installation other devices can reach, watching is confined to `imports/` beside the data database and the
@@ -574,6 +574,14 @@ def _already_imported(conn, content_hash: str) -> Optional[str]:
     return row["id"] if row else None
 
 
+def _claimed_by_amazon_import(conn, content_hash: str) -> Optional[str]:
+    """`_already_imported` for an Amazon export, whose hash is on its card's snapshot. A file with rows that
+    matched no order is claimed by no card, because it is left importable again until its orders arrive."""
+    from .amazon import _imported_amazon_file_hashes   # lazy, as in `_import_ready_amazon_file`
+
+    return (_imported_amazon_file_hashes(conn).get(content_hash) or {}).get("batch_id")
+
+
 def _worth_reading(row: dict) -> bool:
     """Whether a settled file's row asks the scan to read it. A file that could not be opened is tried
     again like a parked one: its fix is the file's permissions, which leave its size and mtime as they
@@ -592,8 +600,8 @@ def _sync_seen_entries(conn, profile: dict, entries: list[dict], now: float) -> 
     account, a source with nothing imported yet — and that is fixed somewhere else entirely, so
     retrying is what lets the Task clear itself. A file that *errored* is not retried: the cause is
     unknown by definition, and re-running an unknown failure on a timer is a loop with nobody
-    watching. It waits for the file to change or for someone to act on it. The exception is a file
-    that could not be opened (`_worth_reading`).
+    watching. It waits for the file to change or for someone to act on it, which includes importing it by
+    hand (`_recognize_failed_files`). The exception is a file that could not be opened (`_worth_reading`).
     """
     known = {
         row["filename"]: dict(row)
@@ -643,6 +651,24 @@ def _sync_seen_entries(conn, profile: dict, entries: list[dict], now: float) -> 
         if name not in seen_names:
             conn.execute("DELETE FROM import_watch_file WHERE id = ?", (row["id"],))
     return ready
+
+
+def _recognize_failed_files(conn, profile: dict) -> None:
+    """Settle each file whose import failed once a completed import holds the same contents, which is what
+    importing it by hand leaves behind. The recorded hash is enough: a file that has changed since was
+    already sent back to be read (`_sync_seen_entries`)."""
+    for row in conn.execute(
+        """
+        SELECT * FROM import_watch_file
+        WHERE  profile_id = ? AND state = ? AND reason_code = ? AND content_hash IS NOT NULL
+        """,
+        (profile["id"], WATCH_STATE_ERROR, REASON_IMPORT_FAILED),
+    ).fetchall():
+        kind = _file_kind(profile.get("source_kind"), row["filename"])
+        batch_id = kind.claimed_by(conn, row["content_hash"]) if kind else None
+        if batch_id:
+            _record_outcome(conn, row["id"], WATCH_STATE_DUPLICATE, batch_id=batch_id,
+                            reason="This exact file has been imported already.")
 
 
 def _import_ready_file(profile: dict, candidate: dict) -> dict:
@@ -882,20 +908,35 @@ def _statement_hash(data: bytes) -> Optional[str]:
     return statement.content_hash if statement else None
 
 
+def _statement_has_no_activity(data: bytes) -> bool:
+    try:
+        statement = read_statement(data)
+    except StatementError:
+        return False
+    return statement is not None and not statement.rows
+
+
 @dataclass(frozen=True)
 class _FileKind:
     """How one kind of watched file is read, identified and imported. `content_hash` is the identity
-    recorded on the watermark and in `import_batch.file_content_hash`; `media_type` is what a parked file
-    is handed back to the import page as."""
+    recorded on the watermark and with the import; `claimed_by` finds the completed import that holds a file
+    with that identity; `media_type` is what a parked file is handed back to the import page as.
+    `nothing_to_import` recognizes a file that is finished with although no import holds it."""
     read: Callable[[str], Any]
     content_hash: Callable[[Any], Optional[str]]
     import_file: Callable[[dict, dict, Any], dict]
+    claimed_by: Callable[[Any, str], Optional[str]]
     media_type: str
+    nothing_to_import: Optional[Callable[[Any], bool]] = None
 
 
-_CSV_FILE = _FileKind(_read_file_text, make_import_file_hash, _import_ready_csv_file, "text/csv")
-_AMAZON_EXPORT = _FileKind(_read_file_text, make_import_file_hash, _import_ready_amazon_file, "text/csv")
-_PAYPAL_STATEMENT = _FileKind(_read_file_bytes, _statement_hash, _import_ready_paypal_statement, "application/pdf")
+_CSV_FILE = _FileKind(
+    _read_file_text, make_import_file_hash, _import_ready_csv_file, _already_imported, "text/csv")
+_AMAZON_EXPORT = _FileKind(
+    _read_file_text, make_import_file_hash, _import_ready_amazon_file, _claimed_by_amazon_import, "text/csv")
+_PAYPAL_STATEMENT = _FileKind(
+    _read_file_bytes, _statement_hash, _import_ready_paypal_statement, _already_imported, "application/pdf",
+    _statement_has_no_activity)
 
 # Keyed on `csv_import_profile.source_kind`, then on the file's extension. A watched folder is a download
 # destination, so a source takes only the extensions listed for it and passes over everything else that
@@ -921,14 +962,27 @@ def _file_kind(source_kind: Optional[str], filename: str) -> Optional[_FileKind]
 def _purge_pass(conn, profile: dict) -> list[dict]:
     """Delete the files this source is configured to clean up, and only those.
 
-    Eligibility is never "everything older than N days in that folder": a row has to name a file this
-    app itself recorded as imported, and the content on disk is re-hashed immediately before the
-    delete so that a file replaced under the same name since is left alone.
+    Eligibility is never "everything older than N days in that folder": a completed import has to claim the
+    file's contents now, and the content on disk is re-hashed immediately before the delete so that a file
+    replaced under the same name since is left alone. The claim is looked up by hash and not through the
+    row's `batch_id`, because undoing an import leaves that row alone, and folding an Amazon items card into
+    its orders card deletes the batch it names.
+
+    A delete that failed is tried again whatever the file's age, since the attempt restamped it. One that is
+    no longer wanted, because the import was undone or the source now keeps its files, goes back to imported
+    so that its Task clears.
     """
     mode = normalized_purge_mode(profile.get("watch_purge_mode"))
     if mode == PURGE_NEVER:
+        conn.execute(
+            """
+            UPDATE import_watch_file SET state = ?, reason = NULL, reason_code = NULL
+            WHERE  profile_id = ? AND state = ?
+            """,
+            (WATCH_STATE_IMPORTED, profile["id"], WATCH_STATE_PURGE_FAILED),
+        )
         return []
-    params = [profile["id"], WATCH_STATE_IMPORTED, WATCH_STATE_DUPLICATE]
+    params = [profile["id"], WATCH_STATE_PURGE_FAILED, WATCH_STATE_IMPORTED, WATCH_STATE_DUPLICATE]
     age_clause = ""
     if mode == PURGE_AFTER_DAYS:
         age_clause = "AND julianday('now') - julianday(resolved_at) >= ?"
@@ -936,8 +990,8 @@ def _purge_pass(conn, profile: dict) -> list[dict]:
     rows = conn.execute(
         f"""
         SELECT * FROM import_watch_file
-        WHERE  profile_id = ? AND state IN (?, ?) AND content_hash IS NOT NULL
-               AND resolved_at IS NOT NULL {age_clause}
+        WHERE  profile_id = ? AND content_hash IS NOT NULL
+               AND (state = ? OR (state IN (?, ?) AND resolved_at IS NOT NULL {age_clause}))
         """,
         params,
     ).fetchall()
@@ -950,9 +1004,15 @@ def _purge_pass(conn, profile: dict) -> list[dict]:
         if kind is None:
             continue
         try:
+            finished = kind.claimed_by(conn, row["content_hash"]) or (
+                not row["batch_id"] and kind.nothing_to_import and kind.nothing_to_import(kind.read(path)))
+            if not finished:
+                if row["state"] == WATCH_STATE_PURGE_FAILED:
+                    _record_outcome(conn, row["id"], WATCH_STATE_IMPORTED, batch_id=row["batch_id"])
+                continue
             if kind.content_hash(kind.read(path)) != row["content_hash"]:
                 _record_outcome(
-                    conn, row["id"], WATCH_STATE_PURGE_FAILED, content_hash=row["content_hash"],
+                    conn, row["id"], WATCH_STATE_PURGE_FAILED, batch_id=row["batch_id"],
                     reason_code=REASON_NOT_DELETED,
                     reason="This file changed after it was imported, so it was left in place.",
                 )
@@ -963,7 +1023,7 @@ def _purge_pass(conn, profile: dict) -> list[dict]:
             continue
         except OSError as error:
             _record_outcome(
-                conn, row["id"], WATCH_STATE_PURGE_FAILED, content_hash=row["content_hash"],
+                conn, row["id"], WATCH_STATE_PURGE_FAILED, batch_id=row["batch_id"],
                 reason_code=REASON_NOT_DELETED,
                 reason=f"This file could not be deleted: {error.strerror or error}",
             )
@@ -1001,6 +1061,8 @@ def _scan_watched_sources(*, profile_id: Optional[str]) -> dict:
                 (notice, utcnow_iso(), profile["id"]),
             )
             ready = [] if notice else _sync_seen_entries(conn, profile, entries, time.time())
+            if not notice:
+                _recognize_failed_files(conn, profile)
 
         imported, parked = 0, 0
         for candidate in ready:

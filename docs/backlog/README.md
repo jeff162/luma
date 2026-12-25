@@ -44,8 +44,6 @@ one file, not scan a monolith for the paragraph that applies.
   add the item to the card charge that paid for it, so the row reads `eBay: <item>`. No decisions owed.
 - [Splits, reimbursements and purchases that stay correct when a transaction changes](split-and-claim-integrity.md) —
   rules, syncs and duplicate decisions can leave a split or the outstanding total wrong with nothing showing it.
-- [Watched folders and upgrades that fail safely](import-and-upgrade-fixes.md) — an undone import can lose its
-  file, and a failed upgrade can stop the app from starting. Five small fixes.
 
 ## Sign-in
 
