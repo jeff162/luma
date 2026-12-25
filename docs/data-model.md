@@ -1364,7 +1364,8 @@ and the category.
 - **Only money-movement categories pair.** Same-amount opposite rows in counted categories are
   coincidences.
 - **A movement is all-or-nothing.** Its occurrences are pairs, so a movement that cannot have all its
-  rows is not inserted.
+  rows is not inserted, and a confirmed series drops both legs of a movement when one is excluded from it or
+  held by a rule-backed series. The series' amounts are magnitudes, since its accounts carry the direction.
 - **The pair takes its rows from a payee series.** `scan_and_store` passes paired rows to
   `reconcile_series` as `reserved`. Nothing is deleted: a confirmed payee series keeps the charges it
   holds outside the payment.

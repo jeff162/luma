@@ -820,9 +820,9 @@ def transfer_review(conn: sqlite3.Connection, *, window_months: int = _WINDOW_MO
     }
 
 
-def _match_transfer_members(pool: list[dict], series: sqlite3.Row, decisions) -> list[dict]:
-    """The rows a user-owned transfer series currently owns: both legs of every pair running between its
-    two accounts under its category, or under any when it has none. Re-pairs the pool rather than trusting
+def _match_movements(pool: list[dict], series: sqlite3.Row, decisions) -> list[dict]:
+    """The movements a user-owned transfer series can currently own: every pair running between its two
+    accounts under its category, or under any when it has none. Re-pairs the pool rather than trusting
     the stored membership, for the same reason payee membership is recomputed — it is a cache of what
     currently matches."""
     chosen, dismissed = decisions
@@ -831,7 +831,6 @@ def _match_transfer_members(pool: list[dict], series: sqlite3.Row, decisions) ->
     wanted = (series["scope_account_id"] or series["account_id"],
               (series["counterpart_scope_account_id"] if "counterpart_scope_account_id" in keys
                else _counterpart_of(series)))
-    by_id = {row["id"]: row for row in pool}
     out = []
     for pair in pairs:
         *accounts, category_id = group_key(pair)
@@ -839,7 +838,7 @@ def _match_transfer_members(pool: list[dict], series: sqlite3.Row, decisions) ->
             continue
         if series["category_id"] is not None and category_id != series["category_id"]:
             continue
-        out.extend(by_id[i] for i in (pair["out_id"], pair["in_id"]) if i in by_id)
+        out.append(pair)
     return out
 
 
@@ -971,11 +970,24 @@ def _series_occurrences(series: sqlite3.Row, members: list[dict]) -> list[dict]:
     return _one_per_date(members, ref if ref is not None else 0.0)
 
 
+def _movement_occurrences(pool: list[dict], series: sqlite3.Row, decisions, *,
+                          excluded, claimed) -> tuple[list[dict], list[str]]:
+    """A transfer series' occurrences and the rows they own, read as the detector reads them
+    (`detect_transfer_series`): the unit is the pair, so it is one movement per date rather than one row,
+    the amount is a magnitude, and both legs are owned or neither is. Read row by row instead, a movement
+    whose sides post the same day loses a leg, and one whose sides post apart averages to nothing."""
+    movements = [{**p, "id": p["out_id"]} for p in _match_movements(pool, series, decisions)
+                 if p["out_id"] not in excluded and p["in_id"] not in excluded]
+    occ = [m for m in _one_per_date(movements, _reference_amount(movements))
+           if m["out_id"] not in claimed and m["in_id"] not in claimed]
+    return occ, [i for m in occ for i in (m["out_id"], m["in_id"])]
+
+
 def _write_series_stats(conn: sqlite3.Connection, series: sqlite3.Row, occ: list[dict], *,
-                        advance_next_due: bool = True) -> None:
-    """Write a series' observed stats from the exact rows it *owns* (`occ`, already one-per-date and
-    de-duplicated against other series). occurrence_count therefore always equals the series' linked-row
-    count — the two can't drift. next_due advances off the series' own period, except for an ended series
+                        row_count: int, advance_next_due: bool = True) -> None:
+    """Write a series' observed stats from what it *owns* (`occ`, already one-per-date and de-duplicated
+    against other series). `row_count` is the linked rows, which is two per occurrence for a transfer, so
+    occurrence_count always equals the series' linked-row count — the two can't drift. next_due advances off the series' own period, except for an ended series
     (`advance_next_due=False`) whose next_due is frozen as the resume threshold."""
     if occ:
         amounts = [o["amount"] for o in occ]
@@ -989,7 +1001,7 @@ def _write_series_stats(conn: sqlite3.Connection, series: sqlite3.Row, occ: list
                 WHERE id = ?
                 """,
                 (
-                    len(occ), round(statistics.median(amounts), 2), round(min(amounts), 2),
+                    row_count, round(statistics.median(amounts), 2), round(min(amounts), 2),
                     round(max(amounts), 2), last_date.isoformat(),
                     (last_date + timedelta(days=series["period_days"])).isoformat(), series["id"],
                 ),
@@ -1003,7 +1015,7 @@ def _write_series_stats(conn: sqlite3.Connection, series: sqlite3.Row, occ: list
                 WHERE id = ?
                 """,
                 (
-                    len(occ), round(statistics.median(amounts), 2), round(min(amounts), 2),
+                    row_count, round(statistics.median(amounts), 2), round(min(amounts), 2),
                     round(max(amounts), 2), last_date.isoformat(), series["id"],
                 ),
             )
@@ -1111,7 +1123,8 @@ def _candidate_members(pool: list[dict], series: sqlite3.Row, series_rules: dict
     (`source='rule'`) owns exactly its rule's matches (the shared categorizer predicate, so membership
     equals what the rule categorizes); every other series uses the derived payee/category/account match."""
     if _counterpart_of(series):
-        return _match_transfer_members(pool, series, decisions)
+        by_id = {row["id"]: row for row in pool}
+        return [by_id[i] for p in _match_movements(pool, series, decisions) for i in (p["out_id"], p["in_id"])]
     if series["source"] == "rule" and series["rule_id"]:
         rule = series_rules.get(series["rule_id"])
         if rule is None:  # rule deleted out from under the series — no members until it's cleaned up
@@ -1204,11 +1217,15 @@ def reconcile_series(conn: sqlite3.Connection, series_list, pool: list[dict], *,
                          key=lambda s: _reconcile_priority(s, rule_rank)):
         sid = series["id"]
         excluded = excludes.get(sid, frozenset())
-        members = [m for m in _candidate_members(pool, series, series_rules, decisions)
-                   if m["id"] not in excluded]
-        occ = [o for o in _series_occurrences(series, members) if o["id"] not in claimed]
-        if reserved and series["source"] != "rule" and not _counterpart_of(series):
-            occ = [o for o in occ if o["id"] not in reserved]
+        if _counterpart_of(series):
+            occ, member_ids = _movement_occurrences(pool, series, decisions, excluded=excluded, claimed=claimed)
+        else:
+            members = [m for m in _candidate_members(pool, series, series_rules, decisions)
+                       if m["id"] not in excluded]
+            occ = [o for o in _series_occurrences(series, members) if o["id"] not in claimed]
+            if reserved and series["source"] != "rule":
+                occ = [o for o in occ if o["id"] not in reserved]
+            member_ids = [o["id"] for o in occ]
         advance_next_due = True
         if series["status"] == "ended":
             # Resume only if a charge the series actually owns landed on/after its frozen next_due.
@@ -1222,16 +1239,16 @@ def reconcile_series(conn: sqlite3.Connection, series_list, pool: list[dict], *,
                 resumed += 1
             else:
                 advance_next_due = False
-        _write_series_stats(conn, series, occ, advance_next_due=advance_next_due)
+        _write_series_stats(conn, series, occ, row_count=len(member_ids), advance_next_due=advance_next_due)
         if occ and _follows_its_charges(series):
             name = series_display_name(occ, series["period_days"])
             if name and name != series["display_name"]:
                 conn.execute("UPDATE recurring_series SET display_name = ? WHERE id = ?", (name, sid))
-        _assign_membership(conn, series["id"], [o["id"] for o in occ])
+        _assign_membership(conn, series["id"], member_ids)
         if series["source"] == "rule" and series["rule_id"]:
             conn.execute("UPDATE recurring_series SET rule_fingerprint = ? WHERE id = ?",
                          (_rule_fingerprint(series_rules, series["rule_id"]), sid))
-        claimed.update(o["id"] for o in occ)
+        claimed.update(member_ids)
     return ReconcileResult(claimed, resumed)
 
 

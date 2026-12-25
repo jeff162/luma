@@ -25,6 +25,7 @@ from backend.db.database import get_db, init_db, reset_current_db_path, set_curr
 from backend.routers.recurring import list_series
 from backend.services.excluded_categories import find_reimbursable_group_id
 from backend.services.recurring_detection import scan_and_store, transfer_review
+from backend.services.recurring_signals import compute_signals
 from backend.services.transfer_pairs import pair_money_movements
 
 # Invented institution names, per the repo's fixture convention.
@@ -278,6 +279,52 @@ class TransferSeriesTests(unittest.TestCase):
         self.assertEqual(transfers[0]["owned"], 16)       # both legs of all eight payments
         # Nothing is deleted: the series that held the paying leg survives, holding nothing.
         self.assertEqual(self._owned(sid), 0)
+
+    def _confirm(self):
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE recurring_series SET confirmed = 1")
+
+    def _facts(self):
+        (series,) = self._series()
+        return {k: series[k] for k in ("id", "owned", "occurrence_count", "expected_amount", "amount_min",
+                                       "amount_max", "last_txn_date", "next_due_date")}
+
+    def test_a_confirmed_movement_reads_the_same_after_a_scan(self):
+        """Confirming hands the series from the detector to the reconcile, which has to read it by the pair
+        too: row by row, same-day sides lost one leg each and sides a day apart averaged to zero."""
+        for offset in (0, 1):
+            with self.subTest(in_offset_days=offset):
+                with self._use_db_path(), get_db() as conn:
+                    conn.execute("DELETE FROM txn")
+                    conn.execute("DELETE FROM recurring_series")
+                self._movement(count=8, in_offset_days=offset, end=date.today() - timedelta(days=2))
+                self._scan()
+                self._confirm()
+                before = self._facts()
+                self.assertEqual((before["owned"], before["expected_amount"]), (16, 120.0))
+                self._scan()
+                self.assertEqual(self._facts(), before)
+
+    def test_excluding_one_side_of_a_confirmed_movement_drops_both(self):
+        self._movement(count=8, in_offset_days=1, end=date.today() - timedelta(days=2))
+        self._scan()
+        self._confirm()
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("INSERT INTO recurring_membership_override (txn_id, series_id, state) "
+                         "SELECT id, recurring_series_id, 'excluded' FROM txn WHERE amount < 0 LIMIT 1")
+        self._scan()
+        self.assertEqual((self._facts()["owned"], self._facts()["occurrence_count"]), (14, 14))
+
+    def test_a_confirmed_movement_reports_a_changed_amount(self):
+        end = date.today()
+        self._movement(count=7, end=end - timedelta(days=30))
+        self._movement(count=1, amount=180.0, end=end)
+        self._scan()
+        self._confirm()
+        self._scan()
+        with self._use_db_path(), get_db() as conn:
+            found = [s for s in compute_signals(conn)["signals"] if s["kind"] == "price_change"]
+        self.assertEqual([(s["amount"], s["baseline_amount"]) for s in found], [(180.0, 120.0)])
 
     def test_only_the_rows_in_the_movement_are_taken(self):
         """Membership is exclusive, one row to one series, so a movement never needs the series that held

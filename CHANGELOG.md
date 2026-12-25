@@ -46,6 +46,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   that had been deleted or renamed.
 - Deleting a category with a replacement moves its rules to the replacement. They used to be deleted without
   saying so. With no replacement they are still deleted, and the confirmation now says so.
+- A confirmed recurring transfer keeps both sides of every payment and its usual amount. The next scan used to
+  drop one side when both posted on the same day, and to set the amount to zero otherwise.
 - Deleting a category no longer empties the recurring series confirmed for its transactions and suggests them
   again as new ones.
 - Deleting a group keeps its categories' labels out of later imports, as deleting a category does. An import

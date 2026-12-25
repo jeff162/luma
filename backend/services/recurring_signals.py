@@ -158,15 +158,19 @@ def _load_series(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 def _load_members(conn: sqlite3.Connection) -> dict[str, list[dict]]:
     """Each series' own occurrences, oldest first. Scoped by the membership link rather than re-derived,
-    so a signal describes exactly the rows the series' card and drill-down show."""
+    so a signal describes exactly the rows the series' card and drill-down show. A transfer owns both legs
+    of each movement and is read by the paying one: with both, every movement would look like a repeat of
+    itself at the same price, and a change in it would never be reported."""
     members: dict[str, list[dict]] = {}
     for row in conn.execute(
         """
         SELECT t.recurring_series_id AS series_id, t.id, t.date, t.amount
         FROM   txn t
+        JOIN   recurring_series s ON s.id = t.recurring_series_id
         WHERE  t.recurring_series_id IS NOT NULL
           AND  t.trashed_at IS NULL
           AND  t.is_pending = 0
+          AND  (s.counterpart_account_id IS NULL OR t.amount > 0)
         ORDER  BY t.recurring_series_id, t.date
         """
     ).fetchall():

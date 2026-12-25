@@ -109,6 +109,9 @@ Data and code do not talk or decide. Use the literal verb: "nobody has set an ow
 "tests whether two owners are compatible", not "asks whether"; a type "indicates" a wallet, it does not
 "decide" it. The later `data-model.md` sections still have wording of this kind to fix as each is rewritten.
 
+A heading names its subject and nothing more: "Attributes", not "Attributes — filtering by what a row is"; "Filter
+facets", not "One facet registry, both halves". Repoint the citations when one is renamed.
+
 ### Found so far, for later sections of data-model.md
 
 Noticed while working on earlier sections. Check each against the code when its section comes up.
