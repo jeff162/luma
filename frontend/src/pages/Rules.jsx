@@ -1016,8 +1016,8 @@ export default function Rules() {
       </div>
 
       <div style={{ flexShrink: 0, padding: '7px 32px', borderTop: '1px solid var(--border)', background: 'var(--surface)', fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.5 }}>
-        Rules are evaluated most-specific first (owner- and account-scoped beat global, then longer keywords,
-        then narrower amount ranges). The list is alphabetical by merchant — use the “Jump to” strip above to
+        Low-priority rules give way to all others. Otherwise rules are evaluated most-specific first (owner- and
+        account-scoped beat global, then longer keywords, then narrower amount ranges). The list is alphabetical by merchant — use the “Jump to” strip above to
         skip around.
       </div>
 

@@ -27,8 +27,8 @@ caller, because the contract each one illustrated still held.
 **Where it stands:** `architecture.md` and `scale-and-limits.md` have been through all four steps of the
 method below: rewritten, with what they moved now in code comments and the citations to them repointed.
 `data-model.md` is being taken next, ahead of `security-model.md`, a section at a time: *Core hierarchy*,
-*Owners*, *Accounts*, *Transactions*, *Categories* and *Filtering transactions* are done. *Rules* has been through
-step 3: it is rewritten, with the approved moves made, and waits for the user's review.
+*Owners*, *Accounts*, *Transactions*, *Categories*, *Tags*, *Filtering transactions* and *Rules* are done.
+*Recurring series* is next, at step 1.
 
 ## Scope
 
@@ -120,49 +120,6 @@ Data and code do not talk or decide. Use the literal verb: "nobody has set an ow
 
 A heading names its subject and nothing more: "Attributes", not "Attributes — filtering by what a row is"; "Filter
 facets", not "One facet registry, both halves". Repoint the citations when one is renamed.
-
-### Rules: the result of step 1
-
-The input to step 2, which shows the user the proposed text before anything is rewritten. Delete this section
-when *Rules* is done.
-
-**Moves the user approved:**
-
-- *Concurrent writes* goes to `architecture.md`, beside the passage on inline edits being fire-and-forget,
-  cut to the point that the last write to one field wins.
-- *How an existing transaction's category can change* goes to *Transactions*, after *Category provenance*. The
-  heading stays the same, because code and `architecture.md` cite it by name.
-- *Tags* becomes a top-level section of `data-model.md`, since categories and accounts give tags too. It needs
-  a line in *Contents* and in `docs/README.md`.
-
-**By subsection:**
-
-| Subsection | Keep | Goes, or moves to a comment |
-| --- | --- | --- |
-| *Introduction* | what a rule is; every condition and action declared once in `services/rule_fields.py`, with a test that fails on omission | |
-| *The matcher* | matching only the names as they arrived; every alternative sharing the filters; refusing an over-long list; failing closed on an older build; a rule with no text needing a scope; account type rather than `source_kind` | the JSON shapes and parsing, already in `categorizer.py`; re-applying after an account change becomes a pointer to *Changing an account's settings* |
-| *One rule per matcher* | the invariant and why; duplicate, mergeable, conflict; a merge keeping the survivor's priority and moving the series | parameter names, what the callers do |
-| *Precedence* | the order and the reason for each term; a priority change applying at once | the SQL expressions, the list of users of the ordering |
-| *How matching rules combine* | nearly all of it | function names beyond one pointer |
-| *Rules and hand edits* | the policy and its alternatives (question 10) | the list of apply paths |
-| *Rule checkup* | what makes a pair arbitrary; a priority settling it; what can be dismissed and when that lapses; when a rule may be offered for deletion; a recorded conflict being tested again on read | the account of each kind of finding, already in the `rule_overlaps.py` docstring |
-| *Rule alerts* | an arrival and not a match; turning it off forgets; a rule edit does not; why hits are backed up | the list of ingest paths, reworded as the duty a new one has |
-| *Rule hygiene columns* | the effect date being the transaction's and only moving forward; what counts as use; what the trash keeps | the 409, the endpoint; the active-category rule becomes a pointer to *Categories* |
-| *How rules come into being* | every path going through the matcher check; bulk creation being reviewed first | "Four paths", which leaves out the rule editor |
-| *Concurrent writes* | last write wins on one field | the rest; it moves, as above |
-| *How an existing transaction's category can change* | the table; rows a link holds; why `import` is not locked; `cleared`; retain and reconcile | the walk through endpoints and functions; it moves, as above |
-| *Tags* | the sources, blocks, a merged account's tags lying dormant | the paragraph on endpoints, already in `architecture.md`; it moves, as above |
-
-**Stale, to cut without choosing a side:** "Every path that applies the rules credits the rules it applied,
-through `RulePass`". A single-rule apply credits its rule directly, for every row it matches, including one
-where another rule wins.
-
-**Not said, to add:** what `rule_tag` and `tag` hold; that rules and their tags are the source of truth and
-backed up; that the schema does not enforce one live rule per matcher, so every write that could break it calls
-`live_rule_with_matcher`.
-
-**Citations to repoint** are found by searching code and docs for each heading by name. The help pages have
-anchors with some of the same names (`how-rules-come-into-being`, `rule-alerts`), which are not these.
 
 ### Found so far, for later sections of data-model.md
 

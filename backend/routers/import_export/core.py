@@ -2850,7 +2850,8 @@ def apply_rules_to_batch(conn, batch_id: str, *, categorize: bool) -> int:
     """Run the rules once over a batch's rows after the fact (the imported-categories toggle and the mapping
     apply), returning how many rows a rule categorized.
 
-    With `categorize`, an uncategorized, unlocked row a rule matches takes its category; a row no rule
+    With `categorize`, an uncategorized, unlocked row a rule matches takes its category where
+    `decide_rule_effects` allows it (a refund following an uncategorized payment keeps following); a row no rule
     matches is left as it is, so a `cleared` marker survives (`docs/data-model.md` → *Category
     provenance*), and every such row's rule tags are re-synced. Either way the pass advances
     `category_rule.last_effect_date` for the rules with a live effect on the batch and records the rule
@@ -2861,7 +2862,7 @@ def apply_rules_to_batch(conn, batch_id: str, *, categorize: bool) -> int:
                   {joined_group_owner_sql()} AS owner_id, t.account_id, t.import_evidence_json,
                   COALESCE(a.parent_account_id, t.account_id) AS effective_account_id,
                   COALESCE(p.type, a.type) AS effective_account_type,
-                  t.category_id, t.category_overridden
+                  t.category_id, t.category_source, t.category_overridden, t.display_name_source
            FROM   txn t
            JOIN   account a ON a.id = t.account_id
            LEFT   JOIN account p ON p.id = a.parent_account_id
@@ -2874,7 +2875,8 @@ def apply_rules_to_batch(conn, batch_id: str, *, categorize: bool) -> int:
         result = rule_pass.categorize_row(conn, row)
         results.append((row["id"], result))
         if categorize and row["category_id"] is None and not row["category_overridden"]:
-            cat_id = result["category_id"] if isinstance(result, dict) else result
+            cat_id = decide_rule_effects(result, hand_edit_protection(
+                row["category_source"], row["category_overridden"], row["display_name_source"])).category_id
             if cat_id:
                 conn.execute("UPDATE txn SET category_id = ?, category_source = 'rule' WHERE id = ?", (cat_id, row["id"]))
                 categorized += 1
@@ -3925,7 +3927,7 @@ class _RowImporter:
           2. The user's own rules run BEFORE the file's category. If a rule categorizes the row it is
              stored under the rule's category, and a category is intentionally NOT created from the file
              label — that label category would be empty and unused. The rules are the source of truth;
-             the file label is only a bootstrap fallback (see docs/data-model.md "imported categories").
+             the file label is only a bootstrap fallback (`docs/data-model.md` → *Categorization at import*).
              Tag-only rules still apply their tags while leaving the category open for the fallback.
           3. Only if nothing above claimed the row is the file's imported category adopted (and lazily
              created), and only when this source is flagged to use imported categories.

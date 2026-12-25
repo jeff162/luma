@@ -4,7 +4,7 @@
 """
 Rule alerts: a rule action that raises a Task when a matching transaction arrives.
 
-Made for watching something that should stay quiet, such as a card that has been closed, where nothing a
+Made for watching something that should stay quiet, such as a merchant that was cancelled, where nothing a
 rule writes onto the row gets anyone's attention.
 
 **An alert reports an arrival, not a match.** Every other Task recounts a state on each read. This one says
@@ -12,7 +12,8 @@ something new showed up, so a match is recorded only for a row new to the ledger
 duplicate brought in (`record_arrivals`, called by those paths inside their own transaction). Running the
 rules again over rows already in the ledger never records one, or saving an alert rule would report the
 account's whole history, and so would every Categorize after it. A rule edit leaves what it already caught
-in place, since those rows did match when they arrived.
+in place, since those rows did match when they arrived. A transaction entered by hand is not an arrival
+either: whoever typed it already knows it is there.
 
 **Every matching rule's alert fires**, as every matching rule's tags apply: precedence decides a category
 or a rename, and an alert is neither.

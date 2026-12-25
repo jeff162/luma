@@ -21,7 +21,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from backend.db.database import get_db, init_db, reset_current_db_path, set_current_db_path
-from backend.routers.import_export.core import run_import_core
+from backend.routers.import_export.core import apply_rules_to_batch, run_import_core
+from backend.routers.rules import RuleCreate, create_rule_core
 from backend.services.refund_links import pair_stated_refunds
 
 ACCOUNT = "Cashback Card"
@@ -129,6 +130,29 @@ class RefundPairingTests(unittest.TestCase):
             ).fetchone()[0]
         fields = (json.loads(raw) or {}).get("extra_text_fields") or []
         return {str(f.get("header")) for f in fields}
+
+    # --- a rule and a refund that follows an uncategorized payment --------------------------------
+
+    def test_rules_run_over_a_batch_leave_a_refund_following_its_uncategorized_payment(self):
+        batch_id = self._import(
+            csv_text([
+                ("2026-01-05", "Northgate Books", 40.00, "T-1", ""),
+                ("2026-01-09", "Northgate Return", -40.00, "T-2", "T-1"),
+            ]), filename="card.csv", with_type=False)["batch_id"]
+        self._pair()
+        self.assertEqual(self._rows_by_amount()[-40.0]["category_source"], "refund")
+        with get_db(str(self.db_path)) as conn:
+            conn.execute("INSERT INTO tag (id, name, color) VALUES ('returns', 'Returns', '#888888')")
+            create_rule_core(conn, RuleCreate(keyword="northgate return", category_id="gifts", tag_ids=["returns"]))
+            apply_rules_to_batch(conn, batch_id, categorize=True)
+        refund = self._rows_by_amount()[-40.0]
+        self.assertEqual((refund["category_id"], refund["category_source"]), (None, "refund"))
+        with get_db(str(self.db_path)) as conn:
+            tagged = [r["txn_id"] for r in conn.execute("SELECT txn_id FROM txn_tag WHERE rule_present = 1")]
+        self.assertEqual(tagged, [refund["id"]])
+
+        self._categorize(self._rows_by_amount()[40.0]["id"], "books")
+        self.assertEqual(self._rows_by_amount()[-40.0]["category_id"], "books")
 
     # --- a file with no Type column at all: the documented CSV case -------------------------------
 

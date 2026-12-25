@@ -50,8 +50,7 @@ def extract_source_match_text(evidence) -> str:
     haystack for `match_source_text` rules: the normalized description slot plus the source-specific
     `extra_text_fields` (e.g. an "Original Statement" column). The account label is deliberately
     excluded — it identifies the account, not the statement text — matching what the merchant origin
-    surfaces show as `text`-scope. See `import_evidence_json` and the rule action list in
-    docs/data-model.md.
+    surfaces show as `text`-scope. See docs/data-model.md → *The matcher*.
     """
     if not isinstance(evidence, dict):
         return ""
@@ -359,10 +358,9 @@ def _matcher_length_sql(p: str) -> str:
 
 
 def rule_specificity_order_sql(prefix: str = "cr.", *, most_specific_first: bool = True) -> str:
-    """The rule precedence contract, as ORDER BY terms — defined once because three surfaces depend on
-    it agreeing: the engine (which rule categorizes a row), the preview/apply mirror in `routers/rules`
-    (what the user is told *would* happen), and the rules list (which reads general -> specific). Three
-    hand-kept copies of an ordering are three chances for the app to disagree with itself.
+    """The rule precedence contract, as ORDER BY terms — defined once because everything that ranks rules has
+    to agree with the engine, or the app tells the user one thing and does another: a preview of what a rule
+    would do, the rules list, a rule-backed series' claim on a row, the rule checkup.
 
     **The user's priority comes first** (`priority_level`, higher wins). Every term after it is inferred
     from the rules, and inference has a blind spot: two matchers that do not nest, such as a generic
@@ -378,7 +376,7 @@ def rule_specificity_order_sql(prefix: str = "cr.", *, most_specific_first: bool
     lengthening the joined text. A rule is as broad as its broadest alternative, so its text length is
     the shortest alternative plus every filter, counted with the same separators the joined keyword
     carries. That makes an alternatives rule rank exactly as the AND rule of its shortest alternative
-    would, and leaves every rule without alternatives ranked on `LENGTH(keyword)` as before.
+    would.
 
     **Then the narrower amount range**, which is the same idea on the amount axis: `>= 3000` matches a
     strict subset of `>= 300`, so it must win. The measure is the range's *span*, not how many bounds a
@@ -390,6 +388,8 @@ def rule_specificity_order_sql(prefix: str = "cr.", *, most_specific_first: bool
     Ranges that merely *overlap* — `[300, 4000]` against `[3000, inf)` — have no principled winner, and
     span picks one only by arithmetic accident. Ordering cannot answer it, so the Rules page's overlap
     check reports such a pair (`services/rule_overlaps.py`).
+
+    Then a rule limited to debits or to credits before one that takes both, since it matches fewer rows.
 
     The final term is the rule id, so a genuine tie resolves the same way every time rather than by
     query plan — without it the same ledger can categorize differently after a VACUUM.
@@ -410,7 +410,7 @@ def rule_specificity_order_sql(prefix: str = "cr.", *, most_specific_first: bool
 def load_categorization_rules(conn: sqlite3.Connection) -> list:
     """Load the ordered rule set ONCE so a per-transaction matcher can reuse it across a whole pass.
 
-    The ORDER BY *is* the precedence contract (account/owner-scoped rules and longer keywords win), so any
+    The ORDER BY *is* the precedence contract (`rule_specificity_order_sql`), so any
     caller that preloads rules must use exactly this query. Hoisting this out of the per-row loop is the
     whole performance fix: re-querying it per row is cheap in isolation but, multiplied by thousands of
     rows and several concurrent requests, collapses SQLite/GIL/IO super-linearly (≈60s for 4 concurrent
@@ -426,9 +426,6 @@ def load_categorization_rules(conn: sqlite3.Connection) -> list:
            -- categorize into an inactive category. Tag-only rules (category_id NULL) still apply.
            -- A trashed rule (deleted_at set) is excluded so it stops categorizing while recoverable.
            WHERE  (cr.category_id IS NULL OR c.is_active = 1) AND cr.deleted_at IS NULL
-           -- Precedence: the user's priority, then a specific account beats an account *type* beats
-           -- global, then the longer keyword, then the narrower amount range.
-           -- rule_specificity_order_sql owns the contract.
            ORDER  BY {rule_specificity_order_sql()}"""
     ).fetchall()
 
@@ -666,8 +663,10 @@ def effect_rule_ids(result, rules_by_id, rule_tags_by_id=None) -> set:
     """Rule ids that supply a *live effect* for a categorize `result` on a row — the signal `last_effect_date`
     tracks. That's the winning category rule (the first matched rule whose category equals the winning one),
     the winning rename rule (first matched rule whose clean_name equals the winning one), and every matched
-    rule that contributes a tag. `rules_by_id` maps id → rule row/dict; `result` is what categorize_transaction
-    returns (or None). Used by apply sites to stamp which rules just did something, and by the backfill."""
+    rule that contributes a tag. The other two actions are credited where they happen: an alert in
+    `rule_alerts.record_arrivals`, a charge in the rule's series in `recurring_detection`.
+    `rules_by_id` maps id → rule row/dict; `result` is what categorize_transaction returns (or None). Used by
+    apply sites to stamp which rules just did something, and by the backfill."""
     if not isinstance(result, dict):
         return set()
     matched = result.get("matched_rule_ids") or []
@@ -709,10 +708,12 @@ def bump_rule_effect_dates(conn, dates_by_rule) -> None:
 class RulePass:
     """The rules one pass applies, loaded once, and the credit the pass owes them.
 
-    Every path that applies the rules to rows goes through one, so each matches a row the same way and
+    Every path that runs the rule set over rows goes through one, so each matches a row the same way and
     each credits the rules it applied (`docs/data-model.md` → *Rule use, trash and cleanup*): the pass calls
     `credit` for each row it writes and `save_credit` before its transaction commits. `rules` narrows the
-    pass to a subset (the alerting rules); by default it is every live rule."""
+    pass to a subset (the alerting rules); by default it is every live rule. A rule applied on its own
+    (`routers/rules.py` `_apply_rule_to_existing`) does not use one: it is credited for every live row it
+    matches, one another rule wins included, because the user asked it to take them."""
 
     def __init__(self, conn: sqlite3.Connection, rules: Optional[list] = None):
         rules = load_categorization_rules(conn) if rules is None else rules
@@ -843,6 +844,9 @@ class _RecategorizePass:
 
     def plan(self, txn) -> _RowPlan:
         result = self.rules.categorize_row(self.conn, txn)
+        # `held` is left out on purpose, unlike a single-rule apply. A row a link holds can owe its excluded
+        # category to a rule (a PayPal money-movement `Type` rule), and has to leave that category when the
+        # rule is removed. One the link itself moved is protected by its `enrichment` source.
         protection = hand_edit_protection(
             txn["category_source"], txn["category_overridden"], txn["display_name_source"])
         effects = decide_rule_effects(result, protection)

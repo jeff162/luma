@@ -64,7 +64,7 @@ But marketplace itemization, wallet funding-leg suppression and wallet funding p
 decide which of those two shapes it is, and say so.
 
 **A split is feature-owned; a rule may never author one.** A split transaction's categorization *is*
-its set of parts, so `split` is the one category source no rule apply may take. Rules set one category;
+its set of parts, so no rule apply may take its category. Rules set one category;
 splitting stays a manual act.
 
 ## Deliberately not rows here

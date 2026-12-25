@@ -111,7 +111,7 @@ When working on the codebase:
 
 - Follow the commenting style in `docs/code-commenting-style.md`.
 
-- If your work introduces a system, alters one, shifts an invariant, or settles a design decision that future readers would need to know to understand the code, update the relevant doc in the same change:
+- If your work introduces a system, alters one, shifts an invariant, or settles a design decision that future readers would need to know to understand the code, update the relevant doc in the same change. What stays inside one module goes in that module's comments instead, because a copy in a doc goes stale without anyone noticing:
 
   - `docs/architecture.md` — structure, data flow, cross-cutting contracts between subsystems
 

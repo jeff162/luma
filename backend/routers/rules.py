@@ -566,12 +566,9 @@ def dismiss_rule_overlap(body: RuleFindingDismissBody):
     rules are right — just "this pair is deliberate". The key carries what made the finding actionable,
     so a later edit that changes the situation produces a different key and surfaces again.
 
-    Only findings whose winner changes nothing may be acknowledged — the informational kinds, and the
-    benign variants of the two warnings. A live amount overlap or co-match is arbitrary rather than
-    undefined: the ordering settles it the same way every time, but for no reason that is about these two
-    rules, so it stays listed until the conditions are refined; the
-    refusal is 400 rather than a silent no-op, since a caller that thinks it dismissed something and did
-    not is worse than one that is told."""
+    A pair whose winner is arbitrary and changes the outcome may not be acknowledged
+    (`rule_overlaps.DISMISSIBLE_KINDS` says why). The refusal is 400 rather than a silent no-op, since a
+    caller that thinks it dismissed something and did not is worse than one that is told."""
     with get_db() as conn:
         try:
             dismiss_finding(conn, body.key, body.kind)
@@ -1070,7 +1067,7 @@ def update_rule_core(conn, rule_id: str, body: RuleUpdate, *, on_existing: str =
     Unlike create, both rules already exist, so reconciling means one has to go: by default
     (`on_existing='reject'`) the collision is classified and reported without writing; with 'merge' the
     edited rule's actions fold into the other rule and the edited rule is deleted. A 'conflict' (the
-    edit would assign a different category than the other rule) is never auto-merged — the user
+    two disagree on a category, rename or alert message) is never auto-merged — the user
     resolves it (edit the other rule, delete one, or change scope). `status` is 'updated' | 'merged' |
     'duplicate' | 'mergeable' | 'conflict'.
 

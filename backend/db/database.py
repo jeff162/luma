@@ -815,9 +815,8 @@ def init_db(db_path: str | None = None):
             CREATE INDEX IF NOT EXISTS idx_category_active ON category(is_active);
 
             -- keyword is matched as a case-insensitive substring of merchant_name or raw_name.
-            -- When several rules match a transaction the most specific wins, by the categorizer's
-            -- precedence order (owner-scoped, then account-scoped, then longer keyword, then more
-            -- conditions — see services/categorizer.load_categorization_rules).
+            -- When several rules match a transaction, services/categorizer.rule_specificity_order_sql
+            -- ranks them.
             -- amount_min/amount_max allow the same payee to map to different categories
             -- depending on transaction size (e.g. small Costco = groceries, large = shopping).
             CREATE TABLE IF NOT EXISTS category_rule (
@@ -832,11 +831,11 @@ def init_db(db_path: str | None = None):
                 account_id   TEXT REFERENCES account(id) ON DELETE SET NULL,
                 -- Optional scope by account *type* (e.g. 'paypal', 'amazon'): the rule matches only rows
                 -- whose effective account is of this type. Parallel to account_id but covers every account
-                -- of the type with one rule. Part of the matcher identity; precedence account_id > type.
+                -- of the type with one rule. Part of the matcher identity.
                 account_type TEXT,
                 -- 1 = also match the rule's keyword against the row's captured import source text
                 -- (description + extra evidence fields like "Original Statement"), not just the
-                -- merchant/raw/display name. Opt-in per rule; part of the rule's matcher identity.
+                -- merchant/raw name. Opt-in per rule; part of the rule's matcher identity.
                 match_source_text INTEGER NOT NULL DEFAULT 0,
                 -- Optional merchant matcher (JSON) that supersedes the single-substring `keyword` when
                 -- present: filters alone as {"op":"and","clauses":[{"type":"contains","text":"…"}, …]},
@@ -848,7 +847,7 @@ def init_db(db_path: str | None = None):
                 -- 1 = this rule declares a recurring series: its matches are members of the
                 -- recurring_series row that points back here via rule_id (see recurring_series).
                 is_recurring INTEGER NOT NULL DEFAULT 0,
-                -- The newest transaction *date* this rule has applied a live effect (category/rename/tag) to,
+                -- The newest transaction *date* this rule has had a live effect on, through any of its actions,
                 -- kept as a monotonic-forward max. Powers the stale-rule cleanup + sort. NULL = never applied.
                 last_effect_date TEXT,
                 -- Soft-delete marker for the rules trash: non-NULL = trashed (recoverable). The categorizer
@@ -858,7 +857,8 @@ def init_db(db_path: str | None = None):
                 -- from it (JSON, routers/rules.py `_rule_series_snapshot`), so restore brings them back.
                 -- Trashing deletes the series itself, so nothing that reads series sees one without a rule.
                 trashed_series_json TEXT,
-                -- 1 = app-managed rule (auto-created money-movement Type rules); excluded from stale-rule cleanup.
+                -- 1 = app-managed rule (auto-created money-movement Type rules); excluded from stale-rule cleanup
+                -- and the rule checkup.
                 is_managed INTEGER NOT NULL DEFAULT 0,
                 -- The user's precedence term, read before every inferred one (higher wins; levels in
                 -- categorizer.RULE_PRIORITY_LEVELS). Not part of the matcher identity. Not named `priority`
@@ -1599,7 +1599,7 @@ def init_db(db_path: str | None = None):
             -- The same shape for the rule-overlap check (services/rule_overlaps.py): "this pair of rules
             -- is deliberate". Its findings are recomputed from the rules on every run, so these are their
             -- whole durable state. The key is the finding's fingerprint -- the rule pair plus what made
-            -- it actionable (the contested amount band, or whether the narrow rule was redundant) -- so an
+            -- it actionable (the kind of finding, and whether one rule could be deleted) -- so an
             -- edit that changes the situation produces a different key and surfaces again rather than
             -- staying acknowledged. Not a foreign key, for the same reason as above: a dismissal whose
             -- pair later dissolves stops matching anything, which costs a row and no correctness.

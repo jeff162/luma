@@ -6,10 +6,10 @@
  *
  * The sections have different intents, and keeping them visually distinct is the point of the layout.
  *
- * **Charges outside a rule's range** is the only one that arrives on its own. An amount range is a
+ * **Charges outside a rule's range** arrives on its own. An amount range is a
  * matching gate, so a bill that grows past the bound stops matching: the row loses the rule's category,
  * and the place in that rule's series the category earned it, with nothing malfunctioning to reveal it.
- * That makes it news — it is what the badge on the control counts — and it is the one finding here with
+ * That makes it news, so the badge on the control counts it, and it is the one finding here with
  * a one-click fix, because a bound has one right answer: take in this charge.
  *
  * **Overlapping amount ranges** and **Rules that match the same transaction** are work of a different
@@ -35,9 +35,9 @@
  * separately, so a category or rename only one rule sets, and either rule's tags, apply whichever wins
  * (`docs/data-model.md` → *How matching rules combine*).
  *
- * Only the drift section arrives on its own. Most of the others are an *audit* that changes when a
- * rule is edited — which is why none is badged — and the co-match section also moves when transactions
- * arrive, since it is the one finding read from the ledger rather than from the rules.
+ * The badge also counts the pairs an import, sync or categorization caught competing
+ * (`services/rule_conflicts.py`). The rest is an *audit* that changes when a rule is edited, so it is not
+ * badged.
  *
  * Every finding names its rules, as #1 (top) and #2, and offers Edit. **Delete is offered only where
  * removing a rule changes nothing** — the server's `removable_rule_id`: a nesting pair's inner rule when
@@ -49,10 +49,11 @@
  * does not quietly pick a different answer to that question than the list does.
  *
  * **Dismissal is what makes the informational sections usable at real density, and the line it stops at
- * is whether the winner changes anything.** Most nesting pairs are deliberate, and a list of thirty that
+ * is an arbitrary winner that changes the result.** Most nesting pairs are deliberate, and a list of thirty that
  * never shrinks is one nobody opens twice; a range-drift charge can equally be one the rule was never
- * meant to claim; a competing pair whose rules file identically resolves to the same ledger either way.
- * All of those can be acknowledged, one at a time. A **live overlap or co-match cannot be**: its winner
+ * meant to claim; a competing pair whose rules file identically resolves to the same ledger either way; and
+ * a limit or a priority that picks the winner is one the user set.
+ * All of those can be acknowledged, one at a time. A **live overlap, tie or co-match cannot be**: its winner
  * is arbitrary rather than undefined — the ordering breaks the tie reproducibly, just not for any reason
  * about these two rules — so waving it through would leave the ledger categorized by an accident while
  * the panel called it settled. The server decides this (`dismissible` on each finding), not the layout

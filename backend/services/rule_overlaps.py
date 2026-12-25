@@ -28,7 +28,7 @@ a co-match or a scope split. The one thing it can get wrong is a nesting pair, b
   matching one real transaction — `delta` and `hertz` against a "DELTA HERTZ" row. The ordering settles
   it on keyword length, but length is only a stand-in for containment ("a longer substring matches a
   strict subset of the rows a shorter one does"), and between matchers that do not nest there is no
-  subset relation for it to stand in for. **This is the one finding that cannot be derived from
+  subset relation for it to stand in for. **This finding cannot be derived from
   `category_rule` alone**: whether two unrelated keywords ever land in one merchant name is a fact about
   the ledger, so it takes a scan (`_co_matching_pairs`).
 
@@ -50,7 +50,7 @@ a co-match or a scope split. The one thing it can get wrong is a nesting pair, b
   transaction matches both and which rule wins changes what happens to it (`_outcomes_agree`), since
   otherwise the pair changes nothing anyone would see.
 
-**Either warning drops to information when the winner does not change the outcome**
+**An arbitrary pair drops to information when the winner does not change the outcome**
 (`_outcomes_agree`), as `amount_overlap_benign`, `matcher_tie_benign` and `matcher_co_match_benign`. Precedence does not pick
 one rule to apply: every matching rule contributes, and precedence decides each action separately
 (`categorizer.categorize_transaction`). The category is the first matching rule's that sets one, the
@@ -81,15 +81,15 @@ because either difference is a real refinement that precedence reads before any 
 pulled once in precedence order and compared by rank, so this module cannot drift from what the import
 will actually do — the same reason the ordering lives in one function.
 
-**A nesting finding can be dismissed; an amount overlap cannot.** That asymmetry is the whole policy and
-it is not a UI preference — `DISMISSIBLE_KINDS` decides it here, and the filter below refuses to hide a
-non-dismissible finding whatever the table holds, so no stored row can ever suppress a warning. A nesting
-pair is information, and plenty of them are deliberate: a panel that lists thirty forever is one nobody
-opens twice, so acknowledging one is exactly right. An amount overlap is **arbitrary, not undefined** —
-the ordering does settle it, because its last terms (the amount span, then the rule id) break any tie the
-same way every time, but neither term is answering the question of which rule ought to win. So the pair
-stays listed until the conditions are refined: acknowledging it would leave the ledger categorized by an
-arithmetic accident with the app pretending that was settled.
+**An arbitrary winner that changes the outcome cannot be dismissed; anything else can.** That is not a UI
+preference — `DISMISSIBLE_KINDS` decides it here, and the filter below refuses to hide a non-dismissible
+finding whatever the table holds, so no stored row can ever suppress a warning. A nesting pair is information,
+and plenty of them are deliberate: a panel that lists thirty forever is one nobody opens twice, so
+acknowledging one is exactly right. A live amount overlap, tie or co-match is **arbitrary, not undefined** —
+the ordering does settle it, because its last terms (text length, the amount span, then the rule id) break any
+tie the same way every time, but none of them is answering the question of which rule ought to win. So the
+pair stays listed until the conditions are refined: acknowledging it would leave the ledger categorized by an
+accident with the app pretending that was settled.
 
 A dismissal is keyed by the finding's `key`, which carries the pair *and what makes it actionable* — for
 a nesting pair, the redundancy verdict, and for a benign pair, whether one half is removable. So an
@@ -101,7 +101,7 @@ App-managed rules (the money-movement Type rules) are excluded: their matchers a
 so a finding naming one would name something the user cannot act on. Rules that cannot fire — trashed,
 or targeting a deactivated category — are excluded for the same reason.
 
-Cost, all of it on demand. The first two kinds are one pairwise pass over the eligible rules, ordered
+Cost, all of it on demand. Every kind but the co-match is one pairwise pass over the eligible rules, ordered
 cheapest-discriminator first (amount arithmetic, then scope identity, then the string work). The
 co-match scan is a second pass shaped the other way round — see `_co_matching_pairs` for why pairwise
 is not an option there — and is the expensive half: rules x rows, about a second and a half on ~20k
@@ -141,14 +141,14 @@ KIND_CO_MATCH = "matcher_co_match"
 KIND_CO_MATCH_BENIGN = "matcher_co_match_benign"
 KIND_PRIORITY_SHADOW = "matcher_priority_shadow"
 
-# Which findings may be acknowledged. The line is not warning-vs-info, it is *does the winner change the
-# ledger*: a pair whose two rules file identically can be waved through, because whichever one wins the
-# row ends up the same. Where the winner does change the outcome and nothing meaningful picks it, the
+# Which findings may be acknowledged. The line is not warning-vs-info, it is whether an *arbitrary* winner
+# changes the ledger: a pair whose two rules file identically can be waved through, because whichever one
+# wins the row ends up the same. Where the winner does change the outcome and nothing meaningful picks it, the
 # finding stays listed until the conditions are refined — the stable tiebreak settles it, but settling is
 # not deciding. Enforced where findings are assembled rather than only in the panel, so a stored dismissal
 # cannot hide a warning.
-# A priority shadow changes the outcome but is dismissible all the same, because what picks its winner is
-# the user's own priority setting rather than an accident of the ordering.
+# A scope split and a priority shadow change the outcome but are dismissible all the same, because what
+# picks the winner is a limit or a priority the user set rather than an accident of the ordering.
 DISMISSIBLE_KINDS = (KIND_MATCHER_NESTING, KIND_SCOPE_SPLIT, KIND_AMOUNT_OVERLAP_BENIGN, KIND_TIE_BENIGN,
                      KIND_CO_MATCH_BENIGN, KIND_PRIORITY_SHADOW)
 
@@ -468,14 +468,14 @@ def _co_matching_pairs(
 def _co_match_findings(rules: list[dict], texts: dict, rank, tags, pairs, rule_counts) -> list[dict]:
     """Pairs of rules that both match a real transaction without either matcher containing the other.
 
-    The ambiguity the other two kinds cannot see. `amount_overlap` needs identical matcher text and
-    `matcher_nesting` needs one matcher inside the other; two matchers that merely *co-occur* in one
+    The ambiguity the pairwise kinds cannot see. They need identical matcher text or one matcher inside
+    the other; two matchers that merely *co-occur* in one
     merchant name — different keywords picking up different parts of it — satisfy neither and were
     invisible. Precedence still settles them, on matcher length, but that term means "a longer
     substring matches a strict subset of the rows a shorter one does", and between matchers that do not
     nest there is no subset relation for it to be about. It decides, on nothing.
 
-    Which is why this is the one check that cannot be answered from `category_rule` alone: whether two
+    Which is why this check cannot be answered from `category_rule` alone: whether two
     unrelated keywords ever land in one merchant name is a fact about the ledger.
 
     Three filters over what the scan found, and each drops a pair precedence resolves honestly:
@@ -555,9 +555,10 @@ def find_rule_overlaps(conn: sqlite3.Connection, *, include_dismissed: bool = Fa
     """Every pair of rules that competes for the same transactions, as
     `{count, counts, dismissed_count, findings}`.
 
-    A finding names its two rules by id (`rule_ids`, broader first) and the rule the precedence order
-    currently gives the contested rows to. Nothing here mutates a rule or proposes a specific edit: an
-    overlap is a modelling ambiguity, and inventing a tiebreak would dress a coin flip as a decision.
+    A finding names its two rules by id (`rule_ids`, in the order its kind reads best) and the rule the
+    precedence order currently gives the contested rows to. Nothing here mutates a rule or proposes a
+    specific edit: an overlap is a modelling ambiguity, and inventing a tiebreak would dress a coin flip as
+    a decision.
 
     Dismissed findings are filtered out unless `include_dismissed`, in which case they come back carrying
     `dismissed: True` so the panel can show them as the acknowledged set and offer to restore one.

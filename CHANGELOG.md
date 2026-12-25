@@ -67,6 +67,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   again as new ones.
 - Deleting a group keeps its categories' labels out of later imports, as deleting a category does. An import
   used to create them again.
+- Turning off a file's categories for an import, or applying its category mappings, no longer lets a rule
+  categorize a refund whose payment is uncategorized. The refund stopped following its payment.
 - Undoing an import no longer removes a category that part of a split transaction uses.
 - The Duplicate detection report names a merged account by its own name, followed by the group's, so a
   transaction can be looked up at its source. It showed only the group's name for every account in the group.
