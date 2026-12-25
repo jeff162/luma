@@ -16,6 +16,7 @@ from pathlib import Path
 
 from backend.db.database import get_db, init_db, reset_current_db_path, set_current_db_path
 from backend.routers.import_export.core import run_import_core
+from backend.services.duplicate_detection import build_dedupe_context, evaluate_duplicate
 
 ACCOUNT = "Harborline Card"
 WITH_ID = "Date,Merchant,Account,Amount,Id"
@@ -113,6 +114,38 @@ class SourceTransactionIdTests(unittest.TestCase):
         self.assertEqual(f"{after['amount']:.2f}", "21.50")
         self.assertEqual(after["import_batch_id"], first["batch_id"], "not re-homed to the correcting import")
         self.assertEqual(len(self._ledger()), 32)
+
+    def _batches(self) -> list[dict]:
+        with get_db(str(self.db_path)) as conn:
+            return [dict(r) for r in conn.execute(
+                "SELECT id, row_count, skipped_count, updated_count, file_content_hash FROM import_batch"
+            ).fetchall()]
+
+    def test_a_file_that_only_corrects_a_held_row_keeps_its_card(self):
+        self._import(csv_text(month_of_rows()), filename="march.csv")
+
+        result = self._import(csv_text([(march(5), "Merchant 05", -21.50, "m05")]), filename="correction.csv")
+
+        card = next((b for b in self._batches() if b["id"] == result["batch_id"]), None)
+        self.assertIsNotNone(card, "the card is the only record that the amount changed")
+        self.assertEqual((card["row_count"], card["updated_count"]), (1, 1))
+        self.assertTrue(card["file_content_hash"], "the file was taken, so importing it again is refused")
+
+    def test_a_file_whose_every_row_is_refused_keeps_its_card_but_not_its_hash(self):
+        text = csv_text([(march(5), "Merchant 05", 0, "m05"), (march(6), "Merchant 06", 0, "m06")])
+
+        result = self._import(text, filename="zeros.csv")
+
+        with get_db(str(self.db_path)) as conn:
+            refused = conn.execute("SELECT COUNT(*) FROM import_batch_rejected_row WHERE batch_id = ?",
+                                   (result["batch_id"],)).fetchone()[0]
+        self.assertEqual(refused, 2)
+        self.assertEqual([(b["skipped_count"], b["file_content_hash"]) for b in self._batches()], [(2, None)],
+                         "no hash, so the re-import guard does not claim a file nothing was taken from")
+
+    def test_a_file_with_no_rows_leaves_no_card(self):
+        self.assertIsNone(self._import(csv_text([]), filename="empty.csv")["batch_id"])
+        self.assertEqual(self._batches(), [])
 
     def test_a_second_identical_charge_on_a_covered_date_imports_when_its_id_differs(self):
         # Two identical coffees on one day, the second reaching the source after the first export. On a
@@ -267,6 +300,111 @@ class SourceTransactionIdTests(unittest.TestCase):
 
         self.assertEqual((result["updated"], result["deduped"]), (0, 1))
         self.assertEqual(sorted(f"{r['amount']:.2f}" for r in self._ledger()), ["10.00", "15.00"])
+
+
+class SharedAccountLabelTests(unittest.TestCase):
+    """Two banks can both export an account called "Checking". The name is one account only within one data
+    source, or where both files landed on one account or one group."""
+
+    LABEL = "Checking"
+    HELD_LAST_DAY = (march(30), "Streamly", -15.49, "")
+
+    setUp = SourceTransactionIdTests.setUp
+    tearDown = SourceTransactionIdTests.tearDown
+    _use_db_path = SourceTransactionIdTests._use_db_path
+
+    def _add_account(self, account_id: str, *, parent: str | None = None):
+        with get_db(str(self.db_path)) as conn:
+            conn.execute(
+                "INSERT INTO account (id, provider, name, display_name, type, parent_account_id) "
+                "VALUES (?, 'manual', ?, ?, 'credit', ?)", (account_id, account_id, account_id, parent))
+
+    def _import(self, rows, *, account_id: str, profile_id: str, filename: str) -> dict:
+        cfg = {
+            "profile_id": profile_id, "account_map": {self.LABEL: account_id},
+            "column_map": {"date": "Date", "description": "Merchant", "account": "Account", "amount": "Amount"},
+            "date_format": "%Y-%m-%d", "amount_convention": "single_signed", "apply_categorization": False,
+        }
+        with self._use_db_path():
+            return run_import_core(csv_text(rows, with_id=False, account=self.LABEL), cfg, filename=filename)
+
+    def _hold(self, *extra):
+        self._import([*month_of_rows(), *extra], account_id="acc-card", profile_id="src-agg", filename="held.csv")
+
+    def _amounts(self, account_id: str, merchant: str) -> list[float]:
+        with get_db(str(self.db_path)) as conn:
+            return [r["amount"] for r in conn.execute(
+                "SELECT amount FROM txn WHERE account_id = ? AND merchant_name = ?", (account_id, merchant))]
+
+    def test_another_accounts_coverage_does_not_refuse_a_row(self):
+        self._add_account("acc-b")
+        self._hold((march(8), "Streamly", -15.49, ""))
+        result = self._import([(march(10), "Streamly", -15.49, "")], account_id="acc-b",
+                              profile_id="src-other", filename="b.csv")
+        self.assertEqual((result["imported"], result["ignored"]), (1, 0))
+
+    def test_another_accounts_trailing_days_do_not_refuse_a_same_amount_row(self):
+        self._add_account("acc-b")
+        self._hold(self.HELD_LAST_DAY)
+        result = self._import([(march(30), "Unrelated", -15.49, "")], account_id="acc-b",
+                              profile_id="src-other", filename="b.csv")
+        self.assertEqual((result["imported"], result["deduped"]), (1, 0))
+
+    def test_a_different_amount_does_not_correct_another_accounts_row(self):
+        self._add_account("acc-b")
+        self._hold(self.HELD_LAST_DAY)
+        before = self._amounts("acc-card", "Streamly")
+        result = self._import([(march(30), "Streamly", -22.00, "")], account_id="acc-b",
+                              profile_id="src-other", filename="b.csv")
+        self.assertEqual((result["imported"], result["updated"]), (1, 0))
+        self.assertEqual(self._amounts("acc-card", "Streamly"), before)
+
+    def test_the_label_still_names_one_account_within_a_group(self):
+        self._add_account("acc-b", parent="acc-card")
+        self._hold((march(8), "Streamly", -15.49, ""))
+        result = self._import([(march(8), "Streamly", -15.49, "")], account_id="acc-b",
+                              profile_id="src-other", filename="b.csv")
+        self.assertEqual(result["imported"], 0)
+
+    def test_the_label_still_names_one_account_when_a_source_is_mapped_elsewhere(self):
+        self._add_account("acc-b")
+        self._hold((march(8), "Streamly", -15.49, ""))
+        result = self._import([(march(8), "Streamly", -15.49, "")], account_id="acc-b",
+                              profile_id="src-agg", filename="b.csv")
+        self.assertEqual(result["imported"], 0)
+
+    def test_a_compare_target_does_not_pull_in_another_account_with_its_label(self):
+        """The label is declared to belong with `acc-b`'s group; the held file's account of that name is not
+        in it, so its rows are no candidates for a row the same pass files on `acc-b` under another label."""
+        self._add_account("acc-b")
+        self._add_account("acc-new", parent="acc-b")
+        self._hold(self.HELD_LAST_DAY)
+        with get_db(str(self.db_path)) as conn:
+            context = build_dedupe_context(
+                conn, source_values=[self.LABEL, "Savings"],
+                account_by_source_value={self.LABEL: "acc-new", "Savings": "acc-b"},
+                compare_targets={self.LABEL: "acc-b"}, alias_values=["Savings"], source_id="src-other")
+            verdict = evaluate_duplicate(
+                context=context, receiving_account_id="acc-b", csv_value="Savings", content_hash="new",
+                parsed_date=march(30), amount=self._amounts("acc-card", "Streamly")[0],
+                scope_id=context.scope_id_for("acc-b", "Savings"),
+                txn_payload={"merchant_name": "Unrelated", "raw_name": "Unrelated"})
+        self.assertTrue(verdict.passthrough)
+
+    def test_a_file_does_not_cover_a_synced_account_of_the_same_name(self):
+        """A provider that sends no account number labels an account by its bare name."""
+        self._add_account("acc-b")
+        self._hold()
+        with get_db(str(self.db_path)) as conn:
+            context = build_dedupe_context(
+                conn, source_values=[self.LABEL], account_by_source_value={self.LABEL: "acc-b"},
+                compare_targets={self.LABEL: "acc-b"}, alias_values=[self.LABEL],
+                exclude_connection_ids=["conn-b"])
+            verdict = evaluate_duplicate(
+                context=context, receiving_account_id="acc-b", csv_value=self.LABEL, content_hash="new",
+                parsed_date=march(10), amount=15.49, scope_id=context.scope_id_for("acc-b", self.LABEL),
+                txn_payload={})
+        self.assertTrue(verdict.passthrough)
 
 
 class PaypalTransactionIdTests(unittest.TestCase):

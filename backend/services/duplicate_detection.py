@@ -20,8 +20,9 @@ Hard-reject rules (blocked at import; the row never enters the ledger, and the r
 in `import_batch_duplicate` so it can resurface if the rejecting batch is later undone), in evaluation
 order:
 
-  1-2. Coverage window — same-source (same csv_value, or the same data source landing on the same
-       account under a different csv_value or none; unconditional within the window), then in-scope
+  1-2. Coverage window — same-source (same csv_value within one data source, account or linked group, or
+       the same data source landing on the same account under a different csv_value or none;
+       unconditional within the window), then in-scope
        (same linked group, another source's claim). The in-scope rule fires only when the receiving
        account already had prior history in the matching scope, or the import explicitly declared it
        an alias; a brand-new sibling that only inherits its linked-group's coverage doesn't satisfy
@@ -182,8 +183,8 @@ def are_distinct_checks(merchant_a: Optional[str], merchant_b: Optional[str]) ->
 
 # Cross-account duplicate matching tolerates a small date gap: the same charge often carries a
 # transaction date from one source and a (later) posted date from another, and settlement skips
-# weekends/holidays, so a Friday purchase can post the following Monday/Tuesday. ±3 calendar days absorbs
-# that common lag without a brittle business-day/holiday calendar. Widening it only trades a few more
+# weekends/holidays, so a Friday purchase can post the following Monday/Tuesday. A window of calendar days
+# absorbs that common lag without a brittle business-day/holiday calendar. Widening it only trades a few more
 # same-amount coincidences into review; the exact amount + provider-name + cross-account anchor keeps that
 # low, and matches are paired closest-date-first so genuine same-day twins bind before near-date ones.
 #
@@ -484,7 +485,9 @@ _AMAZON_CODE_RE = re.compile(
 
 def amazon_charge_codes(texts: RowMatchTexts) -> set[str]:
     """The codes a row's statement texts carry. A word in the code's place ("AMAZON*GROCERIES") has no
-    digit and is not one."""
+    digit and is not one.
+
+    A code only picks among the candidates for a row. Two different codes do not rule a pair out."""
     return {
         match.group(1).upper()
         for text in texts.precise for match in _AMAZON_CODE_RE.finditer(text)
@@ -772,6 +775,7 @@ _CANDIDATE_TEXT_KEYS = ("match_texts", "source_texts")
 # its caller reads it back to word the reject reason.
 _INTERNAL_CANDIDATE_KEYS = (
     "_consumed", "content_hash", *_CANDIDATE_TEXT_KEYS, "duplicate_scope", "csv_value", "scope_id",
+    "own_source",
 )
 
 
@@ -1314,11 +1318,31 @@ class DedupeContext:
     # exposing it here keeps that one definition of "what scope is this row in" rather than letting
     # each ingestion path re-derive it.
     scope_id_for: Optional[Callable[[Optional[str], str], Optional[str]]] = None
+    # Resolves an account id → its linked group's root. None in a unit test with no groups.
+    group_id_for: Optional[Callable[[Optional[str]], Optional[str]]] = None
+
+    def label_names_same_account(self, held: dict, receiving_account_id: str) -> bool:
+        """Whether a coverage claim or terminal-day candidate carrying the incoming row's label came from the
+        same source account. Two banks can each export a "Checking", so the label is enough only within one
+        data source, or where both landed on one account or one linked group."""
+        if held.get("own_source") or held.get("account_id") == receiving_account_id:
+            return True
+        if self.group_id_for is None or not held.get("account_id"):
+            return False
+        return self.group_id_for(held["account_id"]) == self.group_id_for(receiving_account_id)
+
+    def same_source_coverage(self, csv_value: str, receiving_account_id: str) -> list[dict]:
+        """The coverage claims made for this row's own source account: by its label, or by the importing data
+        source's earlier files on the receiving account."""
+        by_label = self.import_coverage_by_csv_value.get(csv_value, [])
+        return [*(c for c in by_label if self.label_names_same_account(c, receiving_account_id)),
+                *self.own_source_coverage_by_account.get(receiving_account_id, [])]
 
     def same_source_terminal_candidates(self, csv_value: str, receiving_account_id: str, day: str) -> list[dict]:
-        """The terminal-day candidates on `day` that came from this row's own source account: its label, when
-        it has one, or the importing data source's earlier files on the receiving account."""
-        by_label = self.terminal_day_candidates_by_csv_day.get((csv_value, day), []) if csv_value else []
+        """The terminal-day candidates on `day` that came from this row's own source account, by the same
+        reading as `same_source_coverage`."""
+        by_label = [c for c in self.terminal_day_candidates_by_csv_day.get((csv_value, day), [])
+                    if self.label_names_same_account(c, receiving_account_id)] if csv_value else []
         by_account = self.own_source_terminal_candidates_by_account_day.get((receiving_account_id, day), [])
         seen = {c["id"] for c in by_label}
         return [*by_label, *(c for c in by_account if c["id"] not in seen)]
@@ -1766,9 +1790,10 @@ def evaluate_duplicate(
     # caught — it just no longer wins the label when coverage already explains the row.
 
     # Rule 1: coverage window from a prior import of the same source account. That is the same
-    # csv_value, or — failing that — an earlier file of the same data source that landed on this
-    # receiving account. The label is only what the exporter called the account on the day: an
-    # aggregator renames accounts between exports, and a single-account file carries no label at all.
+    # csv_value (`label_names_same_account`), or — failing that — an earlier file of the same data
+    # source that landed on this receiving account. The label is only what the exporter called the
+    # account on the day: an aggregator renames accounts between exports, two banks can both use one
+    # name, and a single-account file carries no label at all.
     # Which account a data source's rows were filed on is recorded per batch and does not move
     # afterwards (unlike a linked group, which can be attached and detached), so it identifies the
     # source account where the label cannot.
@@ -1787,8 +1812,7 @@ def evaluate_duplicate(
     # named payment already sitting on a sibling imported a second copy of itself.
     if context.coverage_strategy_enabled:
         cov = next(
-            (entry for entry in (*context.import_coverage_by_csv_value.get(csv_value, []),
-                                 *context.own_source_coverage_by_account.get(receiving_account_id, []))
+            (entry for entry in context.same_source_coverage(csv_value, receiving_account_id)
              if any(date_in_import_coverage_window(d, entry.get("start_date"), entry.get("end_date"))
                     for d in row_dates)),
             None,
@@ -2006,12 +2030,8 @@ def build_dedupe_context(
 
     effective_scope_cache: dict[str, Optional[str]] = {}
 
-    def scope_id_for(resolved_account_id: Optional[str], source_value: str) -> Optional[str]:
-        """The effective-account scope a row lands in: an explicit compare target wins, else the
-        account's linked-group root."""
-        compare_target_id = compare_targets.get(source_value)
-        if compare_target_id:
-            return compare_target_id
+    def group_id_for(resolved_account_id: Optional[str]) -> Optional[str]:
+        """The root of the account's linked group, or the account itself when it is in none."""
         normalized_account_id = str(resolved_account_id or "").strip()
         if not normalized_account_id:
             return None
@@ -2019,6 +2039,11 @@ def build_dedupe_context(
             effective_row = get_effective_account_row(conn, normalized_account_id)
             effective_scope_cache[normalized_account_id] = str(effective_row["id"]) if effective_row else normalized_account_id
         return effective_scope_cache[normalized_account_id]
+
+    def scope_id_for(resolved_account_id: Optional[str], source_value: str) -> Optional[str]:
+        """The effective-account scope a row lands in: an explicit compare target wins, else the
+        account's linked-group root."""
+        return compare_targets.get(source_value) or group_id_for(resolved_account_id)
 
     current_scope_ids = {
         s for s in (
@@ -2267,6 +2292,7 @@ def build_dedupe_context(
             csv_value = terminal_meta["csv_value"]
             candidate = {
                 "id": row["id"],
+                "account_id": row["account_id"],
                 "date": row["date"],
                 "merchant_name": row["display_name"] or row["merchant_name"] or row["raw_name"],
                 "amount": row["amount"],
@@ -2290,7 +2316,7 @@ def build_dedupe_context(
 
     # `terminal_window_days` comes from the source that produced the batch: a saved CSV data source
     # (csv_import_profile) or a connection account. A batch with neither — a one-off file import — falls
-    # back to the default of 1, the original single-terminal-day behavior.
+    # back to `DEFAULT_TERMINAL_WINDOW_DAYS`.
     coverage_query = """
         SELECT iba.batch_id, iba.csv_value, iba.account_id,
                iba.coverage_start_date, iba.coverage_end_date, iba.terminal_date, b.profile_id,
@@ -2313,10 +2339,15 @@ def build_dedupe_context(
     terminal_dates: set[str] = set()
     for row in conn.execute(coverage_query, coverage_params).fetchall():
         csv_value = str(row["csv_value"] or "").strip()
+        own_source = bool(source_id and row["profile_id"] == source_id)
         scope_id = scope_id_for(row["account_id"], csv_value)
+        if not own_source and row["account_id"] and csv_value in compare_targets \
+                and group_id_for(row["account_id"]) != group_id_for(compare_targets[csv_value]):
+            # The compare target was declared for this pass's label, not for another source's account that
+            # happens to share it.
+            scope_id = group_id_for(row["account_id"])
         own_source_account = bool(
-            source_id and row["profile_id"] == source_id
-            and str(row["account_id"] or "") in relevant_account_ids
+            own_source and str(row["account_id"] or "") in relevant_account_ids
         )
         # Only coverage that could bear on THIS pass: the same source label, the same account scope,
         # or this data source's own earlier file on an account this pass lands on. Everything else is
@@ -2329,6 +2360,7 @@ def build_dedupe_context(
             "csv_value": csv_value,
             "account_id": str(row["account_id"] or "").strip() or None,
             "batch_id": str(row["batch_id"] or "").strip() or None,
+            "own_source": own_source,
         }
         if csv_value and entry["start_date"] and entry["end_date"]:
             import_coverage_by_csv_value.setdefault(csv_value, []).append(entry)
@@ -2341,14 +2373,14 @@ def build_dedupe_context(
         terminal_date = str(row["terminal_date"] or "").strip()
         if terminal_date and entry["batch_id"]:
             # Index a candidate slot for EVERY day in the source's soft trailing window, not just the
-            # terminal day. At the default window of 1 this is exactly the single terminal date, so a
-            # file source keys identically to before; a lagging source gets its whole soft edge
-            # reconciled one-to-one instead of blanket-rejected.
+            # terminal day, so a lagging source gets its whole soft edge reconciled one-to-one instead of
+            # blanket-rejected.
             window = terminal_window_days_for(row)
             for soft_date in terminal_window_dates(terminal_date, window):
                 terminal_batch_lookup[(entry["batch_id"], csv_value, soft_date)] = {
                     "batch_id": entry["batch_id"], "csv_value": csv_value,
                     "terminal_date": terminal_date, "scope_id": scope_id,
+                    "own_source": own_source,
                     "own_source_account": own_source_account,
                 }
                 terminal_dates.add(soft_date)
@@ -2376,6 +2408,7 @@ def build_dedupe_context(
                 continue
             candidate = {
                 "id": row["id"],
+                "account_id": row["account_id"],
                 "date": row["date"],
                 "merchant_name": row["display_name"] or row["merchant_name"] or row["raw_name"],
                 "amount": row["amount"],
@@ -2388,6 +2421,7 @@ def build_dedupe_context(
                 ),
                 "csv_value": csv_value,
                 "scope_id": terminal_meta.get("scope_id"),
+                "own_source": terminal_meta.get("own_source"),
                 "_consumed": False,
             }
             if csv_value:
@@ -2416,6 +2450,7 @@ def build_dedupe_context(
         text_strategy_enabled=text_strategy_enabled,
         conn=conn,
         scope_id_for=scope_id_for,
+        group_id_for=group_id_for,
     )
 
 

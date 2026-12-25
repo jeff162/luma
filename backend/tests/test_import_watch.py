@@ -321,6 +321,22 @@ class ImportWatchTests(_WatchFolderCase):
         self._scan()
         self.assertEqual(self._files()["february.csv"]["state"], watch.WATCH_STATE_IMPORTED)
 
+    def test_a_file_whose_every_row_was_refused_does_not_teach_the_source_its_columns(self):
+        self._create_source()
+        self._prove_source()
+        with self._use_db_path():
+            run_import_core(
+                "Date,Description,Amount,Account,Extra\n2026-01-02,Hold,0.00,Checking,x\n",
+                {"profile_id": "src-1", "account_map": {"Checking": "acc-chk"},
+                 "column_map": self._column_map(), "date_format": "%Y-%m-%d",
+                 "amount_convention": "single_signed", "apply_categorization": False},
+                filename="refused.csv",
+            )
+        with get_db(str(self.db_path)) as conn:
+            self.assertEqual(
+                conn.execute("SELECT header_fingerprint FROM csv_import_profile WHERE id = 'src-1'").fetchone()[0],
+                "Date|Description|Amount|Account")
+
     def test_a_blank_account_cell_does_not_park_the_whole_file(self):
         """A trailing footer line has no account value, and the import already refuses such a row and
         records it on the card. Parking for one would make every export with a footer a Task."""
@@ -395,6 +411,29 @@ class ImportWatchTests(_WatchFolderCase):
         self._scan()
         self.assertTrue((self.watched / "february.csv").exists(),
                         "a file whose content changed after import must not be deleted")
+
+    def test_a_file_whose_every_row_was_refused_has_a_card_and_is_never_deleted(self):
+        self._create_source(purge_mode=watch.PURGE_ON_IMPORT)
+        self._prove_source()
+        path = self._drop("zeros.csv", HEADER + "2026-02-03,Hold,0.00,Checking\n")
+        for _ in range(3):
+            self._scan()
+        self.assertTrue(self._files()["zeros.csv"]["batch_id"], "its refusals can be opened")
+        self.assertTrue(path.exists())
+
+    def test_an_import_that_refused_every_row_does_not_prove_the_source(self):
+        self._create_source()
+        with self._use_db_path():
+            run_import_core(
+                HEADER + "2026-01-02,Hold,0.00,Checking\n",
+                {"profile_id": "src-1", "account_map": {"Checking": "acc-chk"},
+                 "column_map": self._column_map(), "date_format": "%Y-%m-%d",
+                 "amount_convention": "single_signed", "apply_categorization": False},
+                filename="proof.csv",
+            )
+        self._drop("january.csv")
+        self._scan(); self._scan()
+        self.assertEqual(self._files()["january.csv"]["state"], watch.WATCH_STATE_PARKED)
 
     def _set_source(self, **columns):
         with get_db(str(self.db_path)) as conn:

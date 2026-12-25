@@ -1147,6 +1147,27 @@ class ImportRuleSuggestionReviewTests(unittest.TestCase):
         self.assertEqual(len(suggestions), 1)
         self.assertIsNone(suggestions[0]["owner_id"])
 
+    def test_a_rule_in_the_trash_does_not_scope_another_owners_suggestion(self):
+        hardware, garden = self._insert_expense_leaf("FixtureHardware"), self._insert_expense_leaf("FixtureGarden")
+        owner_a, owner_b = self._two_owners_with_rows("Larkspur Supply", hardware, hardware)
+        rule_id = str(uuid.uuid4())
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("DELETE FROM txn WHERE account_id IN (SELECT id FROM account WHERE owner_id = ?)", (owner_b,))
+            conn.execute(
+                "INSERT INTO category_rule (id, category_id, keyword, owner_id) VALUES (?, ?, 'larkspur supply', ?)",
+                (rule_id, garden, owner_b),
+            )
+
+        def scoped_to():
+            with self._use_db_path():
+                return [s["owner_id"] for s in get_system_rule_suggestions("")["suggestions"]
+                        if s["keyword"] == "larkspur supply"]
+
+        self.assertEqual(scoped_to(), [owner_a])
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE category_rule SET deleted_at = '2026-01-01T00:00:00Z' WHERE id = ?", (rule_id,))
+        self.assertEqual(scoped_to(), [None])
+
     def test_review_group_precedence_is_split_root_then_conflict_keyword_then_label_then_keyword(self):
         suggestions = [
             {"id": "walgreens:__global__:pharmacy", "merchant_label": "Walgreens", "keyword": "walgreens"},

@@ -73,7 +73,7 @@ from backend.services.source_capabilities import CURRENCY_PER_ACCOUNT, REJECT_ZE
 # without failing. Staying under it is what matters, more than the requests a wider window saves: the
 # walk advances each account's frontier by the window it *asked for*, so a capped response would record
 # coverage over days nothing fetched — the over-claim that makes duplicate detection reject genuine
-# transactions (`data-model.md` → *Coverage has two shapes*).
+# transactions (`data-model.md` → *Coverage*).
 #
 # A request is a range of *instants* (see `_fetch_window`). Every older window of a walk ends at midnight
 # and is exactly `WINDOW_DAYS` on the wire, but the window carrying a pull's newest bound runs to the close

@@ -1230,7 +1230,6 @@ export const api = {
   getBatchDuplicatesUnified: (id) => request(`/import-export/batches/${id}/duplicates-unified`),
   getBatchRemovedDuplicates: (id) => request(`/import-export/batches/${id}/removed-duplicates`),
   getBatchNotImported: (id) => request(`/import-export/batches/${id}/not-imported`),
-  getBatchCategoryMappings: (id) => request(`/import-export/batches/${id}/category-mappings`),
   getBatchRuleSuggestions: (id, ownerIds = []) => {
     const q = new URLSearchParams(csvParam('owner_ids', ownerIds))
     const suffix = q.toString() ? `?${q}` : ''
@@ -1324,8 +1323,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(undo),
     }),
-  applyBatchCategoryMappings: (id, assignments) =>
-    request(`/import-export/batches/${id}/category-mappings`, { method: 'POST', body: JSON.stringify({ assignments }) }),
   setBatchProfile: (id, profileId) =>
     request(`/import-export/batches/${id}/profile`, { method: 'PATCH', body: JSON.stringify({ profile_id: profileId }) }),
   createProfileFromBatch: (id, name, filenamePattern = null) =>

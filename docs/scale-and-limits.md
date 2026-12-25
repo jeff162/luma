@@ -74,8 +74,8 @@ bounded viewport to work from. Its header comment has the other reasons.
   files the rest into a by-year archive (`lib/importExport/importHistoryWindow.js`). A global window
   would let an actively fed source push a quiet one's cards out of view.
 - **Duplicate reports are the largest thing the history stores.** Two things hold them down. A source
-  restating its own earlier import is counted and not recorded (`data-model.md` → *What a batch
-  counts*), and Settings → *Database* → *Import storage* clears a card's stored detail on request
+  restating its own earlier import is counted and not recorded (`data-model.md` → *Restatements of
+  an earlier import*), and Settings → *Database* → *Import storage* clears a card's stored detail on request
   (`data-model.md` → *Clearing a card's stored detail*).
 - **Nothing sweeps stored detail on a schedule.** The clearing cannot be undone, so it is always a
   selection someone made on that screen.

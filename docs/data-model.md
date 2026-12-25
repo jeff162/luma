@@ -14,7 +14,10 @@ they are exposed through the API and the UI is in `architecture.md`.
 - [Filtering transactions](#filtering-transactions)
 - [Rules](#rules)
 - [Recurring series](#recurring-series)
-- [Import batches and profiles](#import-batches-and-profiles)
+- [Import batches and data sources](#import-batches-and-data-sources)
+- [Duplicate detection](#duplicate-detection)
+- [Syncs](#syncs)
+- [Data problems](#data-problems)
 - [Watched import folders](#watched-import-folders)
 - [Transaction links and Amazon order import](#transaction-links-and-amazon-order-import)
 - [Backups](#backups)
@@ -137,7 +140,7 @@ The provider seam and how a credential is found are in `architecture.md` → *Da
 ### Connection account mapping
 
 `connection_account` holds what the provider offers, what the user decided about it, and that account's
-coverage (see [Coverage has two shapes](#coverage-has-two-shapes)). It is a connection's counterpart of a
+coverage (see [Coverage](#coverage)). It is a connection's counterpart of a
 file import's account step.
 
 - **Connecting a bank creates no local account.** `mapping_mode` is NULL until the user maps each
@@ -332,7 +335,7 @@ so a pair has one row whichever side came first, and goes when either side is de
   raise it again. It also keeps what the flag was, so an undo restores the original finding.
 - **`account_pair_distinct`**: "these two accounts are different physical accounts", written only when the
   user decides about the accounts themselves (see
-  [Are these two accounts the same account?](#are-these-two-accounts-the-same-account)). Recording one also
+  [Pairs kept apart](#pairs-kept-apart)). Recording one also
   clears the flags already raised between the two accounts, and no later scan compares them.
 - **`amazon_charge_distinct`**: "these two charges are distinct purchases", from *Not duplicates* on the
   Amazon reconciliation report. A group of charges counts as settled only when every pair in it is asserted.
@@ -662,7 +665,7 @@ A live row always has NULL here, so a restore clears it.
   reads it before clearing it.
 - **A row rejected at import is not a trashed row.** It was never in `txn`; its values are in
   `import_batch_duplicate`, and *Import anyway* on its card adds it (see
-  [Duplicate detection at import](#duplicate-detection-at-import)).
+  [Duplicate detection at import](#duplicate-detection)).
 
 ## Categories
 
@@ -1000,6 +1003,47 @@ What happens to a rule when its category is deleted is in [Lifecycle flags](#lif
 Every path that creates a rule uses `create_rule_core`, which checks the matcher. Rules change transactions, so
 rules created in bulk are reviewed before any is written (see [Rule suggestions](#rule-suggestions)).
 
+### Rule suggestions
+
+A suggestion proposes a rule for a merchant from the categories its files gave it. **Only a file's category can start
+one.** Rows the user categorized by hand add weight to a category the file already used for that merchant, and never
+propose a new one, or keeping one exception would suggest a rule for it.
+
+A review covers one batch, one data source, or every batch that uses its file's categories. Its decisions are stored
+with what it covers: in the batch's `config_snapshot`, the source's `column_map`, or `import_workflow_state`.
+
+**When owners file one merchant differently, each owner gets a suggestion limited to them.** Rules limited to an owner
+count towards this, so accepting one owner's suggestion does not turn another's into a rule for everyone. A rule in the
+trash does not count. [Shared](#owners) gets one for each account, since a rule cannot be limited to Shared.
+
+**The owner filter only hides suggestions.** They are always worked out from every owner's rows, because whether a
+merchant is split by owner is part of a suggestion's id, and decisions are stored by that id. A suggestion for everyone
+is shown with its full count, since accepting it makes a rule for everyone's rows.
+
+**When one merchant has several file categories, they are resolved together.** Each row ends as one of these:
+
+| Category chosen for the row | Result |
+| --- | --- |
+| the category of the accepted rule | the rule claims it |
+| another category, different from the file's | `manual` |
+| the file's own category | stays `import`, so a later rule can still claim it |
+| none | `cleared` |
+
+Rejecting a suggestion settles its rows the same way and leaves `manual` rows alone. A row can also be given another
+file category, which keeps it `import` and so keeps it counting towards suggestions.
+
+**A suggestion is worked out again from the ledger on every read, unless it has been split.** Editing its matcher, or
+accepting it for some of its rows, divides the rows in a way that could not be worked out again. Each part then owns
+its rows, and they are left out of every other suggestion until it is decided (`partition`).
+
+- **Accepting applies the rule to the suggestion's own rows only.** The entry then owns that rule. Taking the decision
+  back restores the rows and puts the rule in the trash if the review created it.
+- **A review action changes rules, transactions and review state in one transaction**, and its undo reverses all three.
+  No route writes review state on its own.
+- **Deleting a transaction for good removes it from every review that names it**, and removes an entry left with no
+  rows, whose count, report and undo would all be empty. The rule it created stays. Trashing is not deleting.
+- **Clearing decided suggestions can be undone, and changes no rule or transaction.**
+
 ## Recurring series
 
 A recurring series (`recurring_series`) is an obligation whose charges repeat on a schedule: a subscription, a
@@ -1135,341 +1179,365 @@ Upcoming, missed, new and changed-amount findings are derived on read.
 balance findings. A backup carries it with the series, removed transactions and transfer answers, but not the
 rescans owed.
 
-## Import batches and profiles
+## Import batches and data sources
 
-- **`csv_import_profile`** is a saved data source: the mapping and settings for a recurring file format.
-- **`import_batch`** is one import run, the unit a file's Undo removes. A connection's syncs write
-  batches too (see [Sync import cards](#sync-import-cards)).
+- **`csv_import_profile`** is a data source: how to read one kind of file, and what the user chose for it.
+- **`import_batch`** is one import, and the unit Undo works on. It is shown as a card in the import history. A
+  connection's syncs write batches too (see [Sync import cards](#sync-import-cards)).
+
+**A batch records choices as they were for that file.** The source's settings can change afterwards, and undo and
+review need the ones the rows were read with. `config_snapshot` holds them as JSON: the column mapping, the account
+and category choices, the formats, and the counts of what happened (`import_summary`).
+
+- **`status`** is `completed` or `undone`. An undone batch stays as a row, without its transactions, and no longer
+  counts as an import of its file.
+- **`file_content_hash` with `status` is the guard against importing a file twice.** It is NULL for a sync, for
+  a marketplace import, which keeps its files' hashes in `config_snapshot`, and for a file whose every row was refused, so that the file can be imported again once the cause is fixed. For the same
+  reason such an import does not prove a source to a [watched folder](#watched-import-folders).
+- **`source_kind`** names an importer other than the ordinary CSV one: a marketplace, PayPal, or a connection's sync.
+  NULL is an ordinary file.
+- **`txn.import_batch_id` is how the ledger knows a row was not entered by hand**, so a batch is never deleted while
+  it has transactions.
+
+**A file that offered any rows keeps its card.** A corrected amount or a refused row is recorded nowhere else.
 
 ### What a batch counts
 
-Five of these are `import_batch` columns; the other two are figures the card derives, and the
-difference matters because only the columns record something the ledger cannot be asked again. The
-columns are `row_count`, `skipped_count`, `deduped_count`, `ignored_count` and `updated_count`.
+Every row a file offered is counted once, as one of these, and `row_count` is their sum:
 
-- **`skipped_count`**: every row the import refused for a reason other than duplication — a parse
-  failure, another currency, a zero amount, or an account set to Skip.
-- **`deduped_count`**: rows refused as duplicates that the batch's duplicate report can show. It is left
-  out of the card's duplicates figure once `detail_cleared_at` is set, since the count's contract
-  (`removed_duplicate_count`) is that it never names a row the report cannot show.
-- **`ignored_count`**: rows turned away as this source restating its own earlier import, which is what
-  an overlapping re-export mostly is. They are counted and not written to the duplicate report
-  (`is_settled_source_restatement`, `prune_source_restatements`), because the transaction each
-  duplicates is already the record and storing them dominated the report's size. It is kept apart
-  from `deduped_count` so that count's contract holds.
-- **`updated_count`**: rows that corrected a transaction already held. The corrected row does not say it
-  moved, so the card is the only record.
-- **`row_count`**: rows received — **the sum of all five populations**: imported, skipped, deduped,
-  ignored and updated. The four that added nothing to the ledger are still rows the file offered, and
-  leaving the ignored and updated ones out is what made a file of thousands of already-held rows read
-  as a handful.
+- **imported**: added to the ledger. It falls when the row is deleted for good.
+- **`skipped_count`**: refused for a reason other than duplication, including rows of an account set to Skip.
+- **`deduped_count`**: refused as a duplicate and listed in the duplicate report. It never counts a row the report
+  does not hold, except after the report is cleared, when the card stops showing it.
+- **`ignored_count`**: the source [restating its own earlier import](#restatements-of-an-earlier-import). These are
+  counted and not listed, because the transaction already in the ledger is the record.
+- **`updated_count`**: corrected a transaction already held. The transaction does not show that it changed, so the
+  card is the only record.
 
-Two more are derived rather than stored, and are reported through `config_snapshot.import_summary`:
+**Deleting imported transactions for good goes through `delete_transactions`** (`services/import_batch_totals.py`),
+or the card goes on counting rows that no longer exist. It finds the per-account count to lower by the source
+account the row arrived under, since the row may have moved to another account since.
 
-- **`imported_count`**: rows inserted. Recounted from the ledger on every history load
-  (`refresh_batch_totals`), so it falls as rows are hard-deleted while the stored counters stay put.
-- **`rejected_count`**: the part of `skipped_count` refused on the row's own content — zero-amount,
-  another currency, a parse failure — leaving out the rows dropped for belonging to a skipped account
-  (`account_skipped_count`). It is what the card's *Not imported* view totals (see
-  [Rejected rows](#rejected-rows)), and being inside `skipped_count` it is inside `row_count` too.
+### Rejected rows
 
-`refresh_batch_totals` re-derives `row_count` and every headline summary figure from one set of parts,
-so the card's row count and its summary cannot contradict each other.
+`import_batch_rejected_row` holds one row per refused line, as written, with the date, description and amount as far
+as they could be read. An uploaded file cannot be read again, so this is the only answer to what a file left out.
 
-A row counts as a **restatement** when all of these hold:
-
-- the claim is Rule 1: this source's own coverage of this source account
-- the source account is identified by a non-empty label, or by the same data source having filed onto
-  the same account. `import_batch_account` records which account a source's rows were filed on per
-  batch, and that does not change afterwards, so it identifies the source account when an aggregator
-  renames it or a single-account file never names it. Rule 1 marks such a claim
-  `covered.same_source_account`. Both the data source and the account must match
-- the rejection is not one of `ADVISORY_REVIEW_SUBSTATES` (a covered date that paired with nothing, or
-  paired only two days out). That list is shared with the card's "to review" count
-
-A row the id rung recognizes with an equal amount is a restatement on the source's word (see
-[`source_transaction_id`](#source_transaction_id)). A row that enriched its match keeps its record,
-since the record is how the enrichment is undone; pruning therefore runs after auto-enrich. Until the
-report is written `deduped` includes these rows, so a wholly restated file does not trip the
-empty-batch delete and lose its `file_content_hash`.
-
-Two single-account files on one account are covered like any other pairing: by Rule 1 under one data
-source, by Rule 2 otherwise.
-
-### Clearing a card's stored detail
-
-`detail_cleared_at` marks a batch whose duplicate report was cleared (Settings → *Database* → *Import storage*). The
-report holds, per refused row, the raw values, the matched transaction and the payload that would have
-been inserted, and is the largest thing the import history stores. Everything else stays, because each
-part is read elsewhere:
-
-- the `import_batch` row: `txn.import_batch_id` is `ON DELETE SET NULL`, and its presence is how the
-  ledger knows a row was not entered by hand
-- `file_content_hash` and `status`: together they are the re-import guard, which is why the marker is
-  its own column and not a `status` value
-- `import_batch_account`: its `coverage_*` columns are the claim duplicate detection reads
-- `config_snapshot`: a PayPal statement finds its account by reading earlier statements' snapshots
+- Every kind of refusal is recorded, including rows of an account set to Skip. Duplicates have their own report.
+- **The record is capped for each batch and the counts are not**, so the report says when it holds only some of the
+  rows. The rows that indicate a problem are kept first.
+- Trailing text that looks like a footer is one row naming the range.
 
 ### What a batch covers
 
-`covers_start`, `covers_end` and `covers_source` are the span of transaction dates the file carried,
-which the import history orders and groups by. They are written with the batch, because coverage is a
-property of the file: trashing one of its rows later does not change what the file contained.
+`covers_start` and `covers_end` are the span of transaction dates the file carried, which the import history orders
+and groups by. They are written with the batch, because coverage is a property of the file: trashing one of its rows
+later does not change what the file contained. `covers_source` says where the span came from:
 
-- `'statement'`: a declared period, which wins where one exists
-- `'rows'`: read from the batch's transactions and its deduplicated rows together, since a file whose
-  every row matched an earlier import still covers those dates
-- `'items'`: a marketplace items-only card, dated by its parked items
+- `statement`: the period a statement declares, which wins where there is one
+- `rows`: the dates of the transactions and duplicates. A file whose every row was a duplicate still covers them.
+- `items`: a marketplace items file still waiting for its orders, dated by its items
 
-`import_batch_rejected_row` is not a source, because it is capped.
+All three are NULL for a file with no such dates, and the history then places it by when it was imported.
+
+### Clearing a card's stored detail
+
+The duplicate report is the largest thing the import history stores, so it can be cleared together with the rejected
+rows (Settings → *Database* → *Import storage*). `detail_cleared_at` marks the batch, which tells a cleared card from
+one that refused nothing. **Only those records go.** Everything else on the batch is still read elsewhere, by the
+duplicate file guard, by duplicate detection, or by a later import (`services/import_detail_storage.py`).
 
 ### Zero-amount rows
 
-Whether a `$0.00` row is kept is declared by the source and read through `rejects_zero_amount`:
-`zero_amount_rows` on a `ProviderAdapter`, and the registry in `services/source_capabilities.py` for the
-CSV and Amazon importers. There is no default; an undeclared source fails.
+A `$0.00` row is usually a placeholder for a pending charge. **It is kept only where refusing it would lose the
+charge**: where the provider later revises that row and ignores a revision to one Luma does not hold. A source whose
+zero is a finished record, such as an Amazon order paid by gift card, keeps it too.
 
-A `$0` row is usually a pending placeholder. It is kept only where refusing it would lose the
-settlement: where the provider later revises the row in place, keyed on an id the ledger holds only if
-the placeholder was inserted.
+Each source declares which it is, and there is no default, because the answer for one source says nothing about the
+next. What each declares and why is in `building-a-connector.md` → *Zero-amount rows*. A refused one is a rejected row
+like any other.
 
-| source | policy | reason |
-| --- | --- | --- |
-| Plaid | keep | a settling charge arrives only as a `modified` revision of the row it names |
-| SimpleFIN | reject | no change feed; the settled charge arrives as an ordinary row. It sometimes reuses the placeholder's id, so `_settle_already_held` re-stamps provider fields |
-| CSV, PayPal | reject | the settled charge is a row in a later file |
-| Amazon | keep | a `$0` order is a finished record (gift card, promotion) |
+### One ledger currency
 
-A refusal is recorded as kind `zero_amount`, counted in `rejected_count`, and listed on the card. A sync
-card records it through `config_snapshot.import_summary`, the key and shape CSV import writes, and
-accumulates the counts across the month's syncs. The connector checklist is in
-`docs/building-a-connector.md`.
+`txn.amount` stores no currency, so the ledger holds one, and which one is a setting shared by everyone
+(`services/ledger_currency.py`). Two currencies saved together could not be told apart, and both would join every
+total.
 
-### Duplicate detection at import
+- **A row is tested against the ledger's currency, never against the default one.**
+- **Changing the setting converts nothing**, so it needs a confirmation once the ledger holds transactions.
+- **Rows in another currency are refused and reported.** Some providers state the currency for an account and others
+  for each transaction, which decides whether the warning names the account or the rows
+  (`building-a-connector.md` → *Currency*).
+- **`connection_account.provider_currency` is what the provider states for the account**, and NULL means it states
+  none, which is accepted. An account in another currency receives no rows, and has to claim no coverage either.
+- **A file can state the currency in a column.** A blank cell is taken to be the ledger's.
 
-Detection blocks only rows that match transactions already in the ledger before the import starts.
-Duplicate rows within one file are allowed.
+### Data sources
 
-- **Exact content hash** is the highest-confidence rule and is unconditional.
-- **The ladder** (`backend/services/duplicate_detection.py`) then applies coverage, terminal-window and
-  text rules within the same effective account scope.
-- **Confidence decides whether a signal may hard-reject.** It does not decide the label: when several
-  hard-reject rules apply, the broadest reason is reported, so a re-imported range reads as one reason.
-- **The coverage, terminal-window and text rules hard-reject only when the receiving account itself
-  appeared in the prior coverage**, or is an alias of one (a `connection_account` mapped `existing`). A
-  new sibling account that only inherits its group's coverage passes to the soft-duplicate review,
-  because the earlier import did not contain that account's transactions.
-- **A connection's own coverage is excluded when that connection is ingesting.** A sync delta inside
-  its own covered range is a late-posting charge; the claim was "everything the provider has told us is
-  here", not "nothing more will arrive". Coverage from other sources applies to a sync unchanged.
+- **A source's name is unique** after trimming and ignoring case.
+- **`header_fingerprint` is the column layout of the last file imported through the source**, and a file with the same
+  layout is matched to it. An import that takes at least one row rewrites it, so a column the vendor adds is learned
+  once. An import whose every row was refused does not, since it does not show that the mapping reads the layout. A
+  source with no layout yet is matched by `filename_pattern`. PayPal is recognized by its content instead, since one PayPal source
+  takes two file layouts.
+- **`column_map` holds more than the columns.** It is JSON, and also holds the category choices for the file's labels,
+  the source's [rule suggestion](#rule-suggestions) review, and the account map: for each value in the file's account
+  column, the account it goes to or that it is skipped. An import saves the map and the data source editor changes it. A
+  watched folder can use only values that have an answer there.
+- **`amount_convention` says where the direction of an amount is**: in its sign (`single_signed`), in separate debit
+  and credit columns (`two_column`), or in a direction column (`single_unsigned`). See
+  [Amount and sign](#amount-and-sign).
+- **`enrich_from_source` adds the detail of a refused duplicate to the transaction it matched**, without asking. It is
+  for a source trusted to describe a charge better than the one that arrived first, and each addition can be undone
+  from the duplicate report.
+
+### Categorization at import
+
+The first of these that applies sets the category:
+
+1. **The category the user chose for the file's label** while setting up the import. It counts as a manual edit.
+2. **A rule.** The file's label then creates no category, which would be left empty.
+3. **The file's label**, if the batch uses the file's categories.
+4. Otherwise the row is uncategorized.
+
+- **The order in which a rule and a file arrive never decides the result.** File categories are a starting point for
+  rows the rules have not claimed, so turning them on or off for a batch later follows the same order, as does every
+  later pass (see [How an existing transaction's category can change](#how-an-existing-transactions-category-can-change)).
+- **`use_imported_categories` is set on the source and again on each batch.** It can be limited to some owners or, for
+  an account with no owner yet, to that account. A user preference sets how a new source starts.
+- **A label matches a category and never a group.** With no match, the category is created under `Unassigned`.
+- **A label whose category was deleted creates nothing** and leaves the row uncategorized, so that a deletion holds
+  when the file is imported again. One that was only set aside is still used.
+- **Labels that mean uncategorized**, such as `Unassigned`, create no category.
+- **`imported_category` keeps the label**, whichever category wins.
+- **`category.import_source_batch_id` is the batch that created a category**, kept only while no other batch uses it,
+  so that undoing the batch can remove it.
+
+## Duplicate detection
+
+The same charge often arrives more than once: a file is exported again with an overlapping range, or two sources
+describe one account. Detection happens in two places, and which one catches a row decides what the user sees:
+
+- **While importing**, a row that is certainly held already is **refused**. It never enters the ledger.
+- **After importing**, a row that may be a copy of one from another source is **flagged** and stays in the ledger
+  until someone decides ([Soft duplicates](#soft-duplicates)).
+
+Refusing a real transaction is the worse mistake, because nothing in the ledger shows that it is missing. A
+match on a looser date or wording flags and does not refuse.
+
+All of it is in `backend/services/duplicate_detection.py`, whose docstring has the order of the rules. A file import
+and a sync run the same rules.
+
+### What refuses a row
+
+Only transactions held before the import count. **Repeated rows within one file are all imported**, since a source
+does not list one charge twice.
+
+- **The source's own id** is tried first (see [source_transaction_id](#source_transaction_id)).
+- **Coverage**: the date is in a range that an earlier import covered for the same source account.
+- **An identical row**: the same date, amount and payee.
+- **The trailing days** of an earlier import, matched one-to-one (see [The terminal window](#the-terminal-window)).
+- **Similar text** with the same date and amount.
+
+When several apply, the report gives coverage as the reason, so that a file imported again reads as one story.
+
+**An account's name in a file identifies it only within limits.** Two banks can each export a "Checking". A
+matching name means the same source account only within one data source, or where both were filed on the same account
+or [linked group](#accounts).
+
+**A sibling's history does not refuse a row.** Accounts in one group can be different real accounts:
+
+- Coverage from another source counts only if it was claimed for the receiving account itself.
+- Trailing days and similar text reach the rest of the group only once the receiving account holds transactions, or
+  when a connection's account was mapped onto it.
+- An identical row elsewhere in the group refuses only when the import created the account in that group, or a
+  connection's account was mapped to it. Otherwise it is imported and flagged.
+
+**A named payment on a covered date is imported when nothing in the ledger matches it.** The earlier import never
+saw it: a payment made from a wallet's balance reaches no bank. A row with no name is refused on coverage alone.
+
+**A connection's own coverage never refuses its rows.** A late charge inside the range is new, because the claim is
+"everything the provider has reported is here", not "nothing more will arrive".
+
+**Either of a row's two [dates](#dates) can match**, here and in the comparison after an import. Only an identical row
+is found by `date` alone.
+
+**Two different check numbers are two checks**, however alike the rows are.
+
+**A verdict lasts as long as what it rests on.** When the import a row was refused against leaves the ledger, the
+row is judged again, and imported if nothing else accounts for it.
+
+### The duplicate report
+
+A row of `import_batch_duplicate` is one refused row of a batch. The transaction it would have been is nowhere else,
+so *Import anyway* and a new judgement both work from this record. Backed up.
+
+- **`values_json`** is the row as the file had it, and **`txn_payload_json`** the transaction it would have become.
+- **`matched_transaction_json`** is what it matched: one transaction, or for a coverage refusal the range and the
+  candidates found in it.
+- **`review_substate`** is set when the refusal is worth checking: nothing was found on the covered date
+  (`no_match`), the match is days away (`matched_near_date`), or another row was given that transaction
+  (`contested`). NULL means settled, not unclassified.
+- **`reviewed_at`** is when someone marked it as reviewed, and does not change the sub-state.
+- **`enriched_*`** record the detail the refused row added to its match, which is how it is undone. NULL means it
+  added nothing.
+
+**A report gives each existing transaction to one row** (`services/duplicate_pairing.py`). More rows than
+transactions can mean that a real one was refused, so a row left over asks for review. This never changes what was
+refused.
+
+### Restatements of an earlier import
+
+A source exported again repeats rows it has already sent. Such a row is a **restatement**: it is counted in
+`ignored_count` and leaves no report record, because the transaction in the ledger is the record.
+
+A row is one only when there is nothing to ask about it:
+
+- it was refused by the same source account's own coverage, or its id matches a held row with an equal amount
+- it has no `review_substate`
+- it added no detail to its match, since that record is needed to undo it
+
+### source_transaction_id
+
+`txn.source_transaction_id` is the id a file gave the row. NULL means the file had none. It is not unique, and
+means something only within the data source that issued it, which is the source of the row's batch
+(`services/source_transaction_ids.py`).
+
+- **The same id is the same transaction**, whatever else differs. An equal amount is a restatement, a different
+  amount corrects the held row in place, and a pending row settles in place. Where several held rows share the id and
+  none has the amount, nothing is changed and the report shows it.
+- **Different ids from one source are two transactions**, however alike they look.
+- **A row without an id never clears one**, so files with and without the column can be imported in any order. A held
+  row with no id takes the one on the row that matches it.
+- **A source's id also applies to a row that came from elsewhere**, once the source has clearly repeated that row
+  and been refused. It can then confirm the row, and never correct it: another source wrote the amount, so a
+  difference goes to the report.
+- **Only PayPal's ids can rule out a row from another source** (`REFUTES_RESTATED_SOURCE_KINDS`). PayPal keeps one
+  id through every status. Another source might give one transaction a second id, and ruling it out would import a
+  copy.
+
+### Coverage
+
+Coverage is the range of dates for which a source has reported everything it had. **Never claim more than was
+received**: a range nobody fetched refuses real transactions.
+
+- **A file claims a range for each account in it**, on `import_batch_account`.
+- **A connection claims one range for each account**, on `connection_account`, and none on its import cards. One
+  sync brings scattered changes and not a range, so only the whole run of syncs can make the claim
+  ([History and coverage](#history-and-coverage)).
+
+A row of `import_batch_account` is one source account in one batch. Backed up with the batch.
+
+- **`csv_value`** is the name the source used for the account, empty for a file that names none.
+- **`account_id`** is where its rows were filed. Moving the transactions later does not change it. NULL means they
+  were not imported or the account is gone.
+- **`was_skipped`** marks an account whose rows were left out, which covers nothing.
+- **`terminal_date`** is the newest date on any dated row of the account, including rows that were left out, because
+  the source had reached that date. NULL on a sync card, as are both coverage dates.
+
+### The terminal window
+
+The last days of an export are incomplete, because most sources lag the bank. Those days are left out of coverage,
+and their rows are matched one-to-one against what is held.
+
+- **`terminal_window_days` is how many days that is**, set on a data source and on each connection account. `1` suits
+  a source that publishes its own records and has no lag.
+- **The default is wide on purpose** (`DEFAULT_TERMINAL_WINDOW_DAYS`). Too narrow refuses real transactions, and
+  too wide only means that more rows are matched one by one.
+- **An import that is all trailing days covers nothing**, and its rows are still matched.
+
+**A changed amount in these days is a correction**, such as a restaurant tip. When one row and one held transaction
+of the same source account are left over with the same date and description, the held one takes the new amount and
+keeps the user's edits. It stays in its original batch, so undoing the later import does not restore the old amount.
 
 ### Soft duplicates
 
-After a batch finalizes, and after each sync writes to its card, `mark_import_suspects` compares every
-new row against existing rows from a **different source**: same amount, matching source text, dates
-within `CROSS_ACCOUNT_DATE_WINDOW_DAYS`. A match is flagged through the `suspect_duplicate_*` columns,
-never blocked.
+After an import or a sync, each new row is compared with the ledger for the same amount, similar text and a date
+within `CROSS_ACCOUNT_DATE_WINDOW_DAYS`. The window is wide because two sources date one charge differently, and the
+text is what tells a copy from a coincidence. The flag and its resolutions are described in
+[A possible duplicate](#a-possible-duplicate).
 
-- **The gate is differing origin**: a different connection, or a different file when neither row came
-  from a connection. Landing on different accounts also suffices. One source does not report a charge
-  twice, so two rows from one source are a real repeat. A sync card loses its connection when the connection is removed,
-  so the rows of a removed connection count as one source per account (`origin_sql`).
-- **A hand-entered row has no origin** and never pairs within its own account.
-- **Same-batch rows on different accounts are distinct**; the file's account column says so.
-- **Text is the union of each row's captured texts** (`source_match_texts`): `merchant_name`,
-  `raw_name`, and the descriptive evidence fields. `display_name` is left out, so a rename neither hides
-  nor creates a match.
-- **Tiers.** Identical text (after the comparison's normalization) is `cross_account`; a character
-  similarity at or above `CROSS_ACCOUNT_FUZZY_RATIO` is `cross_account_fuzzy`; at least
-  `_WEAK_SHARED_TOKEN_FLOOR` shared distinctive tokens is `cross_account_weak`.
-- **When both rows carry precise text** (`raw_name` or a descriptive evidence field), the tier is
-  decided on that text and the cleaned payee name alone can reach no higher than weak
-  (`row_match_texts`). A chain cleans every branch to one merchant string.
-- **A differing explicit check number vetoes a match.**
-- **Matching is one-to-one**: each new row takes at most one existing row and each existing row at most
-  one new row, strongest text then closest date first. A purchase that repeats every few days would
-  otherwise have several new rows claim one existing charge.
-- **A row has at most one copy from each other source** (`claimed_origins`), across sweeps as well as
-  within one: an existing row already flagged with a copy from the new row's source, open or confirmed,
-  is taken. A sync sweeps its card in parts, so without this two of its repeats could claim one existing
-  charge in two calls.
-- **Skipped**: pairs in `suspect_pair_distinct`, account pairs in `account_pair_distinct`, rows that
-  already carry a suspect pointer, and rows the source gave different ids.
-- **Never paired** (`_never_duplicates`, in both this sweep and the existing-versus-existing scan):
-  - rows on accounts whose effective types cannot name one real account (`account_types_can_match`). A
-    same-amount match between a card and a checking or PayPal account is two sides of one movement.
-    Deposit-like types (`depository`, `savings`, `p2p`, `paypal`) count as one, because a wallet sits as
-    `depository` until it is typed and a savings account can arrive typed `depository`. `other` and a
-    missing type match anything.
-  - rows linked as a [wallet funding pair](#wallet-funding-pairs).
-  - charges of two different [Amazon orders](#amazon-orders): two orders paid, so two payments, however
-    the orders were paired with them. Two charges of one order are still compared, since two copies of a
-    charge can add up to the order's total and be accepted as its split shipments. Linking a charge clears
-    a flag already raised against another order's charge (`clear_flags_between_amazon_orders`), because
-    the sweep runs before the order matching.
-  - two different Amazon orders, by the order id an orders import keeps in each order's evidence
-    (`amazon_order_of_order_row`). One order imported twice is still compared.
-  - rows a PayPal source holds different transaction ids for, its own or ones it restated
-    (`refuting_ids_by_txn`; see [source_transaction_id](#source_transaction_id)).
-- The window is wide because two sources date a charge on different bases; the text comparison is what
-  rejects coincidences inside it.
+- **Two rows from one source are never a pair.** A source does not report a charge twice, so they are a real repeat.
+  Rows on two accounts of one file are distinct too. A hand-entered row has no source, and is compared only with
+  rows on other accounts.
+- **The comparison uses what the sources wrote and never `display_name`**, so a rename neither hides nor creates a
+  match. A cleaned-up payee name alone gives the weakest match, because every branch of a chain has the same one.
+- **Each row is paired once.** A new row takes one held row, and a held row takes one copy from each other source.
+  Without this, a purchase that repeats every few days would pair several times.
 
-`promote_in_group_suspects_to_confirmed` runs at import finalize, after a sync, and on an account merge.
-It confirms exact matches whose two sides share a group (`auto_merge`) or an account
-(`auto_cross_source`), so import order and merge order give the same result. An exact match among
-repeats of one purchase stays for review (`_ambiguous_among_repeats`): when another row of the same
-amount and related text lies in the group within the window, only a same-day pair with no such row on
-its date is confirmed, because the date is then the only evidence. A posted suspect of a
-pending row is confirmed the other way round: the pending copy is trashed pointing at the posted one,
-which takes over the pending row's manual category, name, notes and tags (`carry_user_edits`). A pending
-row holding a split or a link stays the survivor, since neither moves. A flag whose target has since
-left the ledger is never confirmed, since that would trash the charge's only live copy; it stays for
-review.
+**Some pairs are never duplicates** (`_never_duplicates`):
 
-An account merge also runs `scan_scope_for_cross_account_duplicates` over the group first, because
-import-time detection compares only incoming rows against existing ones. A single account is a valid
-scope. The canonical row is the reviewed one over a `needs_review` one, then the earliest import, then
-the id; a row already carrying a suspect pointer is never canonical.
+- rows on accounts of types that cannot be one real account, such as a card and a checking account: a match there is
+  two sides of one movement
+- a [wallet funding pair](#wallet-funding-pairs)
+- charges of two different [Amazon orders](#amazon-orders), or two different orders. Two charges of one order are
+  compared, since a copy can add up to the order's total and look like a split shipment
+- rows that their source, or PayPal, gave different ids
+- a pair the user kept, or two accounts the user said are different
 
-**A matcher change re-examines stored rows once.** `DUPLICATE_DETECTION_VERSION` is bumped with any
-change that could alter a verdict on stored rows. App load compares it with a `db_meta` stamp and runs
-the existing-versus-existing scan over every account (`maybe_rescan_for_detection_change`). A missing
-stamp reads as "never examined", so **`init_db` stamps a fresh database** (`stamp_detection_version`):
-one holds no stored rows, and without it every first app load opened a write transaction to reach that
-conclusion. The stamp is the version and not a "done" flag, so a later bump still re-examines
-everything; an upgraded database is deliberately left unstamped, because it has rows that predate the
-stamp.
-`rescan_until_settled` loops to a fixed cap, because each row takes one partner per pass. It is not the
-schema version: a threshold change needs no migration. A flag already raised keeps its tier. Before the
-scan, `retire_flags_no_longer_raised` clears the unresolved flags the current rules would never raise,
-because the scan only adds flags. That includes a second open copy from one source of the same row; the
-copy with the strongest text and then the nearest date keeps the flag, and the scan then pairs the others
-with their own twins.
+**An identical match is confirmed without asking** when both rows are on one account or in one group. This also
+happens when accounts are merged, so the order of importing and merging does not matter.
+
+- **It is left for review among repeats of one purchase**, where only the date tells them apart, unless the two rows
+  are on the same day and no other is.
+- **The posted copy stays** when the other is pending, and takes over the user's edits. A pending row with a split or
+  a link stays instead, because those cannot move.
+- **A flag whose match has left the ledger is never confirmed.** It would remove the only copy.
+
+**A change to the matching rules applies to transactions already held.** Raise `DUPLICATE_DETECTION_VERSION` with any
+change that could alter a flag, and every ledger is compared again once.
+
+### Pairs kept apart
+
+A row of `suspect_pair_distinct` is two transactions the user kept as different charges, and a row of
+`account_pair_distinct` is two accounts the user said are different. Both are the source of truth for that decision,
+and are backed up.
+
+- **A pair is stored once**, lower id first, so a query has to order its ids the same way.
+- **`flagged_txn_id` and `reason`** are the flag as it was, so that undoing the decision can restore it. NULL means
+  there is no flag to restore.
+
+**Many flags between two accounts are one question: are these the same real account?** It is asked when an account
+is mapped and in the duplicate report, and never inferred.
+
+- **Different** clears every open flag between the two and stops new ones.
+- **Same** merges them, and confirms only the identical matches. Similar rows inside one account may be two real
+  transactions.
+- **Undoing *different* turns the comparison back on** and leaves decisions about single rows as they are.
+- **An account is never paired with itself**, which would switch detection off for it.
 
 ### Checks owed to new rows
 
-Some checks run after an ingest commits and look only at the rows it brought, including the soft-duplicate
-sweep and the link from a new charge to its Amazon order. No later ingest goes over those rows again, so a
-check that failed without a record would never be made.
+Some checks run after an ingest commits and look only at the rows it brought, including the soft-duplicate comparison
+and the link from a new charge to its Amazon order. No later ingest goes over those rows again, so a check that failed
+without a record would never be made.
 
-- **The ingest records each check it owes in its own transaction** (`ingest_followup_owed`,
-  `services/ingest_followups.py`). The record is deleted in the transaction of the check that settles it, so a
-  failed check, or a process that stopped first, leaves it standing.
-- **The ingest settles its own checks at once.** One still owed after that is retried when the app loads.
+A row of `ingest_followup_owed` is one such check still to be made (`services/ingest_followups.py`).
+
+- **The ingest records each check it owes in its own transaction**, and the check deletes the record in the
+  transaction that settles it. A failed check, or a process that stopped first, leaves it standing.
+- **The ingest settles its own checks at once.** App load retries one that is still owed after a short wait
+  (`OVERDUE_MINUTES`), which leaves alone an ingest that is still working.
 - **A check has to be safe to run twice on the same rows**, since two settles can overlap.
-- **A check that goes over the whole ledger owes nothing**, because the next ingest runs it again. Refund and
-  wallet pairing are examples.
+- **A check that goes over the whole ledger owes nothing**, because the next ingest runs it again.
 
-A backup does not carry the checks owed, and replacing the ledger clears them.
+A backup does not carry these, and replacing the ledger clears them.
 
 ### Evidence field roles
 
-Each `import_evidence_json.extra_text_fields` entry is **descriptive** (free text that names the
-charge), **categorical** (a small repeated vocabulary, or a structured datum such as a date, a check
-number or an opaque id) or **linked** (text copied from another row linked to this one). Only
-descriptive fields feed duplicate text matching, through `evidence_field_feeds_text_match`
-(`backend/services/import_evidence.py`). Rules with `match_source_text` and the ledger search read all
-three.
+Each entry in `import_evidence_json.extra_text_fields` has a role, and **only descriptive text is compared for
+duplicates**. A value that unrelated rows share would otherwise count as identical text, which is confirmed without
+asking.
 
-- Only `categorical` and `linked` are stamped; an unmarked field is descriptive.
-- A linked field is not the row's own source text, so it never travels in a duplicate enrichment.
-- CSV import infers the role from the column's cardinality across the file.
-- `build_sync_evidence` stamps each field by declaration, which leaves `Counterparty` as the only
-  sync-captured extra that takes part.
+- **descriptive**: free text that names the charge. An entry with no role is descriptive.
+- **categorical**: a repeated label, or a date, check number or id.
+- **linked**: copied from another row linked to this one. It is not this row's own text, so it is never added to
+  another transaction either.
 
-A categorical value two unrelated rows share would otherwise match as identical text, which is the
-auto-confirming tier.
+Rules and search read all three. How a new source assigns them is in `building-a-connector.md` → *Adding a file
+importer*.
 
-### Are these two accounts the same account?
-
-A set of cross-account flags between one pair of accounts is one question. It is asked at mapping time
-(the "Possible duplicate account?" chooser, where *Keep separate* passes `distinct_from_account_id`)
-and in the duplicate report (`unresolved_account_pairs`, with `can_merge` decided server-side). The
-report does not ask it about two accounts already in one group; their flags stay as row-level review.
-
-- **Different accounts** (`record_account_pair_distinct`) clears every unresolved flag between the pair,
-  whatever its tier, because the assertion also suppresses future detection.
-- **Same account** (a merge) auto-confirms only exact matches. A near-miss inside one account may be two
-  real transactions.
-- A pair of an account with itself is refused; it would switch detection off for that account.
-
-Assertions are listed and reversible (`GET` / `POST` / `DELETE /accounts/distinct-pairs`). Forgetting
-one re-enables checking and does not revisit row decisions.
-
-### Data problems
-
-A source sometimes sends wrong data: an extra copy of a deposit with a garbled amount, a charge dated the
-wrong day. A **data problem** tracks such rows until the source is right
-(`services/data_problems.py`). `data_problem` is the problem, `data_problem_txn` its transactions, and
-`data_problem_mark` what outlives it.
-
-- **Flag, never block or correct.** A garbled copy can look like a genuine charge, so the row stays in the
-  ledger and its totals until the user removes it.
-- **The source saying it is fixed is not the fix.** Only a check against its data marks a problem fixed.
-- **Evidence is the source's own record**, the provider's response or the file's line, never Luma's stored
-  row, which could be wrong through a fault of Luma's.
-
-**What is recognized.** A live, posted row is a suspect when another row of the same source, on the same
-account and posting date with the same description, has an amount the suspect's whole-number amount could be
-a garbling of: the same amount without its cents, or one at least `FAR_TOO_LARGE` times smaller.
-Descriptions compare by their words, without month names, numbers and short words, because a copy can carry
-its date in front. The row beside it may be in the trash, since the real copy may have been set aside as a
-duplicate. A row is checked when it first enters the ledger, which for one held back as a duplicate is when it
-is let in. *Import anyway* is the exception, because the user has looked at the row and chosen it. Rows already
-held when the feature arrived are checked once, and only a connection's: a file's look-alikes are nearly all
-genuine, and years of them at once would bury the real ones.
-
-**Wrong dates and amounts** are added by hand, with the right value. An extra copy the check misses is added
-the same way. A connection's rows can also be named by the provider's id, several at once or none, which
-reaches one set aside as a duplicate, in no list to click.
-
-**Status** is `found`, `reported`, `claimed_fixed` (the source says so) or `fixed` (a check says so).
-
-- New suspects join their source's open `found` problem, so several make one report.
-- **A report on some of a problem's suspects splits them off** into a problem of their own, with the statement
-  lines that state their amounts, because each report has its own ticket, answer and fix. The rest keep the
-  original problem. `ticket` is what the source calls the report. `reported_at` is a day alone when the user
-  gave it, for a report sent outside Luma.
-- A check that finds the data still wrong returns `claimed_fixed` to `reported` and sets `still_wrong_at`,
-  which Tasks shows.
-- **Closing deletes the problem, its evidence and the report text.** Nothing closes by itself.
-
-**A mark is all that remains.** `settled` (called fine, or closed while still in the ledger) stops a row from
-being listed again. `keep_out` is set when a suspect is removed: a sync that receives that row again skips it
-(`skipped_bad_copy`) while its amount, posting date and description are unchanged, so emptying the Trash does
-not let it back, and a corrected version does come in. Restoring the row from the Trash clears its mark, and
-the next check asks again.
-
-**Checking a connection** asks the provider for one account's records over the dates involved, including the
-expected ones, through `ProviderAdapter.fetch_records`. It does not depend on the sync's position and changes
-nothing in the ledger. The first check stores the original record. It runs after a sync, while the vault is
-open, at most once per `CHECK_INTERVAL_HOURS` for a problem, and on request.
-
-| The provider's answer | Result |
-| --- | --- |
-| sent, same values | `unchanged` |
-| sent, with the expected value | `fixed` |
-| sent, with other values | `changed` |
-| not sent, but an identical record has an id the ledger does not hold | `unchanged`, under the new id |
-| not sent, though the listing is whole and another row of that day is | an extra copy is `fixed`; another kind is `gone` |
-| anything else | `unknown` |
-
-The other row has to be there for an absence to count, because a provider that stops returning old dates
-would otherwise look like one that fixed them.
-
-**A correction reaches the ledger only when asked.** A sync ignores changes to a posted row of a provider
-with no change feed, so a checked row whose values moved offers *Update the transaction*, which writes the
-provider's values. An amount is refused on a split or reimbursable row, whose parts rest on it.
-
-**A file's problem cannot be checked**, since there is nothing to ask again. It carries the line from the
-file, kept when the import finds the row, and is closed by hand. So is one whose connection was removed.
-
-**The account's own statement is the independent proof.** It comes from whoever holds the account: a bank, a
-card company, or a payment service such as PayPal. Its text is read in memory, the lines that name an amount in
-the problem are offered, and only the lines chosen are kept, never the file.
-
-A problem names transactions by id with no foreign key, because it outlives the row it is about. A `found`
-suspect whose row left the ledger without being removed here (an undone import) is dropped.
+## Syncs
 
 ### external_transaction_id
 
@@ -1489,43 +1557,23 @@ because SimpleFIN ids are unique only within an account. A new adapter namespace
 provider's guarantee is per account. A regression shows as `added == skipped` with one account empty
 (`test_two_accounts_issuing_the_same_transaction_ids_both_import`).
 
-### source_transaction_id
+### History and coverage
 
-`txn.source_transaction_id` is the id a file source gave a row (`column_map.transaction_id`; a
-recognized PayPal file reads `Transaction ID` regardless). It is not unique and is matched only against
-the importing source's rows (`import_batch.profile_id`), and against the rows of other origins that source
-has restated. The scope is read through the batch, so it follows a file whose batch is assigned to another
-source. The mechanism is `services/source_transaction_ids.py`.
-
-- **A row's stored id was issued by the source of the batch it belongs to.** The pending-to-posted
-  conversion, which re-homes a row, gives it the incoming id or keeps only an id the same source issued.
-- **A row another origin brought in holds the id of a file row rejected as its duplicate.** The file row
-  restated that transaction, so the source has named it. The holding is read from the source's duplicate
-  records (`restated_source_ids`), not stored on the row, so it keeps the batch-derived scope and goes with
-  the record on Undo, Import anyway or a re-judgement. A record holds an id for its match only where it
-  names one row plainly (`restated_transaction`): a single-row match, or a coverage reject that pairing
-  gave one same-account transaction, not tied or contested and not asking for review unless reviewed. A
-  synced wallet row then answers a later file's row that carries its id and none of its wording, as a
-  wallet's nameless withdrawal does.
-- **Such a row answers only an equal amount, as a restatement.** The source never wrote it, so a
-  different amount is a disagreement between sources for the duplicate report.
-- **A different id refutes it only for PayPal** (`REFUTES_RESTATED_SOURCE_KINDS`), at import and in both
-  sweeps. A PayPal id names one record through every status it passes through, and the records that move
-  no money (authorizations and holds, which the payment they become records under its own id) are left out
-  at import ([PayPal source recognition](#paypal-source-recognition)). A source not known to keep to both
-  could give one transaction a second id on a row the ladder would have recognized, so for it a row of
-  another origin is only confirmed by an id.
-- **The id rung runs ahead of the ladder.** A row whose id the source already holds is that
-  transaction: an equal amount restates (`ignored_count`), a held pending row converts in place, and a
-  changed amount corrects the held row in place (`updated_count`).
-- **Different ids refute a pairing.** A held row the source gave a different id is withheld from every
-  rung, tier and sweep that would name it (`refuted` on `evaluate_duplicate`). A counterpart on another
-  account is not refuted; it is a different record.
-- **An id-less row takes an id when the ladder pairs it one-to-one with an incoming row of the same
-  source.** A row with no id never clears or rewrites one, so files with and without the column can be
-  imported in any order.
-- The scope is the data source, so files from one provider split across two sources share no ids.
-  Assigning one source's batches to the other brings them into one scope.
+- A range pull (initial backfill, *Fetch more history*) sets or extends `coverage_start_date`; a delta
+  advances `coverage_through_date`; a failed sync advances nothing; a cursor reset clears both.
+- **The trailing edge moves only to a date that was fetched.** A walking adapter reports how far it
+  fetched (`covered_through`, and an account's own `through`), and `coverage_through_date` moves forward
+  to that and never back. A sync that paused before fetching the recent window leaves it where it was.
+- **A range pull claims what it reached, per account.** The adapter reports `account_coverage`. The
+  caller falls back to the requested depth only for an adapter that keeps no per-account coverage (a
+  cursor provider). A walking adapter that reports an empty set reached nothing new.
+- **A mapped account with no `coverage_start_date` joined after the history was fetched**, and the next
+  history pull picks it up. `skip` accounts are excluded.
+- **`history_complete`** means the account's history ran out, which coverage cannot say, and only it may
+  stop a deeper request. `history_empty_streak` persists the two-empty-windows count across a paused
+  walk. Both are per account. A new row starts at `0`.
+- **A walking adapter's windows abut**, and only the window holding the pull's newest bound closes at
+  the end of the day, since nothing else covers the rest of today.
 
 ### Sync state on a connection
 
@@ -1660,260 +1708,80 @@ connection's `provider` key so a card still names its provider after the connect
 - No coverage columns are written.
 - A mapped account that received nothing has no row.
 
-**A card's counts stay consistent after rows leave the ledger.** A hard delete of imported rows goes
-through `delete_transactions` (`services/import_batch_totals.py`), which decrements the per-account
-entry that counted each row (found by the source label in the row's evidence, not its current account)
-and re-derives the batch columns and summary figures (`refresh_batch_totals`). An entry is decremented
-and never removed, since it carries the coverage claim.
+## Data problems
 
-### Coverage has two shapes
+A source sometimes sends wrong data: an extra copy of a deposit with a garbled amount, a charge dated the
+wrong day. A **data problem** tracks such rows until the source is right
+(`services/data_problems.py`). `data_problem` is the problem, `data_problem_txn` its transactions, and
+`data_problem_mark` what outlives it.
 
-- **A file** stores its trusted window and terminal date per source account label on
-  `import_batch_account`. The terminal date is the newest date on any dated row in the file, including
-  rows the import leaves out (a refused currency, a $0 placeholder, a skipped account): the source reached
-  that date whether or not the row is imported.
-- **A connection** stores `coverage_start_date` / `coverage_through_date` on `connection_account`. A
-  cursor delta is a set of rows, not a date range, so only the chain of cursor plus
-  `initial_sync_complete` can carry a claim.
+- **Flag, never block or correct.** A garbled copy can look like a genuine charge, so the row stays in the
+  ledger and its totals until the user removes it.
+- **The source saying it is fixed is not the fix.** Only a check against its data marks a problem fixed.
+- **Evidence is the source's own record**, the provider's response or the file's line, never Luma's stored
+  row, which could be wrong through a fault of Luma's.
 
-`build_dedupe_context` reads the union of both.
+**What is recognized.** A live, posted row is a suspect when another row of the same source, on the same
+account and posting date with the same description, has an amount the suspect's whole-number amount could be
+a garbling of: the same amount without its cents, or one at least `FAR_TOO_LARGE` times smaller.
+Descriptions compare by their words, without month names, numbers and short words, because a copy can carry
+its date in front. The row beside it may be in the trash, since the real copy may have been set aside as a
+duplicate. A row is checked when it first enters the ledger, which for one held back as a duplicate is when it
+is let in. *Import anyway* is the exception, because the user has looked at the row and chosen it. Rows already
+held when the feature arrived are checked once, and only a connection's: a file's look-alikes are nearly all
+genuine, and years of them at once would bury the real ones.
 
-- A range pull (initial backfill, *Fetch more history*) sets or extends `coverage_start_date`; a delta
-  advances `coverage_through_date`; a failed sync advances nothing; a cursor reset clears both.
-- **The trailing edge moves only to a date that was fetched.** A walking adapter reports how far it
-  fetched (`covered_through`, and an account's own `through`), and `coverage_through_date` moves forward
-  to that and never back. A sync that paused before fetching the recent window leaves it where it was.
-- **A range pull claims what it reached, per account.** The adapter reports `account_coverage`. The
-  caller falls back to the requested depth only for an adapter that keeps no per-account coverage (a
-  cursor provider). A walking adapter that reports an empty set reached nothing new. An overstated
-  claim makes the ladder hard-reject real transactions.
-- **A mapped account with no `coverage_start_date` joined after the history was fetched**, and the next
-  history pull picks it up. `skip` accounts are excluded.
-- **`history_complete`** means the account's history ran out, which coverage cannot say, and only it may
-  stop a deeper request. `history_empty_streak` persists the two-empty-windows count across a paused
-  walk. Both are per account. A new row starts at `0`.
-- **A walking adapter's windows abut**, and only the window holding the pull's newest bound closes at
-  the end of the day, since nothing else covers the rest of today.
+**Wrong dates and amounts** are added by hand, with the right value. An extra copy the check misses is added
+the same way. A connection's rows can also be named by the provider's id, several at once or none, which
+reaches one set aside as a duplicate, in no list to click.
 
-### The terminal window
+**Status** is `found`, `reported`, `claimed_fixed` (the source says so) or `fixed` (a check says so).
 
-Coverage stops short of a source's last date, and the excluded days are reconciled one-to-one (Rule 5)
-instead of rejected as covered, because most sources lag what they describe: an aggregator is waiting
-on the bank.
+- New suspects join their source's open `found` problem, so several make one report.
+- **A report on some of a problem's suspects splits them off** into a problem of their own, with the statement
+  lines that state their amounts, because each report has its own ticket, answer and fix. The rest keep the
+  original problem. `ticket` is what the source calls the report. `reported_at` is a day alone when the user
+  gave it, for a report sent outside Luma.
+- A check that finds the data still wrong returns `claimed_fixed` to `reported` and sets `still_wrong_at`,
+  which Tasks shows.
+- **Closing deletes the problem, its evidence and the report text.** Nothing closes by itself.
 
-- The covered range ends at the last date the source carries that is before
-  `terminal_date - (terminal_window_days - 1)`.
-- The setting is `csv_import_profile.terminal_window_days` for a file source and
-  `connection_account.terminal_window_days` for a connection. The default is
-  `DEFAULT_TERMINAL_WINDOW_DAYS`; `1` is the setting for a first-party source with no lag.
-- The default is the wide one because the errors are not symmetric: too narrow rejects a real
-  transaction, too wide costs one more reconciliation pass that still catches duplicates.
-- A stated window below 1 clamps to 1; an absent or unreadable one takes the default.
-- An upgraded database keeps `DEFAULT 1` in the column's DDL, so every insert path states the column.
-- **A connection's candidate slots are derived from its own claim** (`coverage_through_date` and
-  `terminal_window_days`), and are registered before the coverage computation returns for a connection
-  whose range lies inside its own lag.
-- **A source that does not outrun its own lag covers nothing.** Its rows still reconcile one-to-one.
-- **A candidate is the row's own source's when it carries the row's non-empty label, or came from the
-  importing data source's earlier file on the receiving account** (`same_source_terminal_candidates`), as
-  for Rule 1. An empty label names no source account, so another file without an account column is
-  another source, reached only through the account scope and only when the receiving account has history
-  there. Read by label alone, every such file on every account was one source, and a same-amount row on
-  another account's terminal day was refused.
+**A mark is all that remains.** `settled` (called fine, or closed while still in the ledger) stops a row from
+being listed again. `keep_out` is set when a suspect is removed: a sync that receives that row again skips it
+(`skipped_bad_copy`) while its amount, posting date and description are unchanged, so emptying the Trash does
+not let it back, and a corrected version does come in. Restoring the row from the Trash clears its mark, and
+the next check asks again.
 
-**A revised amount is a correction** (`match_terminal_amount_revision`). Rule 5 pairs on exact hash,
-then on amount; a row whose amount moved matches neither. The `(source, date, descriptor)` group is
-reconciled as a set: equal amounts pair off first, and a lone leftover on each side is a revision. The
-held row is updated in place (amount and `content_hash`), so the user's edits stay. It is same-source
-only, by the reading above, and the row is not re-homed to the correcting batch, so undoing that import leaves the corrected
-amount.
+**Checking a connection** asks the provider for one account's records over the dates involved, including the
+expected ones, through `ProviderAdapter.fetch_records`. It does not depend on the sync's position and changes
+nothing in the ledger. The first check stores the original record. It runs after a sync, while the vault is
+open, at most once per `CHECK_INTERVAL_HOURS` for a problem, and on request.
 
-**Candidates shown for a coverage reject** (`_display_candidates`) are filtered after the verdict. A
-candidate with no textual agreement is kept only while no other candidate has any, and the list is
-ordered by tier and then date distance. A candidate carrying the row's own Amazon code (`amazon_charge_codes`)
-is shown alone, looked for across the whole date window even when a nearer same-amount row was found, and
-settles the row at any date distance. Codes choose among candidates only; a differing code refutes nothing.
-
-Both of the incoming row's dates are tried, and a candidate's day offset is from the nearer. Only the
-transaction date's search decides whether the row is rejected.
-
-**Within one report an existing transaction is given to one row** (`services/duplicate_pairing.py`), in a
-file's report and a sync card's alike, whenever its rows change. Amazon code first, then wording, then date,
-and what a row already names wins a tie. Verdicts do not change.
-
-- `matched.possible` keeps every match a row could have, so the pairing can be worked out again.
-- A row left over (`matched.contested`, sub-state `contested`) names the transaction it competes for and
-  asks for review, since more rows than transactions can mean a real one was rejected. A wordless guess at a
-  transaction another row matched in words names nothing instead.
-- A match one day's search would have stopped short of is used only when the nearer one is another row's.
-- A match that could equally have gone another way is `tied`, and enrichment leaves it alone.
-- A match on another account can explain several rows and takes no part.
-- A reviewed row naming one transaction is left as it was reviewed.
-- Reports hold no claim for rows pruned from them, so a row whose rival was pruned stays contested.
-
-**Enrichment refuses a row that states a different kind of transaction**
-(`import_enrichment._conflicting_kind`): when both sides carry a captured `Type` and the kinds differ,
-nothing is folded in.
-
-### One ledger currency
-
-`txn.amount` stores no denomination, so the ledger holds one currency, and which one is a setting:
-`ledger_currency` in `import_workflow_state` (shared, because everyone reads the same numbers), read
-through `services/ledger_currency.py`.
-
-- **The test is "does this match the ledger".** Nothing outside `ledger_currency.py` compares against
-  `DEFAULT_LEDGER_CURRENCY`.
-- **Changing it converts nothing.** `PUT /api/currency` answers 409
-  (`currency_change_needs_confirmation`) when the ledger holds transactions and the caller has not
-  confirmed.
-- **Adapters report mismatches at the level the provider states currency.** SimpleFIN states it per
-  account, so a mismatched account is dropped whole. Plaid states it per transaction, so rows are
-  filtered. Both report `unsupported_currency`, and `currency_scope` tells the sync layer which warning
-  is true.
-- **`connection_account.provider_currency`** is recorded at connect and refresh, before mapping. NULL
-  means not stated and is accepted. An account with a stated other currency is excluded from
-  `_build_account_targets`, since a target that can only be discarded would accumulate false coverage.
-  The warning is driven by the stored currency.
-- **A file states currency through an optional mapped column** (`column_map.currency`). A row naming
-  another currency is refused (`kind: "currency"`, `currency_rejected_count`); a blank cell is taken to
-  be the ledger's.
-
-### Data sources
-
-- A source's name is unique after trimming and case-folding.
-- A source stores a default `use_imported_categories`. Each batch stores the choice that file actually
-  used, with any owner or unassigned-account scope, because undo and review need the per-file decision.
-- **`header_fingerprint` is the layout of the last file imported through the source.** A file is matched
-  to a source by equality on it, so a completed import rewrites it (`run_import_parsed`); only a
-  completed import shows the mapping still reads the file. A recognized source (PayPal) is matched on
-  its kind and is excluded, since it serves two file shapes.
-- The value is `ParsedFile.fingerprint`, with blank header cells dropped, for every caller.
-- `column_map` also stores the per-value account map (`account_assignments`, `account_skips`,
-  `account_new`), written by `autoSaveProfile` after each import and edited in the data-source editor.
-  While the source has an account column, the editor saves only when every listed value is skipped or
-  has an account; it never adds a value. A `+New` row's account is created by the save
-  (`new_mapped_accounts`, through the import's `create_mapped_new_accounts`) and stored as an
-  assignment, so an editor save leaves no pending `account_new`. A name that already exists is
-  refused. Without an account column the map is written back as it was read.
-- A per-user preference seeds whether new imports use file categories (`all`, `none`, `per_source`). It
-  does not override a source's or a batch's setting.
-
-### Categorization at import
-
-Precedence is **mapping → rule → imported label → uncategorized**.
-
-- An explicit per-label mapping from the review screen wins.
-- A rule runs before the file's category. When a rule categorizes a row, the file label is not promoted
-  into a category for it.
-- The imported label is adopted, and its leaf created, only for rows nothing above claimed and only
-  when the batch uses imported categories. It is matched against **leaf** categories only.
-- A label matching an **inactive** leaf leaves the row uncategorized and creates nothing, which is what
-  makes a deletion hold across re-imports. A set-aside label is still used.
-- Labels that mean "uncategorized" (`Uncategorized`, `Unassigned` and similar) create no category.
-- `imported_category` keeps the raw label on the row whichever category wins.
-- A tag-only rule applies its tags and leaves the category to the label.
-
-The same precedence governs the per-batch toggle after import and every later pass, so the order in
-which a rule and a file arrived never decides the outcome. The flag is a bootstrap: file categories
-fill rows the user's rules have not claimed.
-
-A category created by a trusted batch keeps that batch's id while it is the category's only source, so
-undo can remove it.
-
-### Rule suggestions
-
-Suggestions are generated from transactions whose category came from the file
-(`category_source = 'import'`), plus manual rows that reinforce a category the file already showed for
-that merchant. A category seen only through manual edits originates none.
-
-When one merchant carries different imported categories, the rows form a **conflict set**. Two edits
-are available on its rows:
-
-- **Recategorize** (`PATCH /transactions/{id}/imported-category`) keeps `category_source = 'import'` and
-  rewrites `imported_category`, so the row keeps feeding suggestions and a trust-flag re-derivation
-  does not revert it.
-- **Preserve** writes `manual`, and the row leaves the suggestions.
-
-When owners file one merchant differently, each owner gets a suggestion limited to them. Shared's rows get one
-per account, limited to the account, since a rule cannot be limited to [Shared](#owners).
-
-Resolving a conflict set derives each member's disposition from its target category:
-
-| target | result |
+| The provider's answer | Result |
 | --- | --- |
-| the winner's category | reclaimed to `rule` by the accept's scoped preserve-manual apply |
-| another leaf, different from the row's imported category | `manual` at that leaf |
-| the row's own imported category | left `import` |
-| emptied | `cleared` |
+| sent, same values | `unchanged` |
+| sent, with the expected value | `fixed` |
+| sent, with other values | `changed` |
+| not sent, but an identical record has an id the ledger does not hold | `unchanged`, under the new id |
+| not sent, though the listing is whole and another row of that day is | an extra copy is `fixed`; another kind is `gone` |
+| anything else | `unknown` |
 
-With no winner, every member is settled to its target. Rejecting a suggestion
-(`settle_rejected_suggestion_rows`) uses the same three outcomes and spares rows already `manual`.
-Keeping a row as imported is not an override, so a later rule can still claim it.
+The other row has to be there for an absence to count, because a provider that stops returning old dates
+would otherwise look like one that fixed them.
 
-**Accepting** applies the rule to the suggestion's own `source_row_ids` with a preserve-manual apply.
-The accepted entry stores `rule_id`, `created_rule_id` when the review created the rule, and
-`accepted_prior_rows`. Only an accepted entry owns a rule, so moving it to any other status restores
-`accepted_prior_rows` and trashes the rule if the review created it.
+**A correction reaches the ledger only when asked.** A sync ignores changes to a posted row of a provider
+with no change feed, so a checked row whose values moved offers *Update the transaction*, which writes the
+provider's values. An amount is refused on a split or reimbursable row, whose parts rest on it.
 
-**Each review action is one transaction across rules, rows and review state**
-(`routers/import_export/rule_suggestion_actions.py`), and answers with an undo payload holding the prior
-review entries, the first-captured categorization of every row changed, and every rule created, edited
-or folded away, snapshotted whole with its recurring series and the transactions removed from it. Undo
-trashes a created rule. No route writes review state on its own; `record_rule_suggestion_review` runs
-inside an action's transaction.
+**A file's problem cannot be checked**, since there is nothing to ask again. It carries the line from the
+file, kept when the import finds the row, and is closed by hand. So is one whose connection was removed.
 
-**A partition record makes an entry own its rows.** Most pending entries are regenerated from live rows
-on every read. An entry with a `partition` record owns its `source_row_ids`, which are withheld from
-generation while it is pending.
+**The account's own statement is the independent proof.** It comes from whoever holds the account: a bank, a
+card company, or a payment service such as PayPal. Its text is read in memory, the lines that name an amount in
+the problem are offered, and only the lines chosen are kept, never the file.
 
-- **refined**: the matched subset of a card whose matcher was edited. A multi-member refined set's
-  `conflict_group_id` names the seed suggestion.
-- **remainder**: rows split away from another card. `origin_id` names the suggestion whose
-  re-refinement or return to pending discards it, and `split_root_id` the card it renders beside.
-
-A backup from before the records existed restores without them, and its pending refinements return to
-ordinary generation.
-
-| state | what owns the rows | rule | `source_row_ids` |
-| --- | --- | --- | --- |
-| pending, generated | nothing; rows stay `import` | none | recomputed every read |
-| pending, refined | the stored entry | none | rows the refined matcher matched |
-| pending, remainder | the stored entry | none | the leftover of a partial accept or a refinement |
-| accepted | the rule | `rule_id` | rows the accept applied to |
-| deferred (`skipped`) | unchanged | none | rows at deferral |
-| discarded | `import`, `manual` or `cleared` | none | rows settled; `review_action` records the transition |
-| trashed | review state only | untouched | kept for restore |
-
-- `review_group_id` groups one merchant's suggestions for display. It is derived on read
-  (`_assign_rule_suggestion_review_groups`) and not stored.
-- `latest_txn_date` is the newest date among a suggestion's rows. The look-back preference
-  (`ui.importRuleSuggestions.lookbackYears`) filters the view only; generation and the substance
-  threshold use full history.
-- **The owner filter is a lens over one generation.** Suggestions are always generated from every
-  owner's rows, because whether a merchant is split by owner is part of each suggestion's id, and the
-  stored decisions are keyed by that id. A filtered view shows the selected owner's own suggestions, and
-  global ones whose rows include theirs at their whole row count, since accepting a global suggestion
-  makes a rule for every owner's rows. Only the unfiltered view writes review state.
-- Clearing a settled pile stores its entries as one restorable set. Clear and restore change no rule
-  and no transaction.
-- **A hard-deleted transaction leaves every review that names it**, in the delete's own transaction
-  (`release_rule_suggestion_rows`, called by `delete_transactions`, `undo_batches` and the Amazon order
-  removal). An entry left with no rows goes, with its decision: its count, report and undo all read
-  those ids. A rule it created stays. Trashing a transaction is not a delete.
-
-### Rejected rows
-
-`import_batch_rejected_row` holds one row per refused line: the row as written plus the date,
-description and amount parsed so far. An uploaded file cannot be re-read, so the stored rows are the
-only answer to what a file left out.
-
-- Every kind of refusal is recorded, including rows for an account set to Skip. Duplicates are not;
-  they have their own table and report.
-- The record is capped at `MAX_STORED_REJECTED_ROWS` and filled by `REJECTED_ROW_KIND_PRIORITY`, in
-  which a parse failure outranks a skipped account.
-- Exact totals stay in `config_snapshot.import_summary`, and the report says when it holds fewer rows.
-- A suspected footer is one row naming the range.
-- No file path is stored. A watched source's directory belongs to the source, not the batch.
+A problem names transactions by id with no foreign key, because it outlives the row it is about. A `found`
+suspect whose row left the ledger without being removed here (an undone import) is dropped.
 
 ## Watched import folders
 
@@ -1926,8 +1794,8 @@ with nobody present (`routers/import_export/watch.py`). The result is an ordinar
   account value with no mapping, columns the source has not seen, or rows dated after their account closed (see
   [Closing an account](#closing-an-account)). An exact name match is not enough, since nobody is there to approve
   it. A blank account cell does not park the file: that row is refused and recorded.
-- **A source has to be proven before it runs alone.** A CSV source needs one completed import by hand, which shows
-  that its column mapping is right. A PayPal statement needs an earlier one for the same PayPal account, imported by
+- **A source has to be proven before it runs alone.** A CSV source needs one import by hand that took at least one
+  row, which shows that its column mapping is right. A PayPal statement needs an earlier one for the same PayPal account, imported by
   hand, because that import chose the account. An Amazon source needs none: it has no column mapping, and its
   account and cards are checked on every file.
 - **A file is tried again at every scan when its fix lies outside the file**: a parked file waits on the ledger, and
@@ -2604,10 +2472,10 @@ one facade.
 
 **The dividing line is per-person chrome versus shared data state.** `ui_preference` holds what may
 differ per person: columns, collapse and sort state, which dashboard view they prefer. State that
-describes the shared data lives in `import_workflow_state`, the workspace-wide store, because every
-user reads the same data and a restore into another profile would orphan a per-user copy. Examples of
-shared state: the category workspace draft (`system_category_workspace_draft`) and the ledger currency.
-Saved tag reports (`ui.dashboard.tagReports`) and saved filters (`ui.filterBar.savedFilters`) are per
+describes the shared data lives in `import_workflow_state`, the workspace-wide store with one JSON
+value per key, because every user reads the same data and a restore into another profile would orphan a
+per-user copy. Examples of shared state: the category workspace draft, the ledger currency, and the
+marker that the ledger holds demo data. Saved tag reports (`ui.dashboard.tagReports`) and saved filters (`ui.filterBar.savedFilters`) are per
 user: they are each person's own views of the data, not part of it.
 
 **How dates and numbers are written is per person; the currency is not.** The currency says what the
@@ -2974,9 +2842,6 @@ and owed decisions*.
 - **Document text beyond a PDF's text layer**: OCR, and itemized lines from a document. OCR is also the
   precondition for suggesting multi-payment purchases.
   → [`backlog/document-extraction.md`](backlog/document-extraction.md)
-- **A data source's account map cannot be viewed or edited.** It is stored in the source's `column_map`
-  as a side effect of importing, and a watched folder depends on it. Removing an account rewrites it.
-  No backlog item; this section owns it.
 - **Marketplace enrichment remainder**: AZAD ingestion ergonomics, re-deriving enrichment from stored
   raw values, the column-centric mapping rework, and hand-mapping an AZAD layout Luma cannot read.
   → [`backlog/amazon-paypal-improvements.md`](backlog/amazon-paypal-improvements.md)

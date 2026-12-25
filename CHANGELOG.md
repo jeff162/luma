@@ -36,6 +36,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A change that could not be saved now says so and gives the reason, throughout the app. Many failed with
   nothing on screen, and some messages appeared where they were scrolled out of view.
 - A list that could not be loaded says so and offers Retry, instead of showing as empty or loading forever.
+- An imported file keeps its card in the import history when it only corrected transactions already held, or when
+  every row was refused. The card used to be dropped, leaving no record of what changed or was left out.
+- Two accounts that different files call by the same name, such as "Checking", are no longer treated as one when
+  checking for duplicates. Importing one could drop its transactions as duplicates of the other's, or change an
+  amount on the other account.
 - Editing a recurring rule so that it merges into another rule no longer loses its recurring series.
 - Restoring a deleted rule from the trash, or undoing a change while reviewing rule suggestions, no longer
   resets its recurring series to monthly or loses the series' name and the transactions removed from it.

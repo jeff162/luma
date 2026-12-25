@@ -560,7 +560,6 @@ class RecurringRescanOnEditTests(unittest.TestCase):
         _CORE + "apply_rules_to_batch": _CORE + "_owe_batch_rescan",
         _CORE + "_adopt_batch_file_labels": _CORE + "_owe_batch_rescan",
         _CORE + "_set_batch_imported_category_usage": _CORE + "_owe_batch_rescan",
-        _CORE + "apply_batch_category_mappings": _CORE + "_owe_batch_rescan",
         _CORE + "undo_batches": _CORE + "undo_batches",
         "routers/rules.py:_apply_rule_to_existing": "routers/rules.py:apply_rule",
         "routers/sync.py:_refresh_provider_fields": "routers/sync.py:_owe_touched",

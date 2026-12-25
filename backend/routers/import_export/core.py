@@ -27,7 +27,7 @@ through `evaluate_duplicate`.
 Rough reading order: request models → normalization/settings helpers → import-row insertion +
 batch-duplicate persistence → category-workspace and rule-suggestion-review state → profile
 signature/column-map helpers → import-source/category primitives → the endpoints (`/run`, the
-duplicate-report family, `/batches…`, category-mappings, the rule-suggestion family, undo).
+duplicate-report family, `/batches…`, the rule-suggestion family, undo).
 """
 
 import csv
@@ -321,10 +321,6 @@ class ColumnMap(AmountColumnMap):
     # Headers the user explicitly picked to capture into import evidence beyond the keyword auto-detect
     # (e.g. PayPal "Item Title"). Honored over MAX_IMPORT_EVIDENCE_TEXT_FIELDS; each is role-classified.
     evidence_columns: Optional[list[str]] = None
-
-class BatchCategoryMappingApplyRequest(BaseModel):
-    assignments: dict[str, str]
-
 
 class BatchDetailClearRequest(BaseModel):
     batch_ids: list[str]
@@ -1754,6 +1750,7 @@ def _generate_rule_suggestions(conn, candidate_rows: list[dict]) -> tuple[list[d
     for rule_row in conn.execute(
         f"""SELECT keyword, COALESCE(owner_id, :shared) AS owner_id, category_id FROM category_rule
             WHERE  category_id IS NOT NULL
+              AND  deleted_at IS NULL
               AND  (owner_id IS NOT NULL OR {group_owner_sql("category_rule.account_id")} = :shared)""",
         {"shared": shared_owner_id},
     ).fetchall():
@@ -3534,19 +3531,6 @@ def _open_batch(conn, config: _ImportConfig, *, batch_id: str, parsed: ParsedFil
     """, (batch_id, profile_id, filename, parsed.content_hash, 1 if config.use_imported_categories else 0, json.dumps(config_snapshot),
           PAYPAL_SOURCE_KIND if config.is_paypal else None))
 
-    if profile_id:
-        # The batch keeps an immutable replay record, while the linked source learns the layout it
-        # was just shown — so a vendor adding a column costs one dismissed warning rather than
-        # orphaning every later file. Written at the import rather than when the warning was
-        # dismissed: only a completed import proves the source's mapping still reads this file.
-        # A recognized source (PayPal) is excluded because one such source serves two file shapes
-        # — the activity CSV and the PDF statement — and matches on the recognized kind, not on
-        # this value; letting each import claim it would flip the source between them.
-        conn.execute(
-            "UPDATE csv_import_profile SET header_fingerprint = ? WHERE id = ? AND source_kind IS NULL",
-            (parsed.fingerprint, profile_id),
-        )
-
     if not profile_id:
         previous_profileless_batches = conn.execute(
             """
@@ -4124,8 +4108,8 @@ def _invalid_row_context(errors: list, all_lines: list) -> dict:
 
 def _settle_batch(conn, config: _ImportConfig, run: _ImportRun, *, accounts: _ImportAccounts, profile_id,
                   config_snapshot: dict, headers: list, rejected: _RejectedReport) -> dict:
-    """Write what the row loop gathered and finish the batch row, or delete the batch when the file added
-    nothing. Returns the import summary. Writes only."""
+    """Write what the row loop gathered and finish the batch row, or delete the batch when the file offered
+    no rows at all. Returns the import summary. Writes only."""
     # Before anything reads the matches: what is pruned, reported and enriched all follow from them.
     emptied_rows = pair_rows([
         ReportRow(int(entry.get("row") or 0), entry["matched_transaction"]) for entry in run.duplicate_rows
@@ -4172,12 +4156,27 @@ def _settle_batch(conn, config: _ImportConfig, run: _ImportRun, *, accounts: _Im
         "balance_refused_accounts": balance_refusals,
     }
 
-    # If nothing was imported, remove the batch record entirely —
-    # a zero-row import shouldn't appear in Recent imports
-    if run.imported == 0 and run.deduped == 0:
-        conn.execute("DELETE FROM import_batch WHERE id = ?", (run.batch_id,))
-        run.batch_id = None
-        return import_summary
+    # The card is the only record of a corrected amount or a refused row, so a file with either keeps one;
+    # only a file that offered no rows leaves nothing. A file whose every row was refused gives up its content
+    # hash: importing it again after fixing the mapping has to work, and a watched folder set to delete its
+    # files deletes one only on a hash match.
+    if not (run.imported or run.deduped or run.updated):
+        if not run.skipped:
+            conn.execute("DELETE FROM import_batch WHERE id = ?", (run.batch_id,))
+            run.batch_id = None
+            return import_summary
+        conn.execute("UPDATE import_batch SET file_content_hash = NULL WHERE id = ?", (run.batch_id,))
+    elif profile_id:
+        # The batch keeps an immutable replay record, while the linked source learns the layout it was just
+        # shown — so a vendor adding a column costs one dismissed warning rather than orphaning every later
+        # file. Written here because only a file that rows were taken from proves the source's mapping still
+        # reads that layout. A recognized source (PayPal) is excluded because one such source serves two file
+        # shapes — the activity CSV and the PDF statement — and matches on the recognized kind, not on this
+        # value; letting each import claim it would flip the source between them.
+        conn.execute(
+            "UPDATE csv_import_profile SET header_fingerprint = ? WHERE id = ? AND source_kind IS NULL",
+            (config_snapshot["header_fingerprint"], profile_id),
+        )
 
     save_batch_duplicate_rows(conn, run.batch_id, run.duplicate_rows)
     if emptied_rows:
@@ -4194,8 +4193,8 @@ def _settle_batch(conn, config: _ImportConfig, run: _ImportRun, *, accounts: _Im
         import_summary["enriched_count"] = len(auto_enriched)
     # The rows this source restated from its own prior import, kept out of the report now that
     # enrichment (which reads them) has had its pass. `deduped` counted them until here on
-    # purpose: it is what keeps a wholly-restated file from tripping the empty-batch delete
-    # above and taking its re-import guard with it.
+    # purpose: it is what keeps a wholly-restated file from reading as one that took nothing
+    # above and losing its re-import guard.
     run.ignored = prune_source_restatements(conn, run.batch_id, restatement_rows)
     if run.ignored:
         run.deduped -= run.ignored
@@ -5693,151 +5692,6 @@ def get_edited_transactions(batch_id: str):
             ORDER  BY t.date DESC
         """, (batch_id,)).fetchall()
     return [dict(r) for r in rows]
-
-
-@router.get("/batches/{batch_id}/category-mappings")
-def get_batch_category_mappings(batch_id: str):
-    with get_db() as conn:
-        batch = conn.execute(
-            "SELECT id, profile_id, config_snapshot FROM import_batch WHERE id = ?",
-            (batch_id,),
-        ).fetchone()
-        if not batch:
-            raise HTTPException(status_code=404, detail="Batch not found")
-
-        snapshot = {}
-        if batch["config_snapshot"]:
-            snapshot = safe_json_dict(batch["config_snapshot"])
-
-        saved_assignments = (snapshot.get("category_assignments") or
-                             (snapshot.get("column_map") or {}).get("category_assignments") or {})
-
-        category_rows = conn.execute("""
-            SELECT t.imported_category AS raw_value,
-                   COUNT(*) AS row_count
-            FROM   txn t
-            WHERE  t.import_batch_id = ?
-              AND  t.imported_category IS NOT NULL
-              AND  TRIM(t.imported_category) <> ''
-            GROUP  BY t.imported_category
-            ORDER  BY COUNT(*) DESC, t.imported_category
-        """, (batch_id,)).fetchall()
-
-        existing_categories = conn.execute("""
-            SELECT c.id, c.name, c.parent_id, p.name AS group_name
-            FROM   category c
-            LEFT JOIN category p ON p.id = c.parent_id
-            WHERE  c.parent_id IS NOT NULL
-            ORDER  BY p.name, c.name
-        """).fetchall()
-        by_normalized_name = {
-            normalize_import_category(row["name"]): row["id"]
-            for row in existing_categories
-        }
-
-        values = []
-        for row in category_rows:
-            raw_value = row["raw_value"]
-            saved_id = saved_assignments.get(raw_value)
-            suggested_id = saved_id or by_normalized_name.get(normalize_import_category(raw_value))
-            values.append({
-                "raw_value": raw_value,
-                "row_count": row["row_count"],
-                "saved_category_id": saved_id,
-                "suggested_category_id": suggested_id,
-            })
-
-    return {
-        "values": values,
-        "saved_assignments": saved_assignments,
-        "unmapped_count": sum(1 for value in values if not value["saved_category_id"]),
-    }
-
-
-@router.post("/batches/{batch_id}/category-mappings")
-def apply_batch_category_mappings(batch_id: str, body: BatchCategoryMappingApplyRequest):
-    with get_db() as conn:
-        batch = conn.execute(
-            "SELECT id, profile_id, config_snapshot FROM import_batch WHERE id = ?",
-            (batch_id,),
-        ).fetchone()
-        if not batch:
-            raise HTTPException(status_code=404, detail="Batch not found")
-
-        snapshot = {}
-        if batch["config_snapshot"]:
-            snapshot = safe_json_dict(batch["config_snapshot"])
-
-        valid_category_ids = {
-            row["id"] for row in conn.execute("SELECT id FROM category").fetchall()
-        }
-        current_assignments = (snapshot.get("category_assignments") or
-                               (snapshot.get("column_map") or {}).get("category_assignments") or {})
-        current_assignments = {
-            raw_value: category_id
-            for raw_value, category_id in current_assignments.items()
-            if category_id in valid_category_ids
-        }
-        incoming_assignments = {
-            raw_value: category_id
-            for raw_value, category_id in body.assignments.items()
-            if category_id in valid_category_ids
-        }
-        merged_assignments = {**current_assignments, **incoming_assignments}
-
-        applied = 0
-        for raw_value, category_id in incoming_assignments.items():
-            result = conn.execute("""
-                UPDATE txn
-                SET    category_id = ?, category_overridden = 1, category_source = 'manual'
-                WHERE  import_batch_id = ?
-                  AND  imported_category = ?
-            """, (category_id, batch_id, raw_value))
-            applied += result.rowcount or 0
-
-        snapshot["category_assignments"] = merged_assignments
-        column_map = dict(snapshot.get("column_map") or {})
-        column_map["category_assignments"] = merged_assignments
-        snapshot["column_map"] = column_map
-        config_snapshot = json.dumps(snapshot)
-        conn.execute(
-            "UPDATE import_batch SET config_snapshot = ? WHERE id = ?",
-            (config_snapshot, batch_id),
-        )
-
-        saved_to_profile = False
-        if batch["profile_id"]:
-            # The batch keeps an immutable replay record, while the linked profile learns
-            # the same mapping so future files start with the user's reviewed assignments.
-            profile = conn.execute(
-                "SELECT column_map FROM csv_import_profile WHERE id = ?",
-                (batch["profile_id"],),
-            ).fetchone()
-            if profile:
-                profile_map = safe_json_dict(profile["column_map"])
-                profile_map["category_assignments"] = {
-                    **(profile_map.get("category_assignments") or {}),
-                    **incoming_assignments,
-                }
-                conn.execute(
-                    "UPDATE csv_import_profile SET column_map = ? WHERE id = ?",
-                    (json.dumps(profile_map), batch["profile_id"]),
-                )
-                saved_to_profile = True
-
-        categorized_by_rules = 0
-        if snapshot.get("apply_categorization", True):
-            categorized_by_rules = apply_rules_to_batch(conn, batch_id, categorize=True)
-        _owe_batch_rescan(conn, batch_id)
-    settle_owed_rescans()
-
-    return {
-        "ok": True,
-        "applied_count": applied,
-        "categorized_by_rules": categorized_by_rules,
-        "saved_to_profile": saved_to_profile,
-        "saved_mapping_count": len(incoming_assignments),
-    }
 
 
 # The rule-suggestion endpoint family. Each route names a scope (see `_RuleSuggestionReviewScope`) and

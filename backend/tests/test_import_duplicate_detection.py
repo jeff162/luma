@@ -510,8 +510,8 @@ class ImportDuplicateDetectionTests(unittest.IsolatedAsyncioTestCase):
                     (result["batch_id"],),
                 ).fetchone()
         self.assertEqual(stored, 0, "no report rows for rows that need no report")
-        # The card survives with its re-import guard intact — a wholly-restated file must not trip the
-        # empty-batch delete, which is why `deduped` counts these until after the report is written.
+        # The card survives with its re-import guard intact — a wholly-restated file must not read
+        # as one that took nothing, which is why `deduped` counts these until after the report is written.
         self.assertIsNotNone(batch)
         self.assertEqual(batch["ignored_count"], 2)
         self.assertEqual(batch["deduped_count"], 0)

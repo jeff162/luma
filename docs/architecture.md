@@ -269,7 +269,7 @@ than overwriting another's, and Apply is one transaction.
 #### Duplicate detection
 
 All verdict logic is in `backend/services/duplicate_detection.py`, whose docstring has the rule ladder;
-what each state and field means is in `data-model.md` → *Import batches and profiles*.
+what each state and field means is in `data-model.md` → *Duplicate detection*.
 
 - **The service asks the user whether two accounts are the same; it does not infer it.**
 - **A verdict lasts as long as its premise.** A row rejected against an import is judged again when that

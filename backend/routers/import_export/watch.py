@@ -556,8 +556,11 @@ def _scan_directory(profile: dict) -> tuple[list[dict], Optional[str]]:
 
 
 def _source_has_completed_batch(conn, profile_id: str) -> bool:
+    """Whether an import has shown that the source's setup reads its files. A card with no content hash is a
+    file whose every row was refused, which shows nothing."""
     return conn.execute(
-        "SELECT 1 FROM import_batch WHERE profile_id = ? AND status = 'completed' LIMIT 1",
+        "SELECT 1 FROM import_batch WHERE profile_id = ? AND status = 'completed' "
+        "AND file_content_hash IS NOT NULL LIMIT 1",
         (profile_id,),
     ).fetchone() is not None
 

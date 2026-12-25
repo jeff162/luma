@@ -1275,6 +1275,8 @@ def init_db(db_path: str | None = None):
                 -- pipeline), so the default is the lagging case. Lowering it to 1 — just the export
                 -- day — is the opt-in for a first-party export (Amazon, PayPal) that publishes its own
                 -- records and has no lag. See duplicate_detection.DEFAULT_TERMINAL_WINDOW_DAYS.
+                -- A database upgraded from an early version still has DEFAULT 1 on this column, so an
+                -- INSERT for a source whose rows go through duplicate detection has to state the value.
                 terminal_window_days INTEGER NOT NULL DEFAULT 7,
                 -- Watched import folder (see routers/import_export/watch.py). The path is read by the
                 -- *server*, so on a LAN server or in a container it names a folder there rather than on

@@ -86,6 +86,6 @@ only, since a live ledger changes between runs.
 
 On the ledger measured, few connection rows carried `import_evidence_json` or a second date
 (`posted_date`), although `architecture.md` describes sync writing evidence in the same shape as a CSV
-import and `data-model.md` treats the second date as the fix for the date-window tail. Whether that is
-provider-specific or a capture gap is unsettled. More captured text per row changes the input to every
-text tier, so the null results above may not hold for a richer feed.
+import and the comment above `CROSS_ACCOUNT_DATE_WINDOW_DAYS` treats the second date as the fix for the
+date-window tail. Whether that is provider-specific or a capture gap is unsettled. More captured text per
+row changes the input to every text tier, so the null results above may not hold for a richer feed.

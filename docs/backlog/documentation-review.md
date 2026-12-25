@@ -29,9 +29,11 @@ method below: rewritten, with what they moved now in code comments and the citat
 `data-model.md` is being taken next, ahead of `security-model.md`, a section at a time: *Core hierarchy*,
 *Owners*, *Accounts*, *Transactions*, *Categories*, *Tags*, *Filtering transactions*, *Rules*, *Recurring
 series*, *Reimbursable expenses*, *Multi-payment purchases*, *Transaction splits*, *Reporting assumptions*,
-*Attached documents*, *Watched import folders* and *Schema evolution* are done.
+*Attached documents*, *Watched import folders*, *Schema evolution*, *Import batches and data sources*,
+*Rule suggestions* and *Duplicate detection* are done.
 
-Proposed for the next section, not yet agreed: *Import batches and profiles* in two or three parts.
+Next are *Syncs* and *Data problems* together, whose text was only moved out of the old *Import batches and
+profiles*, not reviewed. *Syncs* → *History and coverage* was moved there from *Duplicate detection* the same way.
 
 ## Scope
 
@@ -130,17 +132,10 @@ Noticed while working on earlier sections. Check each against the code when its 
 
 - **Tables not described:** `restore_state` (written in the same transaction as the restored ledger, and never
   backed up), `sign_in_session`, `vault_slot`, `app_setting`, `tenant`.
-  `import_workflow_state` is named but never said to hold what. The login and vault tables may belong in
-  `security-model.md`, with a pointer.
+  The login and vault tables may belong in `security-model.md`, with a pointer.
 - **Columns to judge in their sections,** because the name may not be enough:
-  `connection.captured_fields`, `connection.realtime_balances`,
-  `csv_import_profile.amount_convention` and `enrich_from_source`.
+  `connection.captured_fields`, `connection.realtime_balances`.
 - **JSON columns** (`column_map`, `config_snapshot` and the rest) have not been checked for described contents.
-- ***Rule suggestions*:** whether a merchant is split by owner is worked out partly from existing rules, and
-  that query (`_generate_rule_suggestions`) also reads rules in the trash. Ask the user whether it should.
-- ***Categorization at import*:** applying a batch's category mappings writes `manual` onto every row with the
-  label, with no check for a category a feature owns (a split, a refund, an `enrichment` row). Seen in the code
-  and not reproduced. Check it against *How an existing transaction's category can change*, and ask the user.
 - ***Backups*:** its bullet on replaying data steps after a restore repeats *Schema evolution*; cut it to a citation.
   `restore_state` is described there.
 

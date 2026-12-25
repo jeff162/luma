@@ -211,7 +211,7 @@ one, and two unrelated rows sharing a type or a date match byte-identically at t
 auto-confirms on merge. CSV import infers the role from a column's cardinality across the whole file;
 anything that cannot measure a file must stamp the role deliberately (a file front end does so through
 `ParsedFile.evidence_roles`). See
-[`data-model.md`](data-model.md) → *Import batches and profiles*.
+[`data-model.md`](data-model.md) → *Evidence field roles*.
 
 **Capture what is helpful.** A captured field is stored on every synced row, and every evidence field
 feeds the ledger's search text whatever its role, so a provider field nothing is likely to use is better
@@ -700,8 +700,8 @@ Three details are easy to get wrong:
   row is. Reports held in the older sync shape are read through `held_payload_evidence`.
 
 **A sync whose only content is refused rows still creates its card**, as one holding only duplicates
-does, so the refusals have somewhere to be reported. CSV import deletes a batch that imported and deduped
-nothing; a sync does not, because that would make the refusals invisible.
+does, so the refusals have somewhere to be reported. A file import does the same (`data-model.md` → *Import
+batches and data sources*).
 
 ## What a failure says
 
