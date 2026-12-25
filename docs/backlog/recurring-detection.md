@@ -51,8 +51,8 @@ Not urgent: nothing is wrong in the data, and the withholding already stops the 
 
 ## A scoped scan reads the whole window to find its payees
 
-A scan follows every write that changes what detection reads (`owe_recurring_rescan`, listed in
-`data-model.md` → *Recurring series*), in the request after the write commits, so its cost grows with the
+A scan follows every write that changes what detection reads (`owe_recurring_rescan`;
+`data-model.md` → *When a scan runs*), in the request after the write commits, so its cost grows with the
 ledger rather than with the edit. A scoped scan (`payee_keys`) still reads and normalizes every
 money-movement row in the window: transfer pairing needs all of them, and a payee's rows cannot be
 selected in SQL because the key is derived in Python from the row's names.

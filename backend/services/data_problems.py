@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterable
 from datetime import date, timedelta
 
 from backend.app_logging import log_warning
-from backend.services.recurring_detection import owe_recurring_rescan
+from backend.services.recurring_detection import owe_recurring_rescan, payee_keys_for_ids
 from backend.services.reimbursements import reimbursements_for_txn
 from backend.services.txn_trash import trash_txns
 
@@ -446,6 +446,7 @@ def update_from_source(conn, problem_id: str, entry_id: str) -> None:
                           (latest["external_transaction_id"], row["id"])).fetchone()
     if holder:
         raise ProblemError("The corrected transaction has already arrived as a new one. Trash the wrong one instead.")
+    prior_keys = payee_keys_for_ids(conn, [row["id"]])
     conn.execute(
         "UPDATE txn SET external_transaction_id = ?, amount = ?, date = ?, posted_date = ?, merchant_name = ?,"
         " raw_name = ?, content_hash = ? WHERE id = ?",
@@ -454,7 +455,7 @@ def update_from_source(conn, problem_id: str, entry_id: str) -> None:
          make_hash(latest["date"], latest["amount"], latest["raw_name"] or latest["merchant_name"] or ""), row["id"]),
     )
     recategorize_all(conn, txn_ids=[row["id"]])
-    owe_recurring_rescan(conn, [row["id"]])
+    owe_recurring_rescan(conn, [row["id"]], prior_payee_keys=prior_keys)
 
 
 def _chosen(conn, problem_id: str, entry_ids: Iterable[str] | None) -> list[dict]:

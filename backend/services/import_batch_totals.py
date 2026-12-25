@@ -22,6 +22,7 @@ from backend.json_utils import safe_json_dict
 from backend.services.amazon_order_charges import links_with_charges, refresh_order_from_charges
 from backend.services.recurring_detection import owe_recurring_rescan
 from backend.services.rule_suggestion_review import release_rule_suggestion_rows
+from backend.services.txn_links import member_txn_ids
 
 IMPORT_SUMMARY_KEY = "import_summary"
 # The statement header a PDF statement import records (`routers/import_export/paypal_statement.py`),
@@ -179,6 +180,7 @@ def delete_transactions(conn, where_sql: str, params=(), *, drop_emptied_sync_ca
     # rule pass that no longer matches leaves it.
     for link_id in order_links:
         refresh_order_from_charges(conn, link_id, recategorize=False)
+    owe_recurring_rescan(conn, [i for link_id in order_links for i in member_txn_ids(conn, link_id, role="order")])
     for row in released:
         conn.execute(
             "UPDATE import_batch_account SET row_count = MAX(row_count - ?, 0) WHERE batch_id = ? AND csv_value = ?",

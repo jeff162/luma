@@ -20,7 +20,8 @@ from fastapi import HTTPException
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
 from backend.routers.recurring import (
-    SeriesUpdate, list_series, restore_series, suppress_series, update_series,
+    MembershipOverride, SeriesUpdate, end_series, list_series, restore_series, set_membership, suppress_series,
+    unconfirm_series, update_series,
 )
 from backend.services import txn_links
 from backend.services.recurring_detection import (
@@ -463,7 +464,6 @@ class RecurringDetectionTests(unittest.TestCase):
         # Ended is distinct from suppressed: it stays ended across scans while there's no new activity,
         # but a charge on/after its frozen next_due (a resubscribe) reactivates it — the invariant that
         # makes "canceled" different from "not recurring".
-        from backend.routers.recurring import end_series
         self._add_series(payee="Hulu", category="Streaming", count=8, period_days=30, amount=12.99)
         self._scan()
         sid = self._series()[0]["id"]
@@ -495,6 +495,84 @@ class RecurringDetectionTests(unittest.TestCase):
         # Nothing in the default (non-suppressed) list, and no second Netflix row was created.
         self.assertEqual(self._series(), [])
         self.assertEqual(len(self._series(include_suppressed=True)), 1)
+
+    def _linked(self, series_id):
+        with self._use_db_path():
+            with get_db() as conn:
+                return {r["id"] for r in conn.execute(
+                    "SELECT id FROM txn WHERE recurring_series_id = ?", (series_id,))}
+
+    def test_an_ended_series_keeps_its_charges_as_they_age_out_of_the_scan_window(self):
+        # It is kept as history, and a scan reads only recent rows, so matching it against those alone
+        # emptied it once its last charge was old enough.
+        self._add_series(payee="Netmovies", category="Streaming", count=8, period_days=30, amount=15.0)
+        self._scan()
+        sid = self._series()[0]["id"]
+        with self._use_db_path():
+            end_series(sid)
+            with get_db() as conn:
+                conn.execute("UPDATE txn SET date = date(date, '-3 years')")
+                conn.execute("UPDATE recurring_series SET next_due_date = date(next_due_date, '-3 years')")
+        held = self._linked(sid)
+        self._add_series(payee="Corner Store", category="Water", count=1, period_days=30, amount=4.0)
+        self._scan()
+        self.assertEqual(self._linked(sid), held)
+        self.assertEqual(len(held), 8)
+
+        # What it holds still has to match it: a charge that no longer does leaves as it would a live one.
+        with self._use_db_path():
+            with get_db() as conn:
+                gone = min(held)
+                conn.execute("UPDATE txn SET category_id = ? WHERE id = ?", (self.cats["Water"], gone))
+        self._scan_scoped({"netmovies"})
+        self.assertEqual(self._linked(sid), held - {gone})
+        row = self._series()[0]
+        self.assertEqual((row["status"], row["occurrence_count"]), ("ended", 7))
+
+    def test_editing_an_ended_series_leaves_it_ended(self):
+        self._add_series(payee="Netmovies", category="Streaming", count=8, period_days=30, amount=15.0)
+        self._scan()
+        sid = self._series()[0]["id"]
+        with self._use_db_path():
+            due = end_series(sid)["next_due_date"]
+            renamed = update_series(sid, SeriesUpdate(display_name="Old movie club"))
+        self.assertEqual((renamed["status"], renamed["display_name"], renamed["next_due_date"]),
+                         ("ended", "Old movie club", due))
+
+    def test_a_rejected_series_stays_rejected_when_it_or_its_charges_are_renamed(self):
+        self._add_series(payee="Netmovies", category="Streaming", count=8, period_days=30, amount=15.0)
+        self._scan()
+        sid = self._series()[0]["id"]
+        with self._use_db_path():
+            update_series(sid, SeriesUpdate(display_name="Family TV"))
+            suppress_series(sid)
+        self._scan()
+        self.assertEqual(self._series(), [], "the name typed on the card is not what its charges are called")
+
+        with self._use_db_path():
+            with get_db() as conn:
+                ids = [r["id"] for r in conn.execute("SELECT id FROM txn")]
+                prior = payee_keys_for_ids(conn, ids)
+                conn.execute("UPDATE txn SET display_name = 'Movie Club'")
+                owe_recurring_rescan(conn, ids, prior_payee_keys=prior)
+            settle_owed_rescans()
+        self.assertEqual(self._series(), [])
+        self._scan()
+        self.assertEqual(self._series(), [])
+
+    def test_a_charge_removed_from_a_series_stays_out_when_it_goes_back_to_suggested(self):
+        self._add_series(payee="Netmovies", category="Streaming", count=8, period_days=30, amount=15.0)
+        self._scan()
+        sid = self._series()[0]["id"]
+        removed = min(self._linked(sid))
+        with self._use_db_path():
+            set_membership(sid, MembershipOverride(transaction_id=removed, state="excluded"))
+            unconfirm_series(sid)
+        self._scan()
+        series = self._series()
+        self.assertEqual([(s["id"], s["confirmed"]) for s in series], [(sid, 0)])
+        self.assertEqual(len(self._linked(sid)), 7)
+        self.assertNotIn(removed, self._linked(sid))
 
     def test_suppressing_records_the_rows_it_held(self):
         # The count on a suppressed card and the rows its link opens have to be the same set. They cannot
@@ -531,14 +609,16 @@ class RecurringDetectionTests(unittest.TestCase):
             self.assertEqual(suppress_series(sid)["owner_ids"], [SHARED_OWNER_ID])
 
     def test_restoring_drops_the_snapshot(self):
-        # A restored series owns rows again from the next scan, so a snapshot left behind would send the
-        # drill-down to a frozen set while the card counted the live one — the same disagreement, mirrored.
+        # A restored series owns rows again at once, so a snapshot left behind would send the drill-down to a
+        # frozen set while the card counted the live one — the same disagreement, mirrored.
         self._add_series(payee="Netflix", category="Streaming", count=12, period_days=30, amount=15.99)
         self._scan()
         sid = self._series()[0]["id"]
         with self._use_db_path():
             self.assertTrue(suppress_series(sid)["suppressed_member_ids"])
-            self.assertIsNone(restore_series(sid)["suppressed_member_ids"])
+            restored = restore_series(sid)
+        self.assertIsNone(restored["suppressed_member_ids"])
+        self.assertEqual((restored["occurrence_count"], len(self._linked(sid))), (12, 12))
 
     def test_a_suppression_survives_its_charges_being_categorized_later(self):
         # The rejection is keyed on an identity derived from the member rows, and their category is not

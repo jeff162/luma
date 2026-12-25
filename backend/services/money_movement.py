@@ -581,6 +581,8 @@ def reverse_batch_money_movement_links(conn: sqlite3.Connection, batch_id: str) 
     the leg is a batch row about to be deleted, but correct should a leg ever live outside the batch) and
     delete the link. Must run *before* the batch's own rows are deleted, so the member→txn join still
     resolves the links to drop. Returns the number of links reversed."""
+    from backend.services.recurring_detection import owe_recurring_rescan  # lazy: it reads this module
+
     link_ids = [
         row["id"]
         for row in conn.execute(
@@ -592,10 +594,12 @@ def reverse_batch_money_movement_links(conn: sqlite3.Connection, batch_id: str) 
             (LINK_KIND, batch_id),
         ).fetchall()
     ]
+    legs: list[str] = []
     for link_id in link_ids:
         link = txn_links.get_link(conn, link_id)
         meta = (link.get("metadata") or {}) if link else {}
         prior = meta.get("leg_prior") if isinstance(meta, dict) else None
+        legs += txn_links.member_txn_ids(conn, link_id, role="leg")
         if isinstance(prior, dict):
             for leg_id in txn_links.member_txn_ids(conn, link_id, role="leg"):
                 conn.execute(
@@ -604,4 +608,5 @@ def reverse_batch_money_movement_links(conn: sqlite3.Connection, batch_id: str) 
                      category_lock_for(prior.get("category_source"), prior.get("category_overridden")), leg_id),
                 )
         txn_links.delete_link(conn, link_id)
+    owe_recurring_rescan(conn, legs)
     return len(link_ids)

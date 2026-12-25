@@ -470,6 +470,18 @@ class RecurringSignalsTests(unittest.TestCase):
         self._scan()  # the series is re-minted under a new id; the dismissal must still apply
         self.assertEqual(self._signals("price_change"), [])
 
+    def test_dismissing_one_of_a_payees_two_prices_leaves_the_other(self):
+        # One payee's two subscriptions differ only in price, so a signal keyed without it is shared by both.
+        for amount in (4.0, 20.0):
+            self._monthly(payee="Fruitly", category="Streaming", amounts=[amount] * 6)
+        self._scan(confirm=False)
+        found = self._signals("new_series")
+        self.assertEqual(sorted(s["expected_amount"] for s in found), [4.0, 20.0])
+        with self._use_db_path():
+            with get_db() as conn:
+                dismiss(conn, found[0]["key"], "new_series")
+        self.assertEqual([s["key"] for s in self._signals("new_series")], [found[1]["key"]])
+
     def test_restoring_a_dismissal_brings_the_signal_back(self):
         self._monthly(payee="Streamly", category="Streaming", amounts=[15.99] * 6 + [19.99])
         self._scan()

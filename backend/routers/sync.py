@@ -2218,8 +2218,9 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
 
     # New, advanced and removed rows change the recurring picture, so settle the rescan they are owed now
     # rather than waiting for a manual scan: scoped to the payees this sync touched, not the whole ledger.
+    # The pairing above can owe one of its own, and with nothing owed this does nothing.
+    settle_owed_rescans()
     if run.touched_ids or run.removed:
-        settle_owed_rescans()
         refresh_planner_statistics(reason="synced")
 
     # `historical_complete` is the client's stop-polling signal: true once no connection has more to deliver

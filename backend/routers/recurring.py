@@ -342,8 +342,8 @@ def unconfirm_series(series_id: str):
 
     No scan is needed for it to move: the Recurring page derives a card's bucket from `confirmed`/`status`,
     so clearing the flag returns it to Suggested at once. The next scan then re-derives it like any other
-    candidate — which is also why a hand-pinned amount band does not survive this (the scan rewrites auto
-    series wholesale); accepting again and re-pinning is the way back to it.
+    candidate, so a hand-pinned amount band does not survive this. A series the user took a charge out of is
+    the exception: it is kept as it stands, so the charge stays out (`_partition_series`).
     """
     with get_db() as conn:
         series = _fetch(conn, series_id)
@@ -431,18 +431,17 @@ def end_series(series_id: str):
 
 @router.post("/{series_id}/restore")
 def restore_series(series_id: str):
-    """Reactivate a suppressed or ended series (back to active, user-owned). Membership is repopulated
-    on the next scan."""
+    """Reactivate a suppressed or ended series (back to active, user-owned), and match its charges now."""
     with get_db() as conn:
         _fetch(conn, series_id)
-        # The snapshot goes with the suppression that took it. A restored series owns rows again from the
-        # next scan, so a stale list would send the drill-down to a frozen set while the card counted the
-        # live one — the same disagreement this exists to remove, pointing the other way.
+        # The snapshot goes with the suppression that took it. A restored series owns rows again, so a stale
+        # list would send the drill-down to a frozen set while the card counted the live one.
         conn.execute(
             "UPDATE recurring_series SET status = 'active', confirmed = 1, suppressed_member_ids = NULL, "
             "updated_at = datetime('now') WHERE id = ?",
             (series_id,),
         )
+        link_series_members(conn, series_id)
         return _serialize(_fetch(conn, series_id))
 
 
@@ -462,7 +461,8 @@ class SeriesUpdate(BaseModel):
 
 @router.patch("/{series_id}")
 def update_series(series_id: str, body: SeriesUpdate):
-    """Edit a series. Any edit marks it user-owned (confirmed) so the scan preserves the user's intent."""
+    """Edit a series. Any edit marks it user-owned (confirmed) so the scan preserves the user's intent, and
+    leaves its status alone: renaming an ended series does not resume it."""
     with get_db() as conn:
         existing = _fetch(conn, series_id)
         cadence = existing["cadence"]
@@ -505,10 +505,11 @@ def update_series(series_id: str, body: SeriesUpdate):
         if (expected_min is None) != (expected_max is None):
             raise HTTPException(status_code=400, detail="A pinned amount band needs both bounds, or neither")
 
-        # Recompute the projected next date off the (possibly new) cadence and the last observed charge.
+        # A new cadence moves the projected next date. Any other edit leaves it, since on an ended series it
+        # is the date a later charge has to reach to resume it.
         next_due = existing["next_due_date"]
         last = existing["last_txn_date"]
-        if last:
+        if last and period_days != existing["period_days"]:
             try:
                 next_due = (date.fromisoformat(str(last)[:10]) + timedelta(days=period_days)).isoformat()
             except ValueError:
@@ -519,7 +520,7 @@ def update_series(series_id: str, body: SeriesUpdate):
             UPDATE recurring_series
             SET display_name = ?, name_source = ?, cadence = ?, period_days = ?, category_id = ?,
                 expected_amount = ?, amount_mode = ?, expected_min = ?, expected_max = ?,
-                next_due_date = ?, confirmed = 1, status = 'active', updated_at = datetime('now')
+                next_due_date = ?, confirmed = 1, updated_at = datetime('now')
             WHERE id = ?
             """,
             (display_name, name_source, cadence, period_days, category_id, expected_amount,

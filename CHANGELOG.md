@@ -65,6 +65,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   drop one side when both posted on the same day, and to set the amount to zero otherwise.
 - Deleting a category no longer empties the recurring series confirmed for its transactions and suggests them
   again as new ones.
+- A recurring series marked as ended keeps its transactions. They used to drop out of it as they passed about two
+  years old. Renaming an ended series no longer makes it active again.
+- A series marked **Not recurring** no longer comes back as a new suggestion after it, or its transactions, are
+  renamed. Restoring one brings its transactions back at once instead of after the next scan.
+- A transaction removed from a recurring series stays out when the series goes back to Suggested.
+- When one payee bills two subscriptions at different prices, dismissing a finding about one no longer hides the
+  same finding about the other.
+- Recurring series are brought up to date after every change that affects them. Pairing a wallet transaction,
+  linking an Amazon charge, completing a reimbursement, applying an import's categories or changing which
+  categories are excluded from totals used to leave them out of date until the next daily scan.
 - Deleting a group keeps its categories' labels out of later imports, as deleting a category does. An import
   used to create them again.
 - Turning off a file's categories for an import, or applying its category mappings, no longer lets a rule

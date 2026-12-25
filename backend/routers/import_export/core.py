@@ -72,7 +72,7 @@ from backend.services.categorizer import (
     source_match_text_from_json,
 )
 from backend.services import ingest_followups, rule_alerts, rule_conflicts
-from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
+from backend.services.recurring_detection import owe_full_recurring_scan, owe_recurring_rescan, settle_owed_rescans
 from backend.services.txn_trash import restore_txns
 from backend.services.account_groups import group_owner_sql, joined_group_owner_sql, set_account_parent
 from backend.services.import_evidence import (
@@ -2846,6 +2846,12 @@ def _remove_imported_batch_categories(conn, batch_id: str) -> None:
         )
 
 
+def _owe_batch_rescan(conn, batch_id: str) -> None:
+    """Owe a recurring rescan to a batch whose rows changed category. The caller settles it."""
+    owe_recurring_rescan(
+        conn, [r["id"] for r in conn.execute("SELECT id FROM txn WHERE import_batch_id = ?", (batch_id,))])
+
+
 def apply_rules_to_batch(conn, batch_id: str, *, categorize: bool) -> int:
     """Run the rules once over a batch's rows after the fact (the imported-categories toggle and the mapping
     apply), returning how many rows a rule categorized.
@@ -3256,6 +3262,8 @@ class _ImportRun:
     batch_account_stats: dict[str, dict] = field(default_factory=dict)
     skip_counts: dict = field(default_factory=dict)
     batch_terminal_date: str | None = None
+    # Held rows whose amount this import corrected. They belong to another batch, or to none.
+    corrected_ids: list[str] = field(default_factory=list)
     # Id matches that restate a held row, pruned from the report like the ladder's own restatements.
     id_restatement_rows: set[int] = field(default_factory=set)
     # txn id -> the file's own cells for a row stored, which the data-problem check keeps as evidence for the
@@ -3854,6 +3862,7 @@ class _RowImporter:
         else:
             self.conn.execute(
                 "UPDATE txn SET amount = ?, content_hash = ? WHERE id = ?", (incoming.amount, new_hash, held["id"]))
+            self.run.corrected_ids.append(held["id"])
             self.run.updated += 1
             self.run.row_results.append({"row": incoming.row_num, "status": "updated"})
 
@@ -3914,6 +3923,7 @@ class _RowImporter:
         )
         if self.source_ids:
             self.source_ids.stamp(self.conn, revised["id"], incoming.source_txn_id)
+        self.run.corrected_ids.append(revised["id"])
         self.run.updated += 1
         self.run.row_results.append({"row": incoming.row_num, "status": "updated"})
         return True
@@ -4522,6 +4532,7 @@ def run_import_parsed(
             headers=headers, rejected=rejected,
         )
         owed = _record_arrivals(conn, run.batch_id) if run.batch_id else []
+        owe_recurring_rescan(conn, run.corrected_ids)
         # The replaced file's rows are gone, so rows other files rejected against them are judged again —
         # after this file's rows are in, since those are what a replacement exists to supply.
         if config.replace_batch_id:
@@ -4577,13 +4588,15 @@ def _recategorize_after_money_movement_change(conn, *, created: int, deleted: in
 
 def _apply_money_movement_change(conn, body: MoneyMovementRulesRequest, account_ids: list[str]) -> tuple[list, dict]:
     """Add and remove the money-movement rules a batch or a data source asked for, returning the accounts
-    retyped (for the caller to settle once its transaction commits) and the response. Approving a type
-    declares the accounts behind it PayPal (`account_ids`), so they are typed so when generic: the rules
-    are scoped to the PayPal account type."""
+    retyped (for the caller to settle once its transaction commits, along with the recurring scan owed) and
+    the response. Approving a type declares the accounts behind it PayPal (`account_ids`), so they are typed
+    so when generic: the rules are scoped to the PayPal account type."""
     retyped = ensure_paypal_account_type(conn, account_ids) if body.add else []
     created = create_money_movement_rules(conn, body.add)
     deleted = delete_money_movement_rules(conn, body.remove)
     recategorized = _recategorize_after_money_movement_change(conn, created=created, deleted=deleted)
+    if created or deleted:
+        owe_full_recurring_scan(conn)  # the rules ran over the whole ledger, and can rename as well as file
     return retyped, {"created": created, "deleted": deleted, "recategorized": recategorized}
 
 
@@ -4598,6 +4611,7 @@ def apply_money_movement_rules(batch_id: str, body: MoneyMovementRulesRequest):
             raise HTTPException(status_code=404, detail="Batch not found")
         retyped, response = _apply_money_movement_change(conn, body, batch_account_ids(conn, batch_id))
     settle_account_change(retyped)
+    settle_owed_rescans()
     return response
 
 
@@ -4632,6 +4646,7 @@ def apply_profile_money_movement_rules(profile_id: str, body: MoneyMovementRules
             raise HTTPException(status_code=404, detail="Data source not found")
         retyped, response = _apply_money_movement_change(conn, body, profile_account_ids(conn, profile_id))
     settle_account_change(retyped)
+    settle_owed_rescans()
     return response
 
 
@@ -5440,6 +5455,7 @@ def rejudge_orphaned_rejections(conn) -> list[int]:
                 # since apply to every row already in the ledger, so they apply to these as they arrive.
                 recategorize_all(conn, txn_ids=imported_ids)
                 suppress_batch_funding_legs(conn, batch_id, txn_ids=imported_ids)
+                owe_recurring_rescan(conn, imported_ids)
                 owed += ingest_followups.owe_batch(conn, batch_id, imported_ids, garbled_copies=False)
     return owed
 
@@ -5812,6 +5828,8 @@ def apply_batch_category_mappings(batch_id: str, body: BatchCategoryMappingApply
         categorized_by_rules = 0
         if snapshot.get("apply_categorization", True):
             categorized_by_rules = apply_rules_to_batch(conn, batch_id, categorize=True)
+        _owe_batch_rescan(conn, batch_id)
+    settle_owed_rescans()
 
     return {
         "ok": True,
@@ -6162,6 +6180,8 @@ def update_batch_imported_category_usage(batch_id: str, body: BatchImportedCateg
         snapshot[IMPORTED_CATEGORY_SETTINGS_KEY] = _normalize_imported_category_settings(next_settings)
         save_batch_snapshot(conn, batch_id, snapshot)
         _set_batch_imported_category_usage(conn, batch_id, body.use_imported_categories)
+        _owe_batch_rescan(conn, batch_id)
+    settle_owed_rescans()
     return _annotate_imported_category_settings(
         {
             "ok": True,

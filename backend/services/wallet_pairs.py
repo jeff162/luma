@@ -112,6 +112,7 @@ from backend.services.money_movement import (
 )
 from backend.services.money_movement import LINK_KIND as WALLET_FUNDING_KIND
 from backend.services.reconciliation_attention import ledger_cached
+from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
 from backend.services.reimbursements import REIMBURSEMENT_LINK_KIND, claimed_txn_ids
 from backend.services.review_flagging import REVIEW_PRIOR_KEY, restore_review_flag
 from backend.services.txn_summaries import txn_summaries
@@ -558,9 +559,14 @@ def _release(conn: sqlite3.Connection, link_id: str) -> Optional[dict]:
     return link
 
 
-def _heal(conn: sqlite3.Connection) -> int:
+def _member_ids(link: Optional[dict]) -> list[str]:
+    return [member["txn_id"] for member in link["members"]] if link else []
+
+
+def _heal(conn: sqlite3.Connection) -> tuple[int, set[str]]:
     """Drop the pairings and decisions whose rows are gone, and release the pairings their accounts no
-    longer allow and those whose rows were trashed or changed amount. Returns the number of links removed.
+    longer allow and those whose rows were trashed or changed amount. Returns the number of links removed
+    and the rows still there of the pairings among them.
 
     A member row cascades away with its transaction, but the link itself has no foreign key, so a pairing
     whose wallet row was hard-deleted (emptied from Trash, removed with an account merge) would otherwise go
@@ -584,9 +590,10 @@ def _heal(conn: sqlite3.Connection) -> int:
            HAVING (l.kind = ? AND COUNT(m.txn_id) < 1) OR (l.kind <> ? AND COUNT(m.txn_id) < 2)""",
         (LINK_KIND, DECLINED_KIND, REVIEWED_KIND, REVIEWED_KIND, REVIEWED_KIND),
     ).fetchall()
+    released: set[str] = set()
     for row in stale:
         if row["kind"] == LINK_KIND:
-            _release(conn, row["id"])
+            released.update(_member_ids(_release(conn, row["id"])))
         else:
             txn_links.delete_link(conn, row["id"])
 
@@ -614,7 +621,7 @@ def _heal(conn: sqlite3.Connection) -> int:
         or not owners_compatible(shared_owner_id, r["wallet_owner"], r["counterpart_owner"])
     ]
     for link_id in disallowed:
-        _release(conn, link_id)
+        released.update(_member_ids(_release(conn, link_id)))
 
     rows: dict[str, dict[str, tuple[int, bool]]] = defaultdict(dict)
     for r in conn.execute(
@@ -639,21 +646,26 @@ def _heal(conn: sqlite3.Connection) -> int:
         elif any(recorded.get(txn_id) != cents for txn_id, cents in current.items()):
             unsettled.append(link_id)
     for link_id in unsettled:
-        _release(conn, link_id)
-    return len(stale) + len(disallowed) + len(unsettled)
+        released.update(_member_ids(_release(conn, link_id)))
+    return len(stale) + len(disallowed) + len(unsettled), released
 
 
 def pair_wallet_rows(conn: sqlite3.Connection) -> dict:
     """The pass run after every import and sync: heal what lost its rows, then apply every unambiguous
     pairing. Returns ``{"paired": n, "healed": n}``. Healing runs even with no wallet account left, since
-    retyping the last one is what leaves its pairings to release."""
-    healed = _heal(conn)
+    retyping the last one is what leaves its pairings to release. A pairing moves its rows' categories and
+    makes one of them a second record, so the rows touched are owed a recurring rescan; the caller settles
+    it."""
+    healed, touched = _heal(conn)
     if not has_wallet_account(conn):
+        owe_recurring_rescan(conn, touched)
         return {"paired": 0, "healed": healed}
     ledger = _Ledger(conn)
     analysis = _analyze(ledger)
     for wallet_id, other_id in analysis["auto"]:
         _attach(conn, ledger.wallet_by_id[wallet_id], ledger.other_by_id[other_id], matched_by="auto")
+        touched.update((wallet_id, other_id))
+    owe_recurring_rescan(conn, touched)
     return {"paired": len(analysis["auto"]), "healed": healed}
 
 
@@ -673,13 +685,17 @@ def pair_after_decision(connection) -> int:
     the user asked for and stands whatever this finds, so a failure here is logged rather than allowed to
     undo it, and a pass that fails partway leaves nothing half-applied. Run inside the decision's
     transaction it would also hold the write lock across an analysis of every wallet.
+
+    Settles the recurring rescan owed by the decision and by the pass, together.
     """
+    paired = 0
     try:
         with connection as conn:
-            return pair_wallet_rows(conn)["paired"]
+            paired = pair_wallet_rows(conn)["paired"]
     except Exception as e:
         log_error(f"[wallet-funding] pairing after a review decision failed: {e}", exc_info=e)
-        return 0
+    settle_owed_rescans()
+    return paired
 
 
 def pair_after_ingest(connection) -> None:
@@ -1004,21 +1020,26 @@ def pair_rows(conn: sqlite3.Connection, wallet_txn_id: str, counterpart_txn_id: 
     if not ledger.pairable_other(other):
         raise PairingError("That transaction is already accounted for.")
     _release_verdicts(conn, [wallet_txn_id, counterpart_txn_id], pair=(wallet_txn_id, counterpart_txn_id))
-    return _attach(conn, wallet, other, matched_by="user")
+    link_id = _attach(conn, wallet, other, matched_by="user")
+    owe_recurring_rescan(conn, [wallet_txn_id, counterpart_txn_id])
+    return link_id
 
 
 def unpair(conn: sqlite3.Connection, link_ids: Iterable[str]) -> int:
     """Undo pairings: restore each bank or card row and remember the pair as declined, so the pass does
     not make it again."""
     done = 0
+    released: list[str] = []
     for link_id in link_ids:
         link = _release(conn, link_id)
         if not link:
             continue
+        released += _member_ids(link)
         roles = {m["role"]: m["txn_id"] for m in link["members"]}
         if roles.get(WALLET_ROLE) and roles.get(COUNTERPART_ROLE):
             decline(conn, roles[WALLET_ROLE], [roles[COUNTERPART_ROLE]])
         done += 1
+    owe_recurring_rescan(conn, released)
     return done
 
 
@@ -1119,9 +1140,13 @@ def reverse_batch_wallet_pairs(conn: sqlite3.Connection, batch_id: str) -> int:
         ).fetchall()
     ]
     reversed_count = 0
+    released: list[str] = []
     for link_id in link_ids:
-        if _release(conn, link_id):
+        link = _release(conn, link_id)
+        if link:
+            released += _member_ids(link)
             reversed_count += 1
         else:
             txn_links.delete_link(conn, link_id)
+    owe_recurring_rescan(conn, released)
     return reversed_count

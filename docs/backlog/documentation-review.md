@@ -27,8 +27,13 @@ caller, because the contract each one illustrated still held.
 **Where it stands:** `architecture.md` and `scale-and-limits.md` have been through all four steps of the
 method below: rewritten, with what they moved now in code comments and the citations to them repointed.
 `data-model.md` is being taken next, ahead of `security-model.md`, a section at a time: *Core hierarchy*,
-*Owners*, *Accounts*, *Transactions*, *Categories*, *Tags*, *Filtering transactions* and *Rules* are done.
-*Recurring series* is next, at step 1.
+*Owners*, *Accounts*, *Transactions*, *Categories*, *Tags*, *Filtering transactions*, *Rules* and *Recurring
+series* are done.
+
+Proposed for the sections that remain, not yet agreed: review the short ones together in two or three rounds
+(*Reimbursable expenses*, *Reporting assumptions*, *Attached documents*, *Watched import folders*, *Transaction
+splits*, *Schema evolution*, *Multi-payment purchases*), and split *Import batches and profiles* into two or
+three.
 
 ## Scope
 
@@ -130,15 +135,18 @@ Noticed while working on earlier sections. Check each against the code when its 
   `import_workflow_state` are named but never said to hold what. The login and vault tables may belong in
   `security-model.md`, with a pointer.
 - **Columns to judge in their sections,** because the name may not be enough:
-  `recurring_series.expected_amount`, `connection.captured_fields`, `connection.realtime_balances`,
+  `connection.captured_fields`, `connection.realtime_balances`,
   `csv_import_profile.amount_convention`, `enrich_from_source`, and the `watch_purge_*` columns.
 - **JSON columns** (`column_map`, `config_snapshot` and the rest) have not been checked for described contents.
-- ***Rule-backed series*** (Recurring series): a rule-backed series holding a charge counts as its rule being used
-  (`last_effect_date`), which only *Rule use, trash and cleanup* says.
-- ***Signals*** says `recurring_signal_dismissal` is the signals' only stored state. The table also holds
-  dismissals of the rule checks and of balance findings, which *Balance reconciliation* says.
+- ***Data problems*** says new rows from every sync and file import get the garbled-copy check. Rows brought in
+  by *Import anyway*, or by re-judging a rejection, do not (`garbled_copies=False` in
+  `routers/import_export/core.py`), and nothing gives the reason. The docstring of
+  `services/ingest_followups.py` says all three checks look at them. Ask the user which is intended.
 - ***Rule suggestions*:** whether a merchant is split by owner is worked out partly from existing rules, and
   that query (`_generate_rule_suggestions`) also reads rules in the trash. Ask the user whether it should.
+- ***Categorization at import*:** applying a batch's category mappings writes `manual` onto every row with the
+  label, with no check for a category a feature owns (a split, a refund, an `enrichment` row). Seen in the code
+  and not reproduced. Check it against *How an existing transaction's category can change*, and ask the user.
 
 To repeat the coverage check, create an empty ledger and control database in a scratch directory with
 `init_db` and `init_control_db`, list the tables and columns, and search the docs for each name.

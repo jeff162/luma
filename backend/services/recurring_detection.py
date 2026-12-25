@@ -186,7 +186,10 @@ def _snap_to_cadence(median_gap: float):
     return best
 
 
-def _pool_cutoff(window_months: int) -> str:
+def _pool_cutoff(window_months: int | None) -> str:
+    """The oldest date a pool reads; None reads every date."""
+    if window_months is None:
+        return ""
     return (date.today() - timedelta(days=int(window_months * 30.44))).isoformat()
 
 
@@ -230,7 +233,7 @@ def _money_movement_where(conn: sqlite3.Connection) -> str:
     return f" AND {money_movement_sql(conn, 'c', 'pc')}"
 
 
-def _pool_rows(conn: sqlite3.Connection, window_months: int, where: str = "", params=()) -> list[dict]:
+def _pool_rows(conn: sqlite3.Connection, window_months: int | None, where: str = "", params=()) -> list[dict]:
     """The detection pool, optionally narrowed by `where` (an `AND …` clause over `_POOL_SQL`'s aliases).
     A row with no date or no payee key is not a candidate for anything and is left out."""
     pool: list[dict] = []
@@ -269,7 +272,7 @@ def _pool_rows(conn: sqlite3.Connection, window_months: int, where: str = "", pa
     return pool
 
 
-def _pool_rows_by_id(conn: sqlite3.Connection, window_months: int, ids) -> list[dict]:
+def _pool_rows_by_id(conn: sqlite3.Connection, window_months: int | None, ids) -> list[dict]:
     ids = list(ids)
     rows: list[dict] = []
     for start in range(0, len(ids), 500):
@@ -1165,6 +1168,23 @@ def _rule_backed_holdings(conn: sqlite3.Connection, pool: list[dict]) -> set:
     return held
 
 
+def _aged_out_rows(conn: sqlite3.Connection, series_list, pool: list[dict]) -> dict[str, list[dict]]:
+    """The rows each ended series holds that `pool` no longer reaches, by series id. An ended series is kept
+    as history, and matched against the detection window alone it would lose its charges as they aged out
+    of it."""
+    in_pool = {row["id"] for row in pool}
+    held = {}
+    for series in series_list:
+        if series["status"] != "ended":
+            continue
+        ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM txn WHERE recurring_series_id = ?", (series["id"],)).fetchall()
+            if r["id"] not in in_pool]
+        if ids:
+            held[series["id"]] = _pool_rows_by_id(conn, None, ids)
+    return held
+
+
 def reconcile_series(conn: sqlite3.Connection, series_list, pool: list[dict], *,
                      reserved: set | None = None) -> ReconcileResult:
     """Assign each series in `series_list` the transactions it currently owns and refresh its stats — the
@@ -1186,6 +1206,7 @@ def reconcile_series(conn: sqlite3.Connection, series_list, pool: list[dict], *,
     matches. It survives the rescan because it lives in its own table, not the rebuilt cache.
 
     An ended series resumes (→ active) only when a charge it owns lands on/after its frozen next_due.
+    Until then it keeps the charges it holds however old they get (`_aged_out_rows`).
 
     `reserved` names rows a two-legged movement is about to be created around, and holds them back from
     the payee series that would otherwise match them. It is the mechanism behind "the pair wins": one
@@ -1194,6 +1215,7 @@ def reconcile_series(conn: sqlite3.Connection, series_list, pool: list[dict], *,
     them by having been confirmed first. Rule-backed series and existing movements are exempt — neither
     is that wrong reading."""
     ids = [s["id"] for s in series_list]
+    aged_out = _aged_out_rows(conn, series_list, pool)  # read off the links, so before they are cleared
     if ids:
         # Reclaim only these series' current links; the partial index on recurring_series_id keeps both
         # this clear and the "owned by others" probe below cheap (they scan only linked rows).
@@ -1219,10 +1241,11 @@ def reconcile_series(conn: sqlite3.Connection, series_list, pool: list[dict], *,
                          key=lambda s: _reconcile_priority(s, rule_rank)):
         sid = series["id"]
         excluded = excludes.get(sid, frozenset())
+        candidates = pool + aged_out[sid] if sid in aged_out else pool
         if _counterpart_of(series):
-            occ, member_ids = _movement_occurrences(pool, series, decisions, excluded=excluded, claimed=claimed)
+            occ, member_ids = _movement_occurrences(candidates, series, decisions, excluded=excluded, claimed=claimed)
         else:
-            members = [m for m in _candidate_members(pool, series, series_rules, decisions)
+            members = [m for m in _candidate_members(candidates, series, series_rules, decisions)
                        if m["id"] not in excluded]
             occ = [o for o in _series_occurrences(series, members) if o["id"] not in claimed]
             if reserved and series["source"] != "rule":
@@ -1316,14 +1339,19 @@ def _payee_keys_holding(conn: sqlite3.Connection, txn_ids: set[str]) -> set[str]
 
 
 def _member_payee_key(conn: sqlite3.Connection, series_id: str) -> str | None:
-    """The payee key most of a series' current members carry, or None when it owns no live rows."""
+    """The payee key most of a series' members carry, or None when it has no live rows. A suppressed series
+    owns nothing, so its members are the ones it held when it was suppressed."""
     keys = [
         k for k in (
             _normalize_payee(resolve_txn_name(m["merchant_name"], m["display_name"], m["raw_name"]))
             for m in conn.execute(
-                "SELECT merchant_name, display_name, raw_name FROM txn"
-                " WHERE recurring_series_id = ? AND trashed_at IS NULL",
-                (series_id,),
+                """SELECT merchant_name, display_name, raw_name FROM txn
+                   WHERE  trashed_at IS NULL
+                     AND  (recurring_series_id = ?
+                           OR id IN (SELECT m.value
+                                     FROM   recurring_series s, json_each(s.suppressed_member_ids) m
+                                     WHERE  s.id = ? AND s.status = 'suppressed'))""",
+                (series_id, series_id),
             ).fetchall()
         ) if k
     ]
@@ -1451,13 +1479,15 @@ def _rederive_series_payee_keys(conn: sqlite3.Connection) -> None:
     """Re-derive each existing series' stored payee_key from the names of the transactions it currently
     owns, so a change to the normalization (or to name resolution) can't strand an existing series with a
     stale key that no longer matches the pool. Derived from members, not the (editable) display name, so
-    renaming a series never breaks its matching. Suppressed series own no rows, so they fall back to their
-    display name. The full scan's step; a scoped pass does its narrower share before loading its pool
+    renaming a series never breaks its matching or brings back one the user rejected. A series with no rows
+    keeps the key it has, normalized again; a transfer's key is its two accounts and is left alone. The
+    full scan's step; a scoped pass does its narrower share before loading its pool
     (`_follow_renamed_members`)."""
     for r in conn.execute(
-        "SELECT id, display_name FROM recurring_series WHERE counterpart_account_id IS NULL"
+        "SELECT id, payee_key FROM recurring_series"
+        " WHERE counterpart_account_id IS NULL AND payee_key NOT LIKE 'transfer:%'"
     ).fetchall():
-        new_key = _member_payee_key(conn, r["id"]) or _normalize_payee(r["display_name"] or "")
+        new_key = _member_payee_key(conn, r["id"]) or _normalize_payee(r["payee_key"] or "")
         if new_key:
             conn.execute("UPDATE recurring_series SET payee_key = ? WHERE id = ?", (new_key, r["id"]))
 
@@ -1487,9 +1517,12 @@ def _partition_series(conn: sqlite3.Connection, payee_keys: set[str] | None,
     """Split the series in scope into the user-owned ones a scan keeps and the auto ones it rebuilds.
 
     Series for the payees in scope are eligible to be touched; the rest are left untouched (and, for
-    reconcile, their rows stay off-limits). Rule-backed series are always in scope — their membership is
-    the rule's matches, which can span payees a scoped pool doesn't contain, so scoping them out would
-    strand new members between full scans."""
+    reconcile, their rows stay off-limits). Rule-backed series are scoped by their rules instead of by
+    payee, since a rule's matches can span payees the scope doesn't name: all of them when one is due
+    (`_rule_series_due`), otherwise none.
+
+    An unconfirmed series the user has taken a charge out of is kept too, though it stays a suggestion: the
+    exclusion names the series by id, so rebuilding the series would drop it."""
     all_series = conn.execute(
         f"SELECT s.*, {SERIES_SCOPE_ACCOUNT_SQL}, {COUNTERPART_SCOPE_ACCOUNT_SQL} FROM recurring_series s"
     ).fetchall()
@@ -1502,9 +1535,12 @@ def _partition_series(conn: sqlite3.Connection, payee_keys: set[str] | None,
         _rule_series_due(r, rules_now, owed_series) for r in all_series if r["source"] == "rule" and r["rule_id"])
 
     existing = [r for r in all_series if _in_scope(r, payee_keys, rule_series_due)]
+    corrected = {r["series_id"] for r in conn.execute(
+        "SELECT DISTINCT series_id FROM recurring_membership_override WHERE state = 'excluded'").fetchall()}
     user_owned = [
         r for r in existing
         if r["source"] in ("manual", "rule") or r["confirmed"] == 1 or r["status"] == "suppressed"
+        or r["id"] in corrected
     ]
     user_owned_ids = {r["id"] for r in user_owned}
     auto_ids = [r["id"] for r in existing if r["id"] not in user_owned_ids]
@@ -1746,13 +1782,17 @@ def owe_recurring_rescan(conn: sqlite3.Connection, txn_ids, *, prior_payee_keys=
     The scope is the payees the rows belong to *now*, plus any they belonged to *before* — a rename moves
     a row between payee groups, so the group it left has to be reconsidered too, and the caller captures
     those keys before it writes. A category edit needs no prior key: the key is derived from the name, so
-    both the old and the new series for that payee are already in scope.
+    both the old and the new series for that payee are already in scope. A payment's following refunds are
+    added here, since the trigger that moves their category with it is out of the caller's sight.
 
     Re-evaluation is the whole contract, not re-attachment: a row that still belongs where it was stays
     put, and one that no longer matches is released for whatever else claims it. The caller runs
     `settle_owed_rescans` once its transaction has committed.
     """
+    from backend.services.refund_links import following_refund_ids  # lazy: it owes rescans through this module
+
     ids = [i for i in txn_ids if i]
+    ids += following_refund_ids(conn, ids)
     _owe(conn, set(prior_payee_keys) | payee_keys_for_ids(conn, ids)
          | {_SERIES_OWED_PREFIX + sid for sid in _rule_series_touching(conn, ids)})
 

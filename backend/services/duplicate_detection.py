@@ -150,6 +150,7 @@ from backend.services.connection_mapping import provider_account_label
 from backend.services.connection_names import card_title_sql
 from backend.services.duplicate_pairing import TEXT_RELATION_RANK
 from backend.services.import_evidence import evidence_field_feeds_text_match
+from backend.services.recurring_detection import owe_recurring_rescan, payee_keys_for_ids
 from backend.services.txn_trash import restore_txns, trash_txns
 from backend.text_utils import sanitize_rule_merchant_text
 
@@ -4489,6 +4490,7 @@ def resolve_suspect(conn: sqlite3.Connection, txn_id: str, *, action: str) -> di
                 """,
                 (existing["category_id"], txn_id),
             )
+            owe_recurring_rescan(conn, [txn_id])
         carry_user_edits(conn, existing["id"], txn_id, category=False)
         # Remove the existing row as a confirmed duplicate, pointing its audit at the incoming row
         # that replaced it (so its own batch's report can show + Restore it), then clear the
@@ -5094,7 +5096,8 @@ def carry_user_edits(conn: sqlite3.Connection, from_id: str, to_id: str, *, cate
     """Copy what the user set by hand on one copy of a charge onto the copy that replaces it: a manual
     category, a manual name, notes the replacement lacks, and manual tag choices. What rules and imports
     set is left alone, since the replacement was categorized and named by the same rules on arrival.
-    `category=False` leaves the category to a caller with its own rule for it."""
+    `category=False` leaves the category to a caller with its own rule for it. The caller settles the
+    recurring rescan this owes."""
     source = conn.execute(
         "SELECT category_id, category_overridden, category_source, display_name, display_name_source, notes"
         " FROM txn WHERE id = ?",
@@ -5102,6 +5105,7 @@ def carry_user_edits(conn: sqlite3.Connection, from_id: str, to_id: str, *, cate
     ).fetchone()
     if not source:
         return
+    prior_keys = payee_keys_for_ids(conn, [to_id])
     if category and source["category_overridden"]:
         conn.execute(
             "UPDATE txn SET category_id = ?, category_overridden = 1, category_source = ? WHERE id = ?",
@@ -5124,6 +5128,7 @@ def carry_user_edits(conn: sqlite3.Connection, from_id: str, to_id: str, *, cate
         """,
         (to_id, from_id),
     )
+    owe_recurring_rescan(conn, [to_id], prior_payee_keys=prior_keys)
 
 
 def confirm_duplicate(conn: sqlite3.Connection, *, keep_id: str, drop_id: str, reason: Optional[str]) -> None:

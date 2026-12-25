@@ -143,6 +143,28 @@ class AmazonOrdersTests(unittest.TestCase):
         self.assertIn(category_id, {row["category_id"] for row in self._amazon_orders()})
         self.assertEqual(credited, "2024-11-19")
 
+    def test_linking_and_unlinking_a_charge_owes_both_rows_a_recurring_rescan(self):
+        # A linked charge is a second record of the order's money, so it leaves any series it was in.
+        def owed():
+            with self._use_db_path(), get_db() as conn:
+                keys = {r["payee_key"] for r in conn.execute("SELECT payee_key FROM recurring_rescan_owed")}
+                conn.execute("DELETE FROM recurring_rescan_owed")
+            return keys
+
+        charge = self._add_card_charge(37.32, name="AMAZON MKTPLACE", date="2024-12-30")
+        with self._use_db_path(), get_db() as conn:
+            run_amazon_import(conn, [_cash_order()], account_id="amazon", apply_categorization=True)
+            link_id = conn.execute("SELECT id FROM txn_link").fetchone()["id"]
+        order_only = owed()
+        self.assertEqual(len(order_only), 1)
+        with self._use_db_path(), get_db() as conn:
+            manual_link_charge(conn, link_id, charge)
+        both = owed()
+        self.assertEqual(both, order_only | {"amazon mktplace"})
+        with self._use_db_path(), get_db() as conn:
+            unlink_order_charges(conn, link_id)
+        self.assertEqual(owed(), both)
+
     # ---- cash order with a matching card charge ---------------------------------------------------
 
     def test_cash_order_creates_one_txn_and_excludes_charge(self):

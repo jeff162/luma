@@ -22,9 +22,10 @@ from backend.services.excluded_categories import (
     REIMBURSABLE_SYSTEM_KEY,
     TRANSFERS_SYSTEM_KEY,
     find_reimbursable_group_id,
+    money_movement_sql,
     reimbursable_leaf_ids,
 )
-from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
+from backend.services.recurring_detection import owe_full_recurring_scan, owe_recurring_rescan, settle_owed_rescans
 from backend.services.reimbursements import links_claiming
 
 router = APIRouter()
@@ -1070,6 +1071,12 @@ class CategoryUpdate(BaseModel):
     exclude_from_totals:  Optional[int] = None
 
 
+def _money_movement_leaves(conn) -> set[str]:
+    return {row["id"] for row in conn.execute(
+        f"""SELECT c.id FROM category c LEFT JOIN category pc ON pc.id = c.parent_id
+            WHERE  {money_movement_sql(conn, 'c', 'pc')}""")}
+
+
 def _apply_category_update(conn, category_id: str, body: CategoryUpdate) -> None:
     """One category edit inside the caller's transaction, under every rule the edit endpoint enforces."""
     cat = conn.execute(
@@ -1157,8 +1164,13 @@ def _apply_category_update(conn, category_id: str, body: CategoryUpdate) -> None
     if body.sort_order          is not None: fields.append("sort_order = ?");           params.append(body.sort_order)
     if body.exclude_from_totals is not None: fields.append("exclude_from_totals = ?");  params.append(body.exclude_from_totals)
     if fields:
+        may_move_money = body.parent_id is not None or body.exclude_from_totals is not None
+        movement = _money_movement_leaves(conn) if may_move_money else None
         params.append(category_id)
         conn.execute(f"UPDATE category SET {', '.join(fields)} WHERE id = ?", params)
+        # Which rows can pair as transfers turns on this, whatever their payee, so the whole ledger is owed.
+        if may_move_money and _money_movement_leaves(conn) != movement:
+            owe_full_recurring_scan(conn)
     if is_group and body.category_type is not None:
         # Inactive children too, so a recovered category comes back on the side its group is on.
         conn.execute(
@@ -1170,6 +1182,7 @@ def _apply_category_update(conn, category_id: str, body: CategoryUpdate) -> None
 def update_category(category_id: str, body: CategoryUpdate):
     with get_db() as conn:
         _apply_category_update(conn, category_id, body)
+    settle_owed_rescans()
     return {"ok": True}
 
 
@@ -1265,6 +1278,7 @@ def apply_imported_category_workspace(body: ImportedWorkspaceApply):
             wanted = 1 if category_id in set_aside_ids else 0
             if row["set_aside"] != wanted:
                 conn.execute("UPDATE category SET set_aside = ? WHERE id = ?", (wanted, category_id))
+    settle_owed_rescans()
     return {"categories": list_categories_flat()}
 
 

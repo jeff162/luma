@@ -90,6 +90,7 @@ from backend.services.account_groups import group_owner_sql
 from backend.services.categorizer import category_lock_for
 from backend.services.excluded_categories import reimbursable_leaf_ids
 from backend.services.preferences import get_shared_preference, set_shared_preference
+from backend.services.recurring_detection import owe_recurring_rescan
 from backend.services.txn_links import (
     add_member,
     create_link,
@@ -1185,6 +1186,7 @@ def complete(
                 break
 
     _write_allocations(conn, target["txn_id"], rewritten)
+    owe_recurring_rescan(conn, [target["txn_id"]])
 
     settled_claims = dict(prior_claims)
     reduced = round(settled_claims[target["txn_id"]]["amount"] - residual, 2)
@@ -1228,6 +1230,7 @@ def reopen(conn: sqlite3.Connection, link_id: str) -> dict:
         raise ReimbursementError("This reimbursement is not complete.")
     if completion.get("txn_id"):
         _restore_state(conn, completion["txn_id"], completion.get("prior") or {})
+        owe_recurring_rescan(conn, [completion["txn_id"]])
     link = get_link(conn, link_id)
     set_metadata(
         conn,

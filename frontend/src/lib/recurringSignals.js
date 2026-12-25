@@ -17,7 +17,7 @@ export function signalTarget(signal) {
 }
 
 // The band a price-change finding proposes: the series' current one **extended** to take in the charge,
-// never relocated onto it. Membership is re-derived from the whole ledger on every scan, so a band moved
+// never relocated onto it. Every scan matches the series again from about two years of rows, so a band moved
 // onto the new amount stops matching the series' own history — measured, it drops an eight-charge series
 // to one. Only the end the charge falls outside moves; the other is the user's to change.
 export function priceChangeBand(signal) {

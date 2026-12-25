@@ -21,11 +21,12 @@ The contract is *re-evaluation*, not re-attachment: a row that still belongs whe
 
 from __future__ import annotations
 
+import ast
+import re
 import sqlite3
 import tempfile
 import unittest
 import uuid
-import re
 from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
@@ -41,12 +42,15 @@ from backend.routers.transactions import (
     override_category,
     update_merchant,
 )
+from backend.routers.categories import CategoryUpdate, update_category
 from backend.routers.recurring import SeriesUpdate, update_series
 from backend.routers.rules import apply_rule, delete_rule
 from backend.routers.tasks import _owed_rescan_task
-from backend.services import recurring_detection
+from backend.services import recurring_detection, txn_links, wallet_pairs
+from backend.services.refund_links import LINK_KIND as REFUND_LINK_KIND
 from backend.services.recurring_detection import maybe_auto_scan, owe_recurring_rescan, scan_and_store
 from backend.services.recurring_signals import compute_signals
+from backend.services.wallet_accounts import fill_wallet_match_text
 
 
 class RecurringRescanOnEditTests(unittest.TestCase):
@@ -482,6 +486,153 @@ class RecurringRescanOnEditTests(unittest.TestCase):
                 self.assertIsNone(_owed_rescan_task(conn, None), "a debt the settling scan is about to clear is not news")
                 conn.execute("UPDATE recurring_rescan_owed SET owed_at = datetime('now', '-1 hour')")
                 self.assertIsNotNone(_owed_rescan_task(conn, None))
+
+    # --- changes made by a pairing or a category's settings ----------------------------------------
+
+    def test_a_wallet_pairing_takes_the_bank_charges_out_of_their_series(self):
+        # A subscription a card pays through a wallet is on both accounts. Until the two are paired the card's
+        # side reads as a subscription of its own, and pairing makes it a second record of the wallet's.
+        wallet = self._second_account("PayPal", "paypal")
+        with self._use_db_path():
+            with get_db() as conn:
+                fill_wallet_match_text(conn, [wallet])
+        days = [date.today() - timedelta(days=30 * i) for i in range(8)]
+        charges = [self._txn(payee="PAYPAL *STREAMLY", category="Misc", amount=15.99, when=d) for d in days]
+        self._scan()
+        self.assertIsNotNone(self._series_id_of(charges[0]), "precondition: the card's side is a series")
+        payments = [self._txn_on(wallet, payee="Streamly", category="Misc", amount=15.99, when=d) for d in days]
+
+        with self._use_db_path():
+            self.assertEqual(wallet_pairs.pair_after_decision(get_db()), 8)
+        self.assertEqual({self._series_id_of(i) for i in charges}, {None})
+        self.assertEqual(self._series_of(payments[0]), "Streamly")
+
+    def test_excluding_a_group_from_totals_lets_its_rows_pair_as_a_transfer(self):
+        savings = self._second_account("Savings", "depository")
+        self._money_movement_category("Set aside")
+        with self._use_db_path():
+            with get_db() as conn:
+                group = conn.execute("SELECT parent_id FROM category WHERE id = ?",
+                                     (self.cats["Set aside"],)).fetchone()["parent_id"]
+                conn.execute("UPDATE category SET exclude_from_totals = 0 WHERE id = ?", (group,))
+        out = [self._txn(payee="Online banking to savings", category="Set aside", amount=200.0,
+                         when=date.today() - timedelta(days=30 * i)) for i in range(6)]
+        for i in range(6):
+            self._txn_on(savings, payee="Deposit from checking", category="Set aside", amount=-200.0,
+                         when=date.today() - timedelta(days=30 * i))
+        self._scan()
+        self.assertIsNotNone(self._payee_series_owning(out[0]), "precondition: each side reads as a payee")
+
+        with self._use_db_path():
+            update_category(group, CategoryUpdate(exclude_from_totals=1))
+        self.assertIsNone(self._payee_series_owning(out[0]))
+        self.assertIsNotNone(self._series_id_of(out[0]))
+
+    def test_a_payments_refund_is_owed_a_rescan_with_it(self):
+        payment = self._txn(payee="Harborline Books", category="Misc", amount=40.0, when=date.today())
+        refund = self._txn(payee="HBL Returns", category="Misc", amount=-40.0, when=date.today())
+        with self._use_db_path():
+            with get_db() as conn:
+                conn.execute("UPDATE txn SET category_source = 'refund' WHERE id = ?", (refund,))
+                txn_links.create_link(conn, REFUND_LINK_KIND, [(payment, "payment"), (refund, "refund")])
+                owe_recurring_rescan(conn, [payment])
+        self.assertEqual(set(self._owed()), {"harborline books", "hbl returns"})
+
+    # --- every writer ------------------------------------------------------------------------------
+
+    # Each function that writes what a series is read off, with the one that records the rescan its rows are
+    # owed (itself, when it is the same). A writer missing here fails the test below: record the debt, inside
+    # the write's transaction, then add it. A name is `file:function`, relative to `backend/`.
+    _CORE = "routers/import_export/core.py:"
+    _AMAZON = "routers/import_export/amazon.py:"
+    _RESCAN_OWED_BY = {
+        "db/database.py:_create_refund_follow_trigger": "services/recurring_detection.py:owe_recurring_rescan",
+        "routers/categories.py:_rewrite_branch_categorizations": "routers/categories.py:delete_category",
+        _AMAZON + "_categorize_batch_orders": _AMAZON + "_import_group_to_batch",
+        _AMAZON + "_exclude_charge": _AMAZON + "_owing_rescan",
+        _AMAZON + "_restore_charge": _AMAZON + "_owing_rescan",
+        _AMAZON + "reverse_amazon_order": _AMAZON + "reverse_amazon_order",
+        "services/amazon_order_amount.py:refresh_order_amount": _AMAZON + "_owing_rescan",
+        _CORE + "_insert_imported_transaction": _CORE + "_record_arrivals",
+        _CORE + "_settle_pending": _CORE + "_record_arrivals",
+        _CORE + "_apply_id_match": _CORE + "run_import_parsed",
+        _CORE + "_apply_revision": _CORE + "run_import_parsed",
+        _CORE + "apply_rules_to_batch": _CORE + "_owe_batch_rescan",
+        _CORE + "_adopt_batch_file_labels": _CORE + "_owe_batch_rescan",
+        _CORE + "_set_batch_imported_category_usage": _CORE + "_owe_batch_rescan",
+        _CORE + "apply_batch_category_mappings": _CORE + "_owe_batch_rescan",
+        _CORE + "undo_batches": _CORE + "undo_batches",
+        "routers/rules.py:_apply_rule_to_existing": "routers/rules.py:apply_rule",
+        "routers/sync.py:_refresh_provider_fields": "routers/sync.py:_owe_touched",
+        "routers/sync.py:_advance_pending": "routers/sync.py:_owe_touched",
+        "routers/sync.py:_insert_row": "routers/sync.py:_owe_touched",
+        "routers/transactions.py:settle_rejected_suggestion_rows":
+            "routers/import_export/rule_suggestion_actions.py:_run_action",
+        "routers/transactions.py:restore_categorization_rows":
+            "routers/import_export/rule_suggestion_actions.py:_undo_rule_suggestion_action",
+        "routers/transactions.py:_apply_set_date": "routers/transactions.py:bulk_update_transactions",
+        "routers/transactions.py:_apply_bulk_action": "routers/transactions.py:bulk_update_transactions",
+        "services/categorizer.py:recategorize_all": "routers/sync.py:recategorize",
+        "services/money_movement.py:suppress_batch_funding_legs": _CORE + "_record_arrivals",
+        "services/refund_links.py:_follow": "services/refund_links.py:pair_stated_refunds",
+        "services/refund_links.py:_release": "services/refund_links.py:pair_stated_refunds",
+        "services/reimbursements.py:_restore_state": "services/reimbursements.py:reopen",
+        "services/reimbursements.py:_write_allocations": "services/reimbursements.py:complete",
+        "services/wallet_pairs.py:_exclude": "services/wallet_pairs.py:pair_wallet_rows",
+        "services/wallet_pairs.py:_restore": "services/wallet_pairs.py:pair_wallet_rows",
+        **{name: name for name in (
+            "routers/transactions.py:create_transaction", "routers/transactions.py:update_amount",
+            "routers/transactions.py:override_category", "routers/transactions.py:set_imported_category",
+            "routers/transactions.py:update_merchant", "routers/transactions.py:clear_override",
+            "services/data_problems.py:update_from_source", "services/duplicate_detection.py:resolve_suspect",
+            "services/duplicate_detection.py:carry_user_edits", "services/import_batch_totals.py:delete_transactions",
+            "services/money_movement.py:reverse_batch_money_movement_links", "services/txn_trash.py:_move",
+        )},
+    }
+    # Writers whose rows no series is read off when they run: the demo ledger is scanned whole once it is
+    # built, and a wipe takes the series with the rows.
+    _NO_RESCAN = {"db/demo_examples.py:_categorize", "routers/import_export/backup.py:_wipe_user_data_tables"}
+
+    def _backend_functions(self):
+        """`{file:function: ast node}` for the application's own functions, nested ones under their own name."""
+        backend = Path(__file__).resolve().parents[1]
+        return {
+            f"{path.relative_to(backend).as_posix()}:{node.name}": node
+            for path in backend.rglob("*.py")
+            if not ({"tests", "venv"} & set(path.relative_to(backend).parts)) and path.name != "migrations.py"
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+
+    def _writes_what_a_series_reads(self, function):
+        column = re.compile(r"\b(category_id|amount|date|merchant_name|display_name|raw_name|is_pending|account_id"
+                            r"|trashed_at)\s*=")
+        for node in ast.walk(function):
+            if isinstance(node, ast.JoinedStr):
+                sql = "".join(part.value if isinstance(part, ast.Constant) else "{}" for part in node.values)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value != ast.get_docstring(
+                    function, clean=False):
+                sql = node.value
+            else:
+                continue
+            if re.search(r"INSERT\s+(OR\s+\w+\s+)?INTO\s+txn\s*\(|DELETE\s+FROM\s+txn(\s|$)", sql, re.IGNORECASE):
+                return True
+            for update in re.finditer(r"UPDATE\s+txn\s+SET\s+(.*?)(?:\bWHERE\b|$)", sql, re.IGNORECASE | re.DOTALL):
+                if column.search(update.group(1)) or "{}" in update.group(1):
+                    return True
+        return False
+
+    def test_every_write_a_series_is_read_off_owes_a_rescan(self):
+        # A write that owes nothing leaves the row in the series it was in until the next full scan, and
+        # nothing on screen shows it.
+        functions = self._backend_functions()
+        writers = {name for name, node in functions.items() if self._writes_what_a_series_reads(node)}
+        self.assertEqual(writers, set(self._RESCAN_OWED_BY) | self._NO_RESCAN)
+
+        owes = re.compile(r"\b(owe_recurring_rescan|owe_full_recurring_scan|_owe)$")
+        silent = {payer for payer in self._RESCAN_OWED_BY.values() if payer not in functions or not any(
+            isinstance(node, ast.Call) and owes.search(ast.unparse(node.func)) for node in ast.walk(functions[payer]))}
+        self.assertEqual(silent, set())
 
     # --- the trash ---------------------------------------------------------------------------------
 

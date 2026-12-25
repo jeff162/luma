@@ -55,6 +55,7 @@ from backend.services.money_movement import (
     states_money_movement,
 )
 from backend.services.paypal_conversions import CONVERSION_EVIDENCE_HEADER
+from backend.services.recurring_detection import owe_recurring_rescan
 
 LINK_KIND = "refund"
 PAYMENT_ROLE = "payment"
@@ -161,14 +162,16 @@ def _follow(conn: sqlite3.Connection, refund: dict, payment: dict) -> Optional[d
     }
 
 
-def _release(conn: sqlite3.Connection, link_id: str) -> None:
-    """Delete a pairing, putting the refund's category back if it survives and is still following."""
+def _release(conn: sqlite3.Connection, link_id: str) -> list[str]:
+    """Delete a pairing, putting the refund's category back if it survives and is still following. Returns
+    the refunds it had."""
     link = txn_links.get_link(conn, link_id)
     if not link or link["kind"] != LINK_KIND:
-        return
+        return []
+    refund_ids = [m["txn_id"] for m in link["members"] if m["role"] == REFUND_ROLE]
     prior = (link.get("metadata") or {}).get("refund_prior")
     if isinstance(prior, dict):
-        for refund_id in (m["txn_id"] for m in link["members"] if m["role"] == REFUND_ROLE):
+        for refund_id in refund_ids:
             conn.execute(
                 """UPDATE txn SET category_id = ?, category_source = ?, category_overridden = ?
                    WHERE id = ? AND category_source = ?""",
@@ -177,28 +180,30 @@ def _release(conn: sqlite3.Connection, link_id: str) -> None:
                  refund_id, REFUND_CATEGORY_SOURCE),
             )
     txn_links.delete_link(conn, link_id)
+    return refund_ids
 
 
-def _heal(conn: sqlite3.Connection) -> int:
+def _heal(conn: sqlite3.Connection) -> tuple[int, list[str]]:
     """Drop the pairings that lost a row. A member cascades away with its transaction, but the link has no
     foreign key, so a refund whose payment was emptied from Trash or removed with an account merge would
-    otherwise go on following nothing, out of every rule's reach."""
+    otherwise go on following nothing, out of every rule's reach. Returns the number dropped and the
+    refunds they left behind."""
     stale = conn.execute(
         """SELECT l.id FROM txn_link l LEFT JOIN txn_link_member m ON m.link_id = l.id
            WHERE  l.kind = ? GROUP BY l.id HAVING COUNT(m.txn_id) < 2""",
         (LINK_KIND,),
     ).fetchall()
-    for row in stale:
-        _release(conn, row["id"])
-    return len(stale)
+    return len(stale), [refund_id for row in stale for refund_id in _release(conn, row["id"])]
 
 
 def pair_stated_refunds(conn: sqlite3.Connection) -> dict:
     """Heal what lost its rows, then pair each unpaired refund with the payment it names. Returns
-    ``{"paired": n, "healed": n}``."""
-    healed = _heal(conn)
+    ``{"paired": n, "healed": n}``. The refunds whose category moved are owed a recurring rescan, which the
+    caller settles."""
+    healed, touched = _heal(conn)
     refunds = _refund_candidates(conn)
     if not refunds:
+        owe_recurring_rescan(conn, touched)
         return {"paired": 0, "healed": healed}
     payments = _payments_by_transaction_id(conn, {r["root_id"] for r in refunds})
     paired = 0
@@ -212,7 +217,9 @@ def pair_stated_refunds(conn: sqlite3.Connection) -> dict:
             [(payment["id"], PAYMENT_ROLE), (refund["id"], REFUND_ROLE)],
             metadata={"refund_prior": prior},
         )
+        touched.append(refund["id"])
         paired += 1
+    owe_recurring_rescan(conn, touched)
     return {"paired": paired, "healed": healed}
 
 
@@ -239,8 +246,7 @@ def reverse_batch_refund_links(conn: sqlite3.Connection, batch_id: str) -> int:
             (LINK_KIND, batch_id),
         ).fetchall()
     ]
-    for link_id in link_ids:
-        _release(conn, link_id)
+    owe_recurring_rescan(conn, [refund_id for link_id in link_ids for refund_id in _release(conn, link_id)])
     return len(link_ids)
 
 

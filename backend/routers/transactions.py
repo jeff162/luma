@@ -1551,6 +1551,7 @@ def update_amount(txn_id: str, body: AmountUpdate):
         if refusal:
             raise HTTPException(status_code=400, detail=refusal)
 
+        prior_keys = payee_keys_for_ids(conn, [txn_id])  # a rule limited by amount can rename the row
         conn.execute(
             "UPDATE txn SET amount = ?, content_hash = ? WHERE id = ?",
             (amount, make_hash(row["date"], amount, _hashed_description(row)), txn_id),
@@ -1559,7 +1560,7 @@ def update_amount(txn_id: str, body: AmountUpdate):
         # Membership, the expected-amount band, and which charge on a crowded date represents a series
         # are all read off the amount, and only a scan rewrites them — the same reason the manual insert
         # calls this.
-        owe_recurring_rescan(conn, [txn_id])
+        owe_recurring_rescan(conn, [txn_id], prior_payee_keys=prior_keys)
         updated = conn.execute(
             """SELECT t.id, t.date, t.amount, t.display_name, t.category_id, t.notes,
                       COALESCE(c.name, '') AS category_name
@@ -1753,7 +1754,9 @@ def set_imported_category(txn_id: str, body: CategoryOverride):
             """,
             (body.category_id, cat["name"], txn_id),
         )
+        owe_recurring_rescan(conn, [txn_id])
         resolved = _resolved_tags_response(conn, txn_id)
+    settle_owed_rescans()
     return {"ok": True, **resolved}
 
 

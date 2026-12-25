@@ -36,6 +36,7 @@ from pydantic import BaseModel
 from backend.db.database import get_db
 from backend.routers.transactions import transaction_ids_matching
 from backend.services.transaction_facets import AmountFilter, TransactionFacets, coerce_facets
+from backend.services.recurring_detection import settle_owed_rescans
 from backend.services.reimbursements import (
     DEFAULT_REMINDER_DAYS,
     MAX_REMINDER_DAYS,
@@ -248,16 +249,20 @@ def remove(link_id: str, txn_id: str):
 def complete_reimbursement(link_id: str, body: CompleteRequest):
     """Finish a reimbursement — moving whatever is left over into a real category, if anything is."""
     with get_db() as conn:
-        return _guard(lambda: complete(
+        completed = _guard(lambda: complete(
             conn, link_id, category_id=body.category_id, target_txn_id=body.target_txn_id,
         ))
+    settle_owed_rescans()
+    return completed
 
 
 @router.delete("/{link_id}/complete")
 def reopen_reimbursement(link_id: str):
     """Reopen it, restoring any allocations and claims completing it moved."""
     with get_db() as conn:
-        return _guard(lambda: reopen(conn, link_id))
+        reopened = _guard(lambda: reopen(conn, link_id))
+    settle_owed_rescans()
+    return reopened
 
 
 @router.delete("/{link_id}")

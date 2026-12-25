@@ -1002,254 +1002,138 @@ rules created in bulk are reviewed before any is written (see [Rule suggestions]
 
 ## Recurring series
 
-A recurring series (`recurring_series`) is an obligation whose charges recur: a subscription, a bill, a
-periodic tax. It is a record of its own because recurrence has structure a flag cannot hold: a cadence
-(`weekly` … `annual`, with a canonical `period_days`), an expected amount band, a projected
-`next_due_date` and a lifecycle. `txn.recurring_series_id` links a row to its series; it is a cache the
-detector maintains.
+A recurring series (`recurring_series`) is an obligation whose charges repeat on a schedule: a subscription, a
+bill, a periodic tax. It has a cadence, an expected amount, a next due date and a status.
+`txn.recurring_series_id` links a transaction to its series. That link is derived: a scan rewrites it, so
+nothing else may set it as a lasting choice.
 
-Detection is `backend/services/recurring_detection.py`; the API is `backend/routers/recurring.py`.
+Detection is in `backend/services/recurring_detection.py`.
 
 ### Identity and grouping
 
-- **The detection key is (payee, category, sign).** One payee can bill several things, and category is
-  what separates them. Within a group, amount clustering separates same-category series, and a cluster
-  must be amount-tight so a coincidental subset of noise does not pass as a series.
-- **Both readings of a group are computed.** Two monthly charges a fortnight apart interleave into a
-  plausible biweekly series, so the split by price point is preferred when the whole-set reading is
-  amount-incoherent, the split explains at least as many charges, and each price point has a rhythm.
-- **The payee is the name the row shows**, `display_name` first, then normalized (lower-cased,
-  punctuation to spaces, trailing store numbers and domain endings dropped). A rename or a rule's
-  `clean_name` therefore groups a vendor's spellings.
-- **`payee_key` is derived** from the current members' names and not the editable label: every full scan
-  rebuilds it for every series, so a normalization change cannot strand one, and a scoped scan rebuilds it
-  for the series in its scope before matching, while the renamed rows still point at it, so a series
-  follows its rows through a rename.
-- **The label** is a rule-authored name if the members have one, else the most common name still
-  appearing recently, else the newest member's. `name_source` says who chose it: `detected`, and a payee
-  series is renamed from the rows it owns on every scan, so its name follows a rename of them; or `user`,
-  set when the series editor saves a changed name, which no scan touches. A rule-backed series is named
-  from its rule and a transfer from its accounts, whatever the value. The label does not affect matching.
-- **Timing regularity is the primary signal.** A high-volume irregular payee scores itself out through
-  gap variance, with no name blocklist.
-- **A group that has gone quiet gets no series, not a slower one.** Recency is measured in periods, so
-  the same stale charges read at a longer cadence pass a test they failed at the right one. When a
-  group's rhythm is declined only for staleness, the amount-cluster fallback is not tried, since every
-  cluster is at least as old as the group (`_declined_as_stale`).
+- **A series is one payee, category and direction of money.** One payee can bill for several things, and
+  category separates them. Where two subscriptions share all three, their price points separate them
+  ([Amount](#amount)).
+- **The payee is the name the transaction shows**, so renaming a merchant's spellings to one name groups them.
+  A series follows its transactions through a rename.
+- **Regular timing is what makes a series.** A payee with many irregular charges gets none, whatever its name.
+- **A payee that has gone quiet gets no new series.** Read at a longer cadence, the same old charges would
+  look current, so a stopped monthly charge would come back as a semiannual one.
+- **`name_source` records whose the label is.** A `detected` label follows the charges. A `user` label was
+  typed, and no scan changes it. A rule-backed series is named from its rule and a transfer from its accounts.
+  The label never affects matching.
 
 ### Amount
 
-`amount_mode` is `variable` (the default) or `fixed`. A `variable` series ignores amount when matching,
-because a bill recurs on schedule while its amount moves. A `fixed` series matches only charges inside
-its band. The detector sets `fixed` only where a group resolved into more than one series and this one
-sits at a single price point, since there the amount is all that tells them apart. Rule-backed and
-manually created series are always `variable`; for a rule-backed one the rule owns the amount gate.
-
-- **Every amount gate has a grace band**, narrower than the jump the detector splits price points on, so
-  a price rise still matches and can be reported, and the gate cannot re-merge a split pair.
-- **`amount_min` / `amount_max` are derived**: rewritten by every scan from the rows the series owns.
-- **`expected_min` / `expected_max` are pinned by the user**, never rewritten, and win when set.
-  Pinning marks the series user-owned.
-- **A band is extended to take in a new price, never moved onto it.** Membership is re-derived from the
-  whole ledger on every scan, so a band relocated to the new amount stops matching the series' own
-  history. *Accept new amount* moves only the bound the charge falls outside, and is offered only on a
-  `fixed` series; on a `variable` one the band gates nothing.
-- **The sign is applied before the bounds are ordered.** The band editor works in magnitudes, and
-  negating swaps which bound is lower.
+- **`amount_mode` is `variable` or `fixed`.** A `variable` series ignores amount, because a bill recurs on
+  schedule while its amount moves. A `fixed` one takes only charges near its price. The detector uses `fixed`
+  only where price is all that separates two series of one payee.
+- **The *Amount* button sets the mode on any series except a rule-backed one**, whose rule holds the amount
+  limits.
+- **`amount_min` and `amount_max` are derived** from the charges the series holds. `expected_min` and
+  `expected_max` are the user's, take precedence, and are never rewritten.
+- **`expected_amount` is the median charge.** For a transfer it is a magnitude, since the accounts carry the
+  direction.
+- **A `fixed` series also takes charges slightly outside its range**, so a price rise stays in the series that
+  should report it.
+- **A range is extended to a new price, never moved to it.** Every scan matches the series again, so a range
+  moved to the new price would drop the earlier charges.
 
 ### Membership
 
-- **A transaction belongs to at most one series, and `occurrence_count` equals the linked-row count.**
-  User-owned series claim in priority order (rule-backed first, then active before ended,
-  account-scoped before account-agnostic, limited to a category before not, then confidence), each taking
-  only unclaimed rows, and stats are written from exactly the rows owned.
-- **An auto candidate is skipped when a user-owned series covers it**: same payee and category with an
-  overlapping account scope, where NULL covers every account.
-- **A row a link set aside as a second record of counted money is not a member of anything**
-  (`is_second_record_sql`, `services/link_held_rows.py`): an Amazon order's card charge, and the
-  excluded card or bank side of a PayPal payment pair. The counted row carries the series; the charge
-  would surface the same obligation again as money movement, and transfer pairing cannot absorb it
-  because both rows go the same direction. A PayPal transfer pair's legs and a wallet funding leg stay in
-  the pool: they are held out of the totals but are not second records, and the transfer legs are the
-  movement.
-- **One charge per occurrence date.** When several share a date, the one closest to the series' typical
-  amount is the member and the rest are left for other series. This is why there is no
-  duplicated-charge signal: a real double charge is import dedupe's question.
-- **`recurring_membership_override`** (`txn_id`, `series_id`, `state = 'excluded'`) keeps a matched row
-  out of a series. It is its own table because membership is rebuilt each scan; `reconcile_series`
-  subtracts exclusions before the one-per-date selection. Setting one confirms the series, so an auto
-  series is not re-minted under a new id. Only `excluded` is written; a row that should belong and does
-  not is corrected by fixing its name or the rule. `state = 'clear'` removes the override.
-- The list feed carries `recurring_series_name`, `recurring_rule_id` and
-  `recurring_excluded_series_id`, and the transactions filter accepts `recurring_excluded_series_id`.
+- **A transaction belongs to at most one series**, and `occurrence_count` is the number linked.
+- **A series takes one charge per date**, the one closest to its usual amount. A real double charge is a
+  question for duplicate detection.
+- **A second record of counted money belongs to no series.** An Amazon order's card charge is one: the order
+  carries the series.
+- **A scan reads about 25 months.** Older charges drop out of an active series. An ended series keeps the ones
+  it has.
+- **Removing a transaction is remembered** in `recurring_membership_override` and applied on every scan.
+  Nothing can be forced in: a charge that only shares a payee, such as a late fee, would distort the series.
+  One that belongs is brought in by correcting its name or widening the rule.
 
 ### Curation and lifecycle
 
-- **`source`, `confirmed`, `status`.** A scan rewrites `source='auto'`, `confirmed=0`,
-  `status='active'` series wholesale. Manual (`source='manual'`), confirmed and suppressed series are
-  user-owned and never overwritten. Confirm, suppress, edit, manual create, pin and exclude all make a
-  series user-owned.
-- **A user-owned series' cadence is never re-derived.** A scan rewrites its counts, amounts,
-  `last_txn_date` and `next_due_date` from the rows it owns (`_write_series_stats`), and its label while
-  `name_source` is `detected` (*Identity and grouping*), never `cadence` or `period_days`: confirming
-  adopts the schedule along with the series.
-- **A candidate matching a user-owned identity is not proposed.** The identity is
-  `(payee_key, category_id, account_id, price point)`. A component NULL on either side matches
-  anything: category is derived from member rows, which keep being recategorized, so a decision made
-  while the charges were uncategorized must still cover them afterwards. The price point is NULL for a
-  `variable` series; with it, two price points of one payee are separate identities.
-- **`suppressed`** means the detector was wrong. The series owns no transactions and persists so the
-  candidate is not proposed again. `suppressed_member_ids` snapshots what it held before the links are
-  dropped, because membership is a periodicity fit and cannot be re-derived by query. `restore` clears
-  it.
-- **`ended`** means the series was real and has stopped. It keeps its transactions, is left out of
-  forecasts, and has its `next_due_date` frozen. A scan reactivates it when a charge lands on or after
-  that date, so a resubscription revives the same record. Only the user sets it; the missed-charge
-  signal offers it and never writes it.
-- **`created_at` means first detected.** An auto series is deleted and re-inserted with a new id on
-  every scan, so `scan_and_store` carries `created_at` across by the identity tuple
-  `(payee_key, category_id, scope_account_id)`. Anything that must outlive a rebuild is keyed by that
-  tuple, not the id.
+- **A detected series is the detector's until the user acts on it.** Each scan deletes and rebuilds it with a
+  new id, so anything that has to last is keyed by its identity: payee, category, account and, for a `fixed`
+  series, price.
+- **Confirming, editing, ending or rejecting a series, or removing a transaction from it, makes it the
+  user's.** A scan then updates its amounts and dates but never its cadence, and does not propose another
+  series over it. A blank category or account on either side counts as a match, since a series rejected while
+  uncategorized has to stay rejected once its charges are categorized.
+- ***Back to suggested* returns a detected series to the detector.** One with a removed transaction is kept as
+  it stands, since rebuilding it would put the transaction back.
+- **`suppressed` means it was never recurring.** The series holds no transactions and stays on record so it is
+  not proposed again. `suppressed_member_ids` records what it held, which cannot be worked out again later.
+- **`ended` means it was real and has stopped.** It keeps its transactions and is not forecast. A charge on or
+  after its frozen due date makes it active again. Only the user ends a series.
+- **`created_at` is when the series was first detected**, not when it was last rebuilt.
 
 ### Rule-backed series
 
-A rule with `is_recurring` set owns a series (`source='rule'`, `rule_id`, `confirmed=1`) whose
-membership is the rule's matches, through the same predicate rule apply uses
-(`categorizer.rule_matches_row`). `is_recurring` is a valid rule action on its own.
+A rule with `is_recurring` set has a series whose members are the transactions the rule matches.
 
-- **A scoped scan reconciles the rule-backed series only when something could have changed what one
-  holds**, and then all of them, against the whole window, since their members can span payees. That is
-  when an edited row is linked to one or its rule matches an edited row as it now stands
-  (`_rule_series_touching`, recorded with the debt as `series:<id>`), or when one's rule differs from the
-  one it was last reconciled against (`rule_fingerprint`, compared on every scan so a rule edit on any
-  path is caught). Nothing else can move their rows, because they claim ahead of every other series
-  whatever their status. Creating, editing or removing one relinks them all at once
-  (`relink_rule_series`).
-- **Suppress** and **delete** clear the rule's `is_recurring` and drop the series, deleting the rule if
-  that leaves it with no action. **End** keeps the flag, so a resubscription can resume it.
-- Deleting the rule, merging it away, or unchecking the flag drops the series.
-- **Two rule-backed series can match one row, and rule precedence decides which holds it**, ahead of
-  status, so the row's series and its category come from the same rule (`_reconcile_priority`, ranked by
-  `rule_specificity_order_sql`). They are reconciled together, never one alone, because reconcile does
-  not take a row from a series outside the set it is given.
+- **A rule's series comes first.** No other series takes a transaction it matches. Where two recurring rules
+  match one transaction, rule precedence decides, so its category and series come from the same rule.
+- **Ending the series leaves the rule recurring**, so a later charge can resume it.
+- **Rejecting or deleting the series turns the flag off.** A rule with no other action goes to the trash with
+  its flag still on, so restoring the rule brings the series back.
+- **Deleting the rule or turning off its flag removes the series.** Merging the rule into another moves the
+  series to the surviving rule, unless that rule has its own.
 
 ### When a scan runs
 
-`scan_and_store` takes an optional `payee_keys` scope.
-
-- **Scoped**: a completed import or sync reprocesses only the payees it touched. It does not stamp the
-  watermark and does not re-derive payee keys.
-- **Every path that writes a category, merchant name, date, amount, trash state, new rows or removes
-  rows owes the payees it touched a rescan** (`owe_recurring_rescan`). Trash moves owe through the trash
-  helpers, and the two hard deletes (`delete_transactions`, `undo_batches`) owe before the rows go, since
-  a payee is read off the row. A path whose effect no payee list can name owes a full one
-  (`owe_full_recurring_scan`): a global recategorize, a transfer-pair answer, and a change to the
-  account a row resolves to, since a series' account scope and the two sides of a movement are read
-  through it. Regrouping goes through `set_account_parent` (`services/account_groups.py`), and a
-  removal that reassigns transactions owes from `reassign_account_references`. The scope
-  is the payees the rows belong to now plus those they belonged to before, so the caller reads the prior
-  keys before it writes. A no-op edit owes nothing and a bulk edit owes once, because a scan loads the
-  whole detection window before it filters by payee.
-- **The debt is recorded inside the write's transaction and settled after it commits**
-  (`settle_owed_rescans`), in a connection of its own. A scan held inside the write held the write lock
-  for all of its reading. The debt row in `recurring_rescan_owed` is what makes the split safe: a scan
-  that fails, or a process that stops before it runs, leaves the debt standing, and **every scan settles
-  what is owed within its scope**, so the next one retries it. A failed settle never fails the write it
-  follows. `generation` moves each time a payee is owed again, and a scan deletes only the generation it
-  read, so a write that lands during a scan keeps its own debt.
-- **The checks an ingest owes the rows it brought are debts too** (`services/ingest_followups.py`): the
-  duplicate sweep, the garbled-copy check and the marketplace order link each look only at those rows,
-  so no later ingest goes over them again. Each is recorded in `ingest_followup_owed` inside the ingest's
-  transaction and deleted in the transaction of the check that settles it. The ingest settles its own at
-  once; one still owed after `OVERDUE_MINUTES` is retried by the duplicate catch-up at app load. A retried
-  garbled-copy check has no file line to keep as evidence, so it lists the row without one. Refund and
-  wallet pairing go over the whole ledger after every ingest and owe nothing.
-- **An overdue debt** (older than `OWED_RESCAN_OVERDUE_MINUTES`) has lost its settling scan. App load
-  settles it, and Tasks reports it, because the series, members and findings read off those payees are
-  known to be stale until a scan runs. A younger debt is left to the scan already settling it. The table
-  is derived state: not backed up, and wiped with the ledger.
-- **A payee series holding a paired row is always in scope** (`_payee_keys_holding`), because a
-  movement's two legs sit in different payee groups and an edit to one changes the other.
-- **Full** (`run_auto_scan`): app load calls `maybe_auto_scan`, which runs a global scan when none has
-  run or the last is older than about a day. `POST /sync/recategorize` triggers one directly, since it
-  can rename payees across the ledger.
-- The watermark is `db_meta.recurring_last_scan_at`, one per data database, because a database has one
-  set of series whoever loads it first.
+- **Any write that changes what a series is read from owes a rescan**: a category, name, date, amount or trash
+  state, transactions added or removed, or a link that makes one a second record. `owe_recurring_rescan`
+  covers the payees touched, including the one a renamed transaction left. `owe_full_recurring_scan` is for a
+  change no list of payees can name, such as which account a transaction resolves to or which categories are
+  money movement. `test_recurring_rescan_on_edit.py` fails for a writer that owes nothing.
+- **The debt is recorded in the write's transaction and settled after it commits**, because a scan inside the
+  write would hold the write lock for all its reading. A scan that fails leaves the debt for the next one.
+- **An overdue debt is retried when the app loads, and Tasks reports it**, since series and findings are out
+  of date until it is settled.
+- **A full scan, covering every payee, runs about once a day**, when the app loads.
 
 ### Money movement and transfer pairs
 
-A series whose category or group is `exclude_from_totals` is money movement, unless the category is a
-Reimbursable leaf (`excluded_categories.money_movement_sql`). That is derived at read time and shown as a
-badge. A receivable is excluded but its money did leave or arrive, so read as movement a repayment paired
-with the expense it repays as a transfer between the two accounts. Transfer pairing, this badge and
-[wallet funding pairs](#wallet-funding-pairs) all ask the question through that one helper; the reports,
-which ask whether a row counts, read the exclusion alone.
+**Money movement is money that did not enter or leave the household**: any category excluded from totals,
+except under Reimbursable, whose money did. Everything that asks this uses `money_movement_sql`. Reports ask
+whether a transaction counts, and read the exclusion alone.
 
-A movement between two tracked accounts is **one series that owns both legs**
-(`services/transfer_pairs.py`). `account_id` is the paying side, `counterpart_account_id` the receiving
-side, and `payee_key` is a synthetic `transfer:<from>:<to>`, because its identity is the two accounts
-and the category.
+A recurring transfer between two tracked accounts is one series holding both sides. `account_id` pays and
+`counterpart_account_id` receives.
 
-- **Rows are paired first and scored second.** Two rows pair when they have the same absolute amount and
-  category, on different accounts, in opposite directions, within `PAIR_WINDOW_DAYS`. Names are not
-  consulted, because two institutions describe one movement differently and change their descriptors
-  over time. A window is used because the two sides post on their own schedules. Resolution is
-  nearest-date-first across the whole pool, so the result does not depend on row order.
-- **Only money-movement categories pair.** Same-amount opposite rows in counted categories are
-  coincidences.
-- **A movement is all-or-nothing.** Its occurrences are pairs, so a movement that cannot have all its
-  rows is not inserted, and a confirmed series drops both legs of a movement when one is excluded from it or
-  held by a rule-backed series. The series' amounts are magnitudes, since its accounts carry the direction.
-- **The pair takes its rows from a payee series.** `scan_and_store` passes paired rows to
-  `reconcile_series` as `reserved`. Nothing is deleted: a confirmed payee series keeps the charges it
-  holds outside the payment.
-- **A rule-backed series wins over a pair.** `_rule_backed_holdings` is read before the reconcile, and a
-  movement touching one of those rows defers whole.
-- **A tie is asked** (`GET /recurring/transfer-review`): two same-day, same-amount candidates.
-  `transfer_pair_decision` stores the answer (`receiving_txn_id`, or NULL for a dismissal), and
-  `pair_money_movements` applies stored answers before it infers anything. An answer is kept until it is
-  taken back or one of its rows is purged. The review lists it as resolved only while pairing still
-  applies it (its rows live, in the window and money movement), so a row restored from the trash brings
-  its answer back without asking again.
-- **A paired row is never payee material**, even when its pairs score no rhythm.
-  `detect_transfer_series` returns every paired row id, and the payee pass runs over the pool without
-  them.
-- The transfer pass reads every money-movement row in the window even on a scoped scan.
+- **The two sides are matched by amount, category and date, never by name**, because two banks describe one
+  transfer differently.
+- **A transfer has both sides or neither.** Removing one side from a series removes the other.
+- **A transfer takes its transactions from any series matched by name**, which would be reading one payment's
+  two descriptions. It does not take them from a rule-backed series.
+- **A tie is left to the user.** When candidates are equally close in date, none is paired and the review
+  asks. `transfer_pair_decision` keeps the answer until it is taken back or one of its transactions is purged.
 
-One obstacle, tracked in [`backlog/recurring-detection.md`](backlog/recurring-detection.md):
-
-- **A pair that is not a series is shown nowhere.** Pairing is derived per scan and not stored, so no
-  other surface can ask whether a row is half of a transfer.
+One obstacle, tracked in [`backlog/recurring-detection.md`](backlog/recurring-detection.md): a pair that
+does not recur is shown nowhere, because pairs are not stored.
 
 ### Signals
 
-Upcoming, missed, new series and price change are derived on read (`services/recurring_signals.py`) and
-not stored.
+Upcoming, missed, new and changed-amount findings are derived on read.
 
-- **A price change is measured against the occurrences before the latest charge.** The stored band
-  cannot detect one, because the scan has already widened it to include the new charge. Tightness is
-  judged over the whole prior history and the range over the recent window, so a seasonal bill is not
-  read as fixed-price. A step the previous occurrence already made is not reported again.
-- **Excluding the charge a price-change finding names can raise the previous step in its place**, since
-  that step was hidden only by the newer charge.
-- **A dismissal on a `variable` series widens the range later charges are compared against**
-  (`_load_accepted_amounts`), to the dismissed amount and no further. It is derived by joining the
-  dismissals, so restoring one narrows the range again. It does not apply to a `fixed` series.
-- **A one-off dismissal** (`recurring_signal_dismissal.one_off`) leaves the charge in the series and out
-  of the history later charges are judged against (`_load_one_off_charges`). It is accepted only for
-  the price-change kind.
-- **Lateness is measured against data freshness.** "Now" for a missed charge is the newest live
-  transaction on the series' account (the ledger's newest for an account-agnostic series), never later
-  than today, so a month without an import raises nothing.
-- **A charge due after the series' account closed is neither upcoming nor missed** (see
-  [Closing an account](#closing-an-account)). An account-agnostic series is never closed.
-- **`presumed_ended`** is a reading derived once a series has missed `_PRESUMED_ENDED_PERIODS` whole
-  periods. It changes what the signal offers and writes no status.
+- **Only a series the user has accepted is forecast or reported missed or changed.** A suggestion raises only
+  *Newly detected*. An upcoming charge is never a task.
+- **A charge is late by the data, not the calendar.** Lateness is measured from the newest transaction on the
+  series' account, so a month without an import reports nothing.
+- **A closed account's series raises nothing due after the closing date.**
+- **A changed amount is judged against earlier charges**, since the stored range already includes the new one.
+  A change that has already repeated is not reported again.
+- **What dismissing a changed amount does depends on how steady the earlier charges were**, not on
+  `amount_mode`. With steady amounts it settles that charge only. Otherwise the amount becomes part of the
+  accepted range. A one-off dismissal leaves the charge out of later comparisons.
+- **Several missed charges in a row suggest that a series has ended.** The finding offers to end it and
+  changes nothing itself.
 
-`recurring_signal_dismissal` is the signals' only stored state. It is keyed by each signal's
-fingerprint (a transaction id, or a series identity tuple plus a date) and not by series id. It has no
-foreign key; a dismissal whose subject is trashed stops matching. It is shared across users and is per
-finding.
+`recurring_signal_dismissal` stores dismissals, shared by all users. It also holds those of rule checks and
+balance findings. A backup carries it with the series, removed transactions and transfer answers, but not the
+rescans owed.
 
 ## Import batches and profiles
 
@@ -1461,6 +1345,22 @@ scan, `retire_flags_no_longer_raised` clears the unresolved flags the current ru
 because the scan only adds flags. That includes a second open copy from one source of the same row; the
 copy with the strongest text and then the nearest date keeps the flag, and the scan then pairs the others
 with their own twins.
+
+### Checks owed to new rows
+
+Some checks run after an ingest commits and look only at the rows it brought, including the soft-duplicate
+sweep and the link from a new charge to its Amazon order. No later ingest goes over those rows again, so a
+check that failed without a record would never be made.
+
+- **The ingest records each check it owes in its own transaction** (`ingest_followup_owed`,
+  `services/ingest_followups.py`). The record is deleted in the transaction of the check that settles it, so a
+  failed check, or a process that stopped first, leaves it standing.
+- **The ingest settles its own checks at once.** One still owed after that is retried when the app loads.
+- **A check has to be safe to run twice on the same rows**, since two settles can overlap.
+- **A check that goes over the whole ledger owes nothing**, because the next ingest runs it again. Refund and
+  wallet pairing are examples.
+
+A backup does not carry the checks owed, and replacing the ledger clears them.
 
 ### Evidence field roles
 
@@ -2137,7 +2037,7 @@ the order by an `amazon_order` link, whose `external_ref` is the order id.
 - **Ingestion is keyed on the order id.** A re-imported order that has a link is `already_applied`; an
   items file for an order that already carries item detail is `already_enriched`.
 - **Orders and charges converge in either order.** Every CSV import and sync runs
-  `link_orders_to_new_charges` over the rows it brought (owed with them, `services/ingest_followups.py`), pairing every unmatched order that expects one of
+  `link_orders_to_new_charges` over the rows it brought (see [Checks owed to new rows](#checks-owed-to-new-rows)), pairing every unmatched order that expects one of
   their amounts by the balance rule below. It runs before PayPal pairing.
 - **Same-amount orders balanced by as many charges pair up** (`_pair_balanced_orders`: after each import
   and Discard over the batch's orders, after each ingest over the ledger's). They are distinct purchases the matcher could not tell apart, and which charge pairs with which

@@ -50,7 +50,7 @@ from datetime import date, timedelta
 from backend.services import signal_dismissals
 from backend.services.account_groups import replace_account_token
 from backend.services.closed_accounts import closed_on_by_root
-from backend.services.recurring_detection import SERIES_SCOPE_ACCOUNT_SQL
+from backend.services.recurring_detection import SERIES_SCOPE_ACCOUNT_SQL, _amount_identity_key
 
 # How far ahead the forward view looks. Upcoming is a budgeting aid rather than an anomaly, so it is
 # surfaced as its own view and never as a task — a badge that counts ordinary life stops meaning
@@ -71,8 +71,8 @@ _PRESUMED_ENDED_PERIODS = 2
 
 # A series whose past amounts are this tight (coefficient of variation) is treated as fixed-price, and
 # judged by a step away from its trailing median. Anything looser is a variable bill, judged only when
-# a charge lands outside the range it has ever occupied — a water bill that swings with the season must
-# not report a price change every summer. Mirrors the detector's `_FALLBACK_AMOUNT_CV_MAX`.
+# a charge lands outside its recent range and the amounts the user has accepted — a water bill that swings
+# with the season must not report a price change every summer. Mirrors the detector's `_FALLBACK_AMOUNT_CV_MAX`.
 _FIXED_AMOUNT_CV_MAX = 0.15
 _FIXED_STEP_FRACTION = 0.15
 _VARIABLE_STEP_FRACTION = 0.25
@@ -108,13 +108,15 @@ def _parse_date(value):
 def _identity_key(series) -> str:
     """The stable identity of a series across scans: the tuple the detector itself dedupes candidates
     by. A series id cannot be used — auto series are re-minted on every scan — so any dismissal that
-    must outlive a rebuild is fingerprinted with this instead."""
+    must outlive a rebuild is fingerprinted with this instead. The price point is part of it only for a
+    series that has one, or one payee's two subscriptions would share a key and one dismissal would
+    silence both."""
     account_id = series["scope_account_id"] if "scope_account_id" in series.keys() else series["account_id"]
-    return "|".join([
-        str(series["payee_key"] or ""),
-        str(series["category_id"] or ""),
-        str(account_id or ""),
-    ])
+    parts = [str(series["payee_key"] or ""), str(series["category_id"] or ""), str(account_id or "")]
+    amount_key = _amount_identity_key(series)
+    if amount_key is not None:
+        parts.append(f"{amount_key:.2f}")
+    return "|".join(parts)
 
 
 # The signal kinds whose key carries a series fingerprint, and through it the account ids a series is keyed by.
@@ -401,12 +403,11 @@ def _price_change(series, occurrences: list[dict], accepted: list[float] | None 
                   one_offs: set[str] | None = None) -> dict | None:
     """The latest charge judged against the ones before it — the comparison the stored band cannot make.
 
-    Which threshold applies depends on how tight the series' own history is, and **both the tightness
-    test and the range are taken over the whole prior history, not a trailing window**. A seasonal bill
-    is the case that forces it: four consecutive winter gas bills look tight in isolation, so a trailing
-    window would classify the series as fixed-price and then report the following summer as a collapse.
-    Only the *median* the step is measured from comes from the recent window, because that is what a
-    fixed series' current price means.
+    Which threshold applies depends on how tight the series' own history is, and **the tightness test reads
+    the whole prior history, not a trailing window**. A seasonal bill is the case that forces it: four
+    consecutive winter gas bills look tight in isolation, so a trailing window would classify the series as
+    fixed-price and then report the following summer as a collapse. The median a step is measured from and
+    the range a variable charge is compared with both come from the recent charges.
 
     - **Fixed** (tight history): a modest step from the recent median.
     - **Variable**: only a charge beyond the recent range *widened by `accepted`* — the amounts whose
@@ -415,6 +416,7 @@ def _price_change(series, occurrences: list[dict], accepted: list[float] | None 
       what someone has actually accepted.
 
     Either way a step the *previous* charge already made is not reported again: the hike was news once.
+    Excluding the latest charge from the series can therefore report the previous step in its place.
 
     Charges in `one_offs` (see `_load_one_off_charges`) are not part of the history a later charge is
     judged against — neither the baseline, the tightness test, nor the "previous" of the settled rule.

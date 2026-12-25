@@ -32,6 +32,7 @@ import json
 import re
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from collections import Counter
 from datetime import date
 from urllib.parse import urlsplit
@@ -57,7 +58,7 @@ from backend.services.import_batch_totals import refresh_batch_coverage
 from backend.services.reconciliation_attention import batch_attention
 from backend.services.review_flagging import REVIEW_PRIOR_KEY, flags_new_transactions, restore_review_flag
 from backend.services.rule_suggestion_review import release_rule_suggestion_rows
-from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
+from backend.services.recurring_detection import owe_recurring_rescan, payee_keys_for_ids, settle_owed_rescans
 from backend.services.restore_state import require_no_pending_restore
 from backend.services.demo_gate import require_no_demo_data
 from backend.routers.import_export import marketplaces
@@ -878,8 +879,16 @@ def _import_group_to_batch(
 
     if apply_categorization:
         _categorize_batch_orders(conn, batch_id)
-    rule_alerts.record_arrivals(
-        conn, [r["id"] for r in conn.execute("SELECT id FROM txn WHERE import_batch_id = ?", (batch_id,))])
+    new_ids = [r["id"] for r in conn.execute("SELECT id FROM txn WHERE import_batch_id = ?", (batch_id,))]
+    rule_alerts.record_arrivals(conn, new_ids)
+    # Item detail added to an earlier order counts too, since a rule can match on it.
+    linked_charges = [r["txn_id"] for r in conn.execute(
+        """SELECT c.txn_id FROM txn_link_member c
+           JOIN   txn_link l ON l.id = c.link_id AND l.kind = ?
+           JOIN   txn_link_member o ON o.link_id = l.id AND o.role = 'order'
+           JOIN   txn t ON t.id = o.txn_id
+           WHERE  c.role = 'charge' AND t.import_batch_id = ?""", (LINK_KIND, batch_id))]
+    owe_recurring_rescan(conn, [*new_ids, *linked_charges, *enriched_txn_ids])
 
     conn.execute(
         "UPDATE import_batch SET row_count = ? WHERE id = ?",
@@ -1823,6 +1832,23 @@ def amazon_import_detail_endpoint(batch_id: str):
         return amazon_import_detail(conn, batch_id)
 
 
+@contextmanager
+def _owing_rescan(conn: sqlite3.Connection, link_ids, txn_ids=()):
+    """Owe a recurring rescan to the orders and charges of these links, as they stand before and after the
+    change made inside, and to `txn_ids`. A charge joining or leaving an order changes category and stops
+    or starts being a second record of the order's money, and the order's amount, category and name can
+    follow its charges. The caller settles it."""
+    link_ids = list(link_ids)
+
+    def members() -> set[str]:
+        return {txn_id for link_id in link_ids for txn_id in txn_links.member_txn_ids(conn, link_id)}
+
+    ids = members() | set(txn_ids)
+    prior = payee_keys_for_ids(conn, list(ids))
+    yield
+    owe_recurring_rescan(conn, sorted(ids | members()), prior_payee_keys=prior)
+
+
 def link_amazon_charges(conn: sqlite3.Connection, link_id: str, charge_txn_ids, *, manually: bool = True,
                         recategorize: bool = True) -> dict:
     """Hand-reconcile an unmatched order to one *or more* card charges — one for a plain manual link, several
@@ -1835,7 +1861,16 @@ def link_amazon_charges(conn: sqlite3.Connection, link_id: str, charge_txn_ids, 
     another Amazon link (so one action can't double-exclude or steal a linked charge). ``manually`` is False
     for the automatic passes that reuse this (equal-amount pairing, the after-ingest match). ``recategorize``
     re-runs the rules over the order once its charge text is in (see `refresh_order_from_charges`); an
-    import's own pairing pass passes False, since the import's categorization follows."""
+    import's own pairing pass passes False, since the import's categorization follows. The automatic passes
+    owe the recurring rescan for all their links at once; a manual link owes its own here."""
+    if manually:
+        with _owing_rescan(conn, [link_id], charge_txn_ids or []):
+            return _link_charges(conn, link_id, charge_txn_ids, manually=True, recategorize=recategorize)
+    return _link_charges(conn, link_id, charge_txn_ids, manually=False, recategorize=recategorize)
+
+
+def _link_charges(conn: sqlite3.Connection, link_id: str, charge_txn_ids, *, manually: bool,
+                  recategorize: bool) -> dict:
     link = txn_links.get_link(conn, link_id)
     if not link or link.get("kind") != LINK_KIND:
         raise ValueError("Unknown Amazon order link")
@@ -1895,9 +1930,11 @@ def amazon_link_charge_endpoint(body: ManualLinkRequest):
     """Manually link an unmatched Amazon order (from the reconciliation report) to a card charge."""
     with get_db() as conn:
         try:
-            return manual_link_charge(conn, body.link_id, body.charge_txn_id)
+            result = manual_link_charge(conn, body.link_id, body.charge_txn_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+    settle_owed_rescans()
+    return result
 
 
 class LinkChargesRequest(BaseModel):
@@ -1910,9 +1947,11 @@ def amazon_link_charges_endpoint(body: LinkChargesRequest):
     """Link an unmatched Amazon order to several card charges at once (a split order's shipment charges)."""
     with get_db() as conn:
         try:
-            return link_amazon_charges(conn, body.link_id, body.charge_txn_ids)
+            result = link_amazon_charges(conn, body.link_id, body.charge_txn_ids)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+    settle_owed_rescans()
+    return result
 
 
 def _refuse_if_split(conn: sqlite3.Connection, link_id: str) -> None:
@@ -1958,16 +1997,17 @@ def add_order_charge(conn: sqlite3.Connection, link_id: str, charge_txn_id: str)
     ).fetchone():
         raise ValueError("That charge is already linked to an Amazon order")
 
-    meta.setdefault(BASE_AMOUNT_KEY, round(order["amount"], 2))
-    priors = meta.get("charge_priors") if isinstance(meta.get("charge_priors"), dict) else {}
-    priors[charge_txn_id] = _exclude_charge(conn, charge_txn_id)
-    meta["charge_priors"] = priors
-    meta[ADDED_CHARGES_KEY] = [*added_charge_ids(meta), charge_txn_id]
-    txn_links.add_member(conn, link_id, charge_txn_id, "charge")
-    clear_flags_between_amazon_orders(conn, charge_txn_id)
-    conn.execute("DELETE FROM amazon_charge_reviewed WHERE txn_id = ?", (charge_txn_id,))
-    txn_links.set_metadata(conn, link_id, meta)
-    refresh_order_from_charges(conn, link_id, recategorize=True)
+    with _owing_rescan(conn, [link_id], [charge_txn_id]):
+        meta.setdefault(BASE_AMOUNT_KEY, round(order["amount"], 2))
+        priors = meta.get("charge_priors") if isinstance(meta.get("charge_priors"), dict) else {}
+        priors[charge_txn_id] = _exclude_charge(conn, charge_txn_id)
+        meta["charge_priors"] = priors
+        meta[ADDED_CHARGES_KEY] = [*added_charge_ids(meta), charge_txn_id]
+        txn_links.add_member(conn, link_id, charge_txn_id, "charge")
+        clear_flags_between_amazon_orders(conn, charge_txn_id)
+        conn.execute("DELETE FROM amazon_charge_reviewed WHERE txn_id = ?", (charge_txn_id,))
+        txn_links.set_metadata(conn, link_id, meta)
+        refresh_order_from_charges(conn, link_id, recategorize=True)
     return {"status": "added"}
 
 
@@ -1980,7 +2020,8 @@ def remove_order_charge(conn: sqlite3.Connection, link_id: str, charge_txn_id: s
     if charge_txn_id not in added_charge_ids(link.get("metadata") or {}):
         raise ValueError("That charge was not added to this order")
     _refuse_if_split(conn, link_id)
-    _detach_charge(conn, link_id, charge_txn_id)
+    with _owing_rescan(conn, [link_id]):
+        _detach_charge(conn, link_id, charge_txn_id)
     return {"status": "removed"}
 
 
@@ -1989,9 +2030,11 @@ def amazon_add_order_charge_endpoint(body: ManualLinkRequest):
     """Add a charge paid with card rewards to a matched order (the reconciliation's Add to order…)."""
     with get_db() as conn:
         try:
-            return add_order_charge(conn, body.link_id, body.charge_txn_id)
+            result = add_order_charge(conn, body.link_id, body.charge_txn_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+    settle_owed_rescans()
+    return result
 
 
 @router.post("/amazon/remove-order-charge")
@@ -1999,9 +2042,11 @@ def amazon_remove_order_charge_endpoint(body: ManualLinkRequest):
     """Take an added charge back off its order."""
     with get_db() as conn:
         try:
-            return remove_order_charge(conn, body.link_id, body.charge_txn_id)
+            result = remove_order_charge(conn, body.link_id, body.charge_txn_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+    settle_owed_rescans()
+    return result
 
 
 def dismiss_split_suggestion(conn: sqlite3.Connection, link_id: str) -> dict:
@@ -2076,7 +2121,8 @@ def _charge_prior_for(meta: dict, charge_id: str) -> Optional[dict]:
 
 def _detach_charge(conn: sqlite3.Connection, link_id: str, charge_id: str) -> None:
     """Remove a charge from an order link and restore its pre-exclusion categorization (mirrors undo), so a
-    charge being trashed or replaced isn't left both categorized-as-funding and orphaned."""
+    charge being trashed or replaced isn't left both categorized-as-funding and orphaned. The caller owes the
+    recurring rescan (`_owing_rescan`)."""
     link = txn_links.get_link(conn, link_id)
     meta = (link.get("metadata") or {}) if link else {}
     prior = _charge_prior_for(meta, charge_id)
@@ -2211,11 +2257,16 @@ def _pair_balanced_orders(conn: sqlite3.Connection, orders: list[dict], *, recat
       a trashed row.
 
     Returns the number of orders newly paired."""
+    prior = payee_keys_for_ids(conn, [o["order"]["id"] for o in orders]) if recategorize else frozenset()
     paired = _pair_balanced_groups(conn, orders, _CHARGE_DATE_WINDOW_DAYS, forward_only=False,
                                    recategorize=recategorize)
     rest = [o for o in orders if o["link_id"] not in paired]
-    return len(paired) + len(_pair_balanced_groups(conn, rest, _SPLIT_SUGGESTION_WINDOW_DAYS, forward_only=True,
-                                                   recategorize=recategorize))
+    paired |= _pair_balanced_groups(conn, rest, _SPLIT_SUGGESTION_WINDOW_DAYS, forward_only=True,
+                                    recategorize=recategorize)
+    if paired:
+        owe_recurring_rescan(conn, [i for link_id in paired for i in txn_links.member_txn_ids(conn, link_id)],
+                             prior_payee_keys=prior)
+    return len(paired)
 
 
 def _pair_balanced_groups(conn: sqlite3.Connection, orders: list[dict], window_days: int, *,
@@ -2360,7 +2411,8 @@ def trash_duplicate_charge(conn: sqlite3.Connection, charge_txn_id: str,
     if link and link.get("kind") != LINK_KIND:
         link = None
     if link and charge_txn_id in txn_links.member_txn_ids(conn, order_link_id, role="charge"):
-        _detach_charge(conn, order_link_id, charge_txn_id)
+        with _owing_rescan(conn, [order_link_id]):
+            _detach_charge(conn, order_link_id, charge_txn_id)
 
     if as_duplicate:
         conn.execute(
@@ -2393,8 +2445,9 @@ def unlink_order_charges(conn: sqlite3.Connection, order_link_id: str) -> dict:
         raise ValueError("This order has no linked charge")
     if added_charge_ids(link.get("metadata") or {}):
         _refuse_if_split(conn, order_link_id)
-    for charge_id in charge_ids:
-        _detach_charge(conn, order_link_id, charge_id)
+    with _owing_rescan(conn, [order_link_id]):
+        for charge_id in charge_ids:
+            _detach_charge(conn, order_link_id, charge_id)
     # Remembered so the after-ingest match never pairs the two again: it would, the next time a sync brings
     # in a row of that amount, since the charge is very likely still the order's only candidate.
     meta = txn_links.get_link(conn, order_link_id).get("metadata") or {}
@@ -2413,9 +2466,11 @@ def amazon_unlink_charges_endpoint(body: UnlinkOrderChargesRequest):
     can be corrected — the order goes back to needing a charge."""
     with get_db() as conn:
         try:
-            return unlink_order_charges(conn, body.order_link_id)
+            result = unlink_order_charges(conn, body.order_link_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+    settle_owed_rescans()
+    return result
 
 
 class TrashDuplicateChargeRequest(BaseModel):
@@ -2587,13 +2642,14 @@ def merge_duplicate_charges(conn: sqlite3.Connection, order_link_id: str, *,
 
     survivor = _richest_charge(conn, copies)
     losers = [c for c in copies if c != survivor]
-    _fold_charge_detail(conn, survivor, losers)
-    for c in losers:
-        if c in linked:
-            _detach_charge(conn, order_link_id, c)
-        _trash_merged_copy(conn, c, survivor)
-    if survivor not in txn_links.member_txn_ids(conn, order_link_id, role="charge"):
-        manual_link_charge(conn, order_link_id, survivor)
+    with _owing_rescan(conn, [order_link_id], copies):
+        _fold_charge_detail(conn, survivor, losers)
+        for c in losers:
+            if c in linked:
+                _detach_charge(conn, order_link_id, c)
+            _trash_merged_copy(conn, c, survivor)
+        if survivor not in txn_links.member_txn_ids(conn, order_link_id, role="charge"):
+            manual_link_charge(conn, order_link_id, survivor)
     return {"status": "merged", "survivor_id": survivor, "trashed": losers}
 
 
@@ -2744,9 +2800,11 @@ def amazon_merge_duplicate_charges_endpoint(body: MergeDuplicateChargesRequest):
     """Merge an order's duplicate charges into one composite survivor (trashing the rest) and link it."""
     with get_db() as conn:
         try:
-            return merge_duplicate_charges(conn, body.order_link_id, review_window=body.review_window)
+            result = merge_duplicate_charges(conn, body.order_link_id, review_window=body.review_window)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+    settle_owed_rescans()
+    return result
 
 
 def unmatched_parked_order_count(conn: sqlite3.Connection, import_summary: Optional[dict]) -> int:
@@ -2786,6 +2844,18 @@ def reverse_batch_amazon_links(conn: sqlite3.Connection, batch_id: str) -> int:
             (LINK_KIND, batch_id),
         ).fetchall()
     ]
+    with _owing_rescan(conn, link_ids):
+        _reverse_links(conn, link_ids, batch_id)
+    # An items-only import parks its per-item detail for a later orders file; undoing that import must remove
+    # what it parked (an orphan/parking batch creates no links, so this is its only undo effect). Undoing the
+    # orders import that took parked items returns them to waiting, so importing those orders again
+    # attaches them again.
+    conn.execute("DELETE FROM amazon_pending_item WHERE parked_batch_id = ?", (batch_id,))
+    conn.execute("UPDATE amazon_pending_item SET consumed_batch_id = NULL WHERE consumed_batch_id = ?", (batch_id,))
+    return len(link_ids)
+
+
+def _reverse_links(conn: sqlite3.Connection, link_ids: list[str], batch_id: str) -> None:
     for link_id in link_ids:
         in_batch = {r["id"] for r in conn.execute(
             """SELECT t.id FROM txn_link_member m JOIN txn t ON t.id = m.txn_id
@@ -2805,13 +2875,6 @@ def reverse_batch_amazon_links(conn: sqlite3.Connection, batch_id: str) -> int:
             if prior:
                 _restore_charge(conn, charge_id, prior)
         txn_links.delete_link(conn, link_id)
-    # An items-only import parks its per-item detail for a later orders file; undoing that import must remove
-    # what it parked (an orphan/parking batch creates no links, so this is its only undo effect). Undoing the
-    # orders import that took parked items returns them to waiting, so importing those orders again
-    # attaches them again.
-    conn.execute("DELETE FROM amazon_pending_item WHERE parked_batch_id = ?", (batch_id,))
-    conn.execute("UPDATE amazon_pending_item SET consumed_batch_id = NULL WHERE consumed_batch_id = ?", (batch_id,))
-    return len(link_ids)
 
 
 def _exclude_charge(conn: sqlite3.Connection, charge_id: str) -> dict:
@@ -3084,6 +3147,7 @@ def _import_amazon_files(named_texts: list[tuple], account_id: str, apply_catego
             apply_categorization=apply_categorization, file_hashes=drop.file_hashes,
             format_notes=drop.format_notes,
         )
+    settle_owed_rescans()
     summary["unrecognized_files"] = drop.unrecognized
     summary["unsupported_files"] = drop.unsupported
     summary["skipped_uploads"] = drop.skipped
