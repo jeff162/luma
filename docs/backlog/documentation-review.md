@@ -28,11 +28,10 @@ caller, because the contract each one illustrated still held.
 method below: rewritten, with what they moved now in code comments and the citations to them repointed.
 `data-model.md` is being taken next, ahead of `security-model.md`, a section at a time: *Core hierarchy*,
 *Owners*, *Accounts*, *Transactions*, *Categories*, *Tags*, *Filtering transactions*, *Rules*, *Recurring
-series*, *Reimbursable expenses*, *Multi-payment purchases*, *Transaction splits*, *Reporting assumptions* and
-*Attached documents* are done.
+series*, *Reimbursable expenses*, *Multi-payment purchases*, *Transaction splits*, *Reporting assumptions*,
+*Attached documents*, *Watched import folders* and *Schema evolution* are done.
 
-Proposed for the next sections, not yet agreed: *Watched import folders* and *Schema evolution* together,
-then *Import batches and profiles* in two or three parts.
+Proposed for the next section, not yet agreed: *Import batches and profiles* in two or three parts.
 
 ## Scope
 
@@ -130,18 +129,20 @@ facets", not "One facet registry, both halves". Repoint the citations when one i
 Noticed while working on earlier sections. Check each against the code when its section comes up.
 
 - **Tables not described:** `restore_state` (written in the same transaction as the restored ledger, and never
-  backed up), `sign_in_session`, `vault_slot`, `app_setting`, `tenant`. `db_meta` and
-  `import_workflow_state` are named but never said to hold what. The login and vault tables may belong in
+  backed up), `sign_in_session`, `vault_slot`, `app_setting`, `tenant`.
+  `import_workflow_state` is named but never said to hold what. The login and vault tables may belong in
   `security-model.md`, with a pointer.
 - **Columns to judge in their sections,** because the name may not be enough:
   `connection.captured_fields`, `connection.realtime_balances`,
-  `csv_import_profile.amount_convention`, `enrich_from_source`, and the `watch_purge_*` columns.
+  `csv_import_profile.amount_convention` and `enrich_from_source`.
 - **JSON columns** (`column_map`, `config_snapshot` and the rest) have not been checked for described contents.
 - ***Rule suggestions*:** whether a merchant is split by owner is worked out partly from existing rules, and
   that query (`_generate_rule_suggestions`) also reads rules in the trash. Ask the user whether it should.
 - ***Categorization at import*:** applying a batch's category mappings writes `manual` onto every row with the
   label, with no check for a category a feature owns (a split, a refund, an `enrichment` row). Seen in the code
   and not reproduced. Check it against *How an existing transaction's category can change*, and ask the user.
+- ***Backups*:** its bullet on replaying data steps after a restore repeats *Schema evolution*; cut it to a citation.
+  `restore_state` is described there.
 
 To repeat the coverage check, create an empty ledger and control database in a scratch directory with
 `init_db` and `init_control_db`, list the tables and columns, and search the docs for each name.

@@ -1917,64 +1917,41 @@ only answer to what a file left out.
 
 ## Watched import folders
 
-A data source may name a directory on the server (`csv_import_profile.watch_dir`); a file of a kind
-that source takes appearing there — a CSV, or for the PayPal source also a statement PDF — is imported
-unattended. The mechanism is in `routers/import_export/watch.py`.
+A data source can name a folder on the server (`csv_import_profile.watch_dir`), and a file saved there is imported
+with nobody present (`routers/import_export/watch.py`). The result is an ordinary batch, reviewed like any other.
 
-**`watch_dir` and `watch_enabled` are separate.** A restore from another instance clears the switch and
-keeps the path, so the person can see what the folder was. Clearing the path clears the switch.
+- **An unattended import never creates or guesses an account.** A row in the wrong account splits the ledger, and
+  nothing reports it later. Every other mistake shows on the file's card and can be undone.
+- **A file is parked when the saved source does not answer a question the import page would ask**, such as an
+  account value with no mapping, columns the source has not seen, or rows dated after their account closed (see
+  [Closing an account](#closing-an-account)). An exact name match is not enough, since nobody is there to approve
+  it. A blank account cell does not park the file: that row is refused and recorded.
+- **A source has to be proven before it runs alone.** A CSV source needs one completed import by hand, which shows
+  that its column mapping is right. A PayPal statement needs an earlier one for the same PayPal account, imported by
+  hand, because that import chose the account. An Amazon source needs none: it has no column mapping, and its
+  account and cards are checked on every file.
+- **A file is tried again at every scan when its fix lies outside the file**: a parked file waits on the ledger, and
+  one that could not be opened waits on its permissions. So does one that could not be deleted.
+  *(not yet built: [watched folders and upgrades that fail safely](backlog/import-and-upgrade-fixes.md))*
+- **A file whose import failed is not tried again**, because the cause is unknown. It waits until the file changes or
+  is imported by hand.
+  *(not yet built: [watched folders and upgrades that fail safely](backlog/import-and-upgrade-fixes.md))*
+- **A file whose import was undone is not imported again**, or the next scan would reverse the undo.
 
-**`watch_restore_pending` is a question, not a state of the folder.** That restore sets it on every folder
-it switched off; it clears when the person uses the path here, clears it, names another folder or switches
-watching back on. It drives a Task and the **Use here** / **Clear** answer on each surface listing the
-source. Use is refused, leaving the question open, while the folder cannot be listed here, since another
-machine's path is likely to name nothing. `watch_notice` carries the restore's sentence for display only;
-nothing reads it as the marker.
+**A file is deleted only if the source is set to delete files, and only while Luma can prove it holds the
+contents.** The file's import has to still be in place, and its content is compared with the recorded hash
+immediately before the delete.
+*(not yet built: [watched folders and upgrades that fail safely](backlog/import-and-upgrade-fixes.md))*
+What this ability risks is in `security-model.md` → *Reading and deleting outside the data directory*.
 
-**The scan never creates or guesses an account**, because an invented account splits a ledger in a way
-nothing later reports, while every other mistake is visible on the file's card. A file is parked when
+**A restore from another system turns watching off and keeps the path**, because the path is another machine's and
+may name a different folder here. `watch_enabled` is separate from `watch_dir` for this, and
+`watch_restore_pending` marks the folder until someone says whether to use it here.
 
-- any non-empty account value is unmapped, or maps to an account that no longer exists
-- an account value maps to a closed account and has rows dated after the close (see
-  [Closing an account](#closing-an-account))
-- the source's map has an `account_new` entry for a value in the file
-- the source has no account column and no `account_id`, or would create its single account
-- the source's `header_fingerprint` differs from the file's
-- the source has no completed batch yet, so every CSV source proves its mapping on one hand import
-
-The interactive flow's fallback to an exact name match is not used here, since nobody is present to
-approve it. A blank account cell is not an unmapped account; the import refuses that row and records it.
-
-**A marketplace source** (`source_kind = 'marketplace:amazon'`) watches a folder the same way, and
-parks on the same principle with its own list: the file is not an Amazon export, the source names no
-Amazon account or one that no longer exists, or any paying card in the file has no funding account
-mapped. It does not wait for a hand import: it has no mapping to prove, and the rest is checked on every
-file. The last is the counterpart of an unmapped account value —
-resolving it wrong moves a charge into the wrong account quietly.
-
-**The PayPal source's statement PDFs** park when the PDF is not a PayPal statement or cannot be read as
-one, when no statement for its PayPal account has been imported by hand (that import is what chooses the
-account), or when the interactive import would refuse it — the tied account trashed or no longer a PayPal
-account. A statement with no activity is done with rather than parked. Its durable record is the
-statement's own content hash, which is over what was read rather than the file's bytes, so the purge
-re-reads a statement to re-check it.
-
-**`import_watch_file` is a cache**: `(size, mtime)` per file plus the reason a file is waiting, as a
-sentence (`reason`) and a code (`reason_code`, the `REASON_*` values in `watch.py`). Tasks groups a
-source's waiting files by the code, since one fix usually answers all of them. It is
-left out of backups because it describes a filesystem the restoring machine does not have. The durable
-record of a file having been taken is `import_batch.file_content_hash` — or, for a marketplace card,
-the hashes in its `config_snapshot`.
-
-- A **parked** file is retried on every scan, since its fix happens in the ledger.
-- A file whose **import raised** is not retried until it changes or someone opens it by hand, because
-  the cause is unknown.
-- A file that **could not be opened** is retried on every scan, because fixing its permissions leaves
-  its size and mtime unchanged.
-
-**Purging deletes only a file the app can still prove it imported**: a row names it, and its stored
-content hash is re-checked against the disk immediately before the delete. The cost of that capability
-is in `security-model.md` → *Reading and deleting outside the data directory*.
+**`import_watch_file` is a cache of what the last scan found**, one row per file: its size and modified time, so that
+an unchanged file is not read again, and why it is waiting. It is not backed up, since it describes a folder the
+restoring machine may not have. The lasting record that a file was imported is on its batch
+(`import_batch.file_content_hash`, or the hashes in `config_snapshot` for Amazon).
 
 ## Transaction links and Amazon order import
 
@@ -2678,49 +2655,42 @@ out.
 
 ## Schema evolution
 
-A fresh database is created in the current schema by `init_db` and stamped `CURRENT_VERSION`. An
-existing one is advanced by `run_migrations`, which applies each registered `@migration(version)` newer
-than `db_meta.version`, in order. `backend/db/migrations.py` is the record of what each migration does. A
-database from before the rebrand has no upgrade path; it comes across by backup and restore.
+**A new database and an upgraded one are built by different code.** `init_db` creates a new one in the current
+schema, and `run_migrations` brings an existing one forward (`backend/db/migrations.py`). A change made to only one
+of them affects only users with older databases, so a test compares the two results
+(`backend/tests/test_schema_paths_agree.py`).
 
-**The two paths share no code.** A column added to `init_db` without a migration, or the reverse, leaves
-new and upgraded databases with different schemas, and only users with older databases hit the bug.
-`test_schema_paths_agree.py` upgrades a v17 database through `init_db` and compares every table, column,
-foreign key, index and trigger against a fresh one. The differences that are known and harmless are listed
-in that test, each with its reason.
-
-**v17 is the oldest database the chain supports upgrading.** v8 to v16 upgrade too, but nothing keeps them
-working. v1–v5 do not: v5 adds a column that the table already has, and v6's data step reads rule columns
-that a later migration adds. The upgrade runs in one transaction, so a failure leaves the database at its
-old version, unchanged.
-
-**`init_db` runs its CREATE script before the migrations.** A table that an old database lacks is therefore
-created in today's shape, and a migration that adds a column to it finds the column already there. Such
-a migration checks for the column first (v22, v24).
-
-**A migration has two halves, schema and data-init.** A migration that derives a field from existing
-rows puts the derivation in a named function, calls it, and registers it in `POST_RESTORE_DATA_INIT`
-keyed by version. A restore loads rows into the current schema, so it runs the registered steps in
-`(backup_schema_version, CURRENT_VERSION]` in ascending order
-(`run_post_restore_data_init`). Each step runs once, on data that predates it, because some are
-destructive when repeated. A backup with no `schema_version` is treated as version 1.
+- **v17 is the oldest version that can be upgraded.** A database from before the rename to Luma has no upgrade path
+  and comes across by backup and restore.
+- **A failed upgrade leaves the database at its old version, unchanged**, so that it can be run again.
+  *(not yet built: [watched folders and upgrades that fail safely](backlog/import-and-upgrade-fixes.md))*
+- **A migration that derives data from existing rows also has to run after a restore.** A restore loads old rows into
+  the current schema, so only the data half of each migration newer than the backup is missing. That half is a
+  function registered in `POST_RESTORE_DATA_INIT`. It runs once, on data older than itself, and may do damage if it
+  is repeated.
 
 When the schema changes:
 
-- update `init_db` so a fresh database is created in the new shape
-- register a `@migration(N)` that brings an existing database to that shape, and bump `CURRENT_VERSION`
-  to `N`
-- if the migration derives data, extract and register the step as above
-- a migration that changes what an existing database holds (a rename with data, a backfill, a dropped
-  constraint) gets an upgrade test from a hand-built database at the version before it
-  (`test_migrations_after_v25.py`). A fresh install proves nothing about an upgrade
-- a data step checks that the tables and columns it touches exist and returns quietly otherwise,
-  because the per-migration tests build a minimal old schema and run the whole chain against it
-- an index or trigger that references a migration-added column or table is created after the
-  fresh/migrate branch in `init_db`, not in the baseline script, where the column does not exist yet on
-  an older database (`idx_txn_needs_review`, `_create_recon_epoch_triggers`)
-- every insert path states a column whose default a migration changed, since SQLite cannot change a
-  column default on an existing database
+- **Change `init_db` and register a migration.** Raise `CURRENT_VERSION` last: a development server applies the
+  migration as soon as the file is saved.
+- **Register the data half, or record why a restore does not need it.** A test fails otherwise.
+  *(not yet built: [watched folders and upgrades that fail safely](backlog/import-and-upgrade-fixes.md))*
+- **Test a change to existing data from a database at the version before it.** A new database proves nothing about
+  an upgrade.
+- **Expect `init_db`'s CREATE script to have run first.** It creates a missing table in today's shape, so a migration
+  that adds a column to it checks for the column. An index or trigger on a column a migration adds is created after
+  the migrations, because the column does not exist when the script runs.
+- **Check that a table or column exists before changing its data**, because the tests for one migration run the whole
+  chain on a small, partial schema.
+- **State the value on insert when a migration has changed a column's default.** SQLite cannot change the default of
+  an existing column, so older databases keep the old one.
+
+### db_meta
+
+`db_meta` holds facts about this copy of the database, as keys and values: its schema version, its identity
+(`instance_id` and the workspace id), the epochs that show when a cached result is stale, some of those results, and
+when background work last ran. None of it is backed up, because none of it is true of another copy. A setting the
+user chose goes in `ui_preference` instead, which is backed up.
 
 ## Reporting assumptions
 

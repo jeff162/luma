@@ -296,7 +296,7 @@ Adding another marketplace vendor: `building-a-connector.md` → *Adding a marke
 #### Watched import folders
 
 A data source may name a directory on the server, and a file that appears there is imported as an
-ordinary batch (`watch.py`; fields in `data-model.md` → *Watched import folders*). Naming a directory is
+ordinary batch (`watch.py`; rules in `data-model.md` → *Watched import folders*). Naming a directory is
 a statement about the server's filesystem, so the settings are admin-gated, and an installation other
 devices can reach watches only inside its allowed roots (`security-model.md` → *Reading and deleting
 outside the data directory*; `operations.md` → *Watched folders on a server*).

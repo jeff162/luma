@@ -76,9 +76,10 @@ def forget_startup_routes() -> None:
 
 # A reserved scope for settings that belong to the *ledger* rather than to a person: one data DB has one
 # answer, and every user reads the same one. It is a `ui_preference` scope rather than a `db_meta` key on
-# purpose. `db_meta` holds derived state — schema version, scan watermarks — and is deliberately left out
-# of the backup payload, so a value stored there silently reverts to its default on restore. These are
-# user-chosen configuration, so they have to ride data backups the way the rest of the preferences do.
+# purpose. `db_meta` holds facts about this copy of the database — its identity, schema version, scan
+# watermarks — and is deliberately left out of the backup payload, so a value stored there would not come
+# across in a restore. These are user-chosen configuration, so they have to ride data backups the way the
+# rest of the preferences do.
 #
 # Reserved rather than merely conventional: the scope is not a user id, so `clear_preferences` (only ever
 # called with the caller's own scope) cannot reach it, and resetting one person's layout cannot take a
