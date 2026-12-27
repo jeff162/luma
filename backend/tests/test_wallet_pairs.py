@@ -30,6 +30,7 @@ from backend.services.money_movement import LINK_KIND as WALLET_FUNDING_KIND, MO
 from backend.services.money_movement import money_movement_category_id_if_exists
 from backend.services.excluded_categories import find_reimbursable_group_id
 from backend.services.reimbursements import create_reimbursement
+from backend.services.txn_splits import SplitValidationError, save_split
 from backend.services.txn_trash import trash_txns
 from backend.services.wallet_accounts import fill_wallet_match_text
 
@@ -146,6 +147,33 @@ class WalletPairTests(unittest.IsolatedAsyncioTestCase):
     def _pair_links(self):
         with self._db() as conn:
             return [r["id"] for r in conn.execute("SELECT id FROM txn_link WHERE kind = ?", (pf.LINK_KIND,))]
+
+    def _split_parts(self):
+        """Two parts of a 50.00 row. A part is filed in a leaf, so each category gets one."""
+        with self._db() as conn:
+            return [{"category_id": self._category(conn, name, parent=parent), "amount": amount}
+                    for name, parent, amount in (("Relief", self.charity, 20.0), ("Concerts", self.fun, 30.0))]
+
+    def test_a_card_row_the_pairing_excluded_cannot_be_split(self):
+        parts = self._split_parts()
+        payment = self._txn(self.paypal, "2026-08-25", 50.0, "Harbor Relief Fund", category=self.charity)
+        charge = self._txn(self.card, "2026-08-23", 50.0, "PAYPAL *HARBOR RELIEF", category=self.charity)
+        self.assertEqual(self._pass()["paired"], 1)
+        with self._db() as conn:
+            with self.assertRaisesRegex(SplitValidationError, "Split the wallet payment"):
+                save_split(conn, charge, parts)
+            save_split(conn, payment, parts)
+            # Filed by the user in a counted category, it is theirs again.
+            conn.execute("UPDATE txn SET category_id = ?, category_source = 'manual' WHERE id = ?", (self.fun, charge))
+            save_split(conn, charge, parts)
+
+    def test_a_card_row_that_counts_for_its_pair_can_be_split(self):
+        parts = self._split_parts()
+        self._txn(self.paypal, "2026-08-25", 50.0, "Harbor Relief Fund", category=self.transfers)
+        charge = self._txn(self.card, "2026-08-23", 50.0, "PAYPAL *HARBOR RELIEF", category=self.charity)
+        self.assertEqual(self._pass()["paired"], 1)
+        with self._db() as conn:
+            save_split(conn, charge, parts)
 
     def test_pairing_clears_a_duplicate_flag_between_the_rows(self):
         # The post-ingest duplicate sweep runs before the pairing pass, so a flag between the two rows can

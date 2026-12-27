@@ -262,6 +262,22 @@ def validate_parts(conn: sqlite3.Connection, amount: float, parts: Sequence[dict
     return normalized
 
 
+def _refuse_second_record(conn: sqlite3.Connection, txn_id: str) -> None:
+    """Refuse to split a card charge whose money an Amazon order or a wallet payment counts. The charge is out of
+    the totals by its category, which a split takes over from, so its parts would count as well. A paired charge
+    the user has since filed in a counted category is their decision, and splits like any other."""
+    from backend.services.link_held_rows import is_second_record_sql  # lazy: it reaches this module
+
+    test, params = is_second_record_sql("t")
+    if not conn.execute(f"SELECT 1 FROM txn t WHERE t.id = ? AND {test}", (txn_id, *params)).fetchone():
+        return
+    if conn.execute(
+        """SELECT 1 FROM txn_link_member m JOIN txn_link l ON l.id = m.link_id
+           WHERE  m.txn_id = ? AND l.kind = 'amazon_order'""", (txn_id,)).fetchone():
+        raise SplitValidationError("This charge is linked to an Amazon order. Split the order instead.")
+    raise SplitValidationError("This charge is paired with a wallet payment. Split the wallet payment instead.")
+
+
 def save_split(conn: sqlite3.Connection, txn_id: str, parts: Sequence[dict]) -> list[dict]:
     """Replace a transaction's allocations wholesale and mark it split.
 
@@ -273,6 +289,8 @@ def save_split(conn: sqlite3.Connection, txn_id: str, parts: Sequence[dict]) -> 
     ).fetchone()
     if not txn:
         raise SplitValidationError("Transaction not found.")
+
+    _refuse_second_record(conn, txn_id)
 
     normalized = validate_parts(conn, float(txn["amount"]), parts)
 

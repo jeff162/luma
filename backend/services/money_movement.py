@@ -142,8 +142,9 @@ def captured_reference(evidence_json: Optional[str]) -> Optional[str]:
 
 # --- Type-based money-movement categorization (user-approved rules) --------------------------------
 # Lexical fragments that mark a PayPal `Type` as money movement, robust to PayPal renaming an exact
-# string (a future "eCheck Deposit" still matches "deposit"). Used only to *pre-flag* proposals for the
-# user's review — the user decides which types actually become rules. See docs/data-model.md ->
+# string (a future "eCheck Deposit" still matches "deposit"). In the review of a source's types
+# it only pre-checks proposals, since the user decides which become rules. Statement import, evidence roles and
+# wallet pairing act on it directly. See docs/data-model.md ->
 # "PayPal source recognition".
 _MONEY_MOVEMENT_TYPE_FRAGMENTS = ("deposit", "withdrawal", "currency conversion", "hold")
 # The `Type`s that put money into the wallet from outside — a bank or card funding it.
@@ -602,8 +603,10 @@ def reverse_batch_money_movement_links(conn: sqlite3.Connection, batch_id: str) 
         legs += txn_links.member_txn_ids(conn, link_id, role="leg")
         if isinstance(prior, dict):
             for leg_id in txn_links.member_txn_ids(conn, link_id, role="leg"):
+                # Only while the leg still holds what the pairing set: a category chosen since is the user's.
                 conn.execute(
-                    "UPDATE txn SET category_id = ?, category_source = ?, category_overridden = ? WHERE id = ?",
+                    "UPDATE txn SET category_id = ?, category_source = ?, category_overridden = ? "
+                    "WHERE id = ? AND category_source = 'enrichment'",
                     (prior.get("category_id"), prior.get("category_source"),
                      category_lock_for(prior.get("category_source"), prior.get("category_overridden")), leg_id),
                 )

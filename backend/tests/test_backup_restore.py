@@ -417,7 +417,7 @@ class BackupFixtureTestCase(unittest.TestCase):
                     (link,),
                 )
                 conn.execute("INSERT INTO txn_link_member (link_id, txn_id, role) VALUES (?, ?, 'charge')", (link, charge))
-                conn.execute("INSERT INTO txn_link_member (link_id, txn_id, role) VALUES (?, ?, 'item')", (link, txn))
+                conn.execute("INSERT INTO txn_link_member (link_id, txn_id, role) VALUES (?, ?, 'order')", (link, txn))
 
                 # An Amazon funding-source → account mapping (a global instrument → funding account), so
                 # the round trip covers amazon_funding_map (a table with two FKs to account).

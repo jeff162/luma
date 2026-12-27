@@ -66,7 +66,8 @@ wallet row also wants is paired. So is a cluster of interchangeable rows — the
 every wallet row wanting every candidate, as many of each — where any assignment has the same effect. A
 row with a single candidate also **claims** it, taking it out of the lists of rows that have alternatives
 — which often leaves one of those unambiguous in turn, so the rounds repeat until nothing more is
-claimed. Anything else is left for the user to choose.
+claimed. Anything else is left for the user to choose. Two copies of one wallet row both
+want the same bank row, so neither pairs until the duplicate is resolved.
 
 **What the user decides is kept, as links of their own kinds.** Unpairing records the pair as declined,
 so the pass never offers it again; "none of these" declines each candidate shown; and acknowledging a row
@@ -126,8 +127,7 @@ COUNTERPART_ROLE = "counterpart"
 REVIEWED_ROLE = "row"
 
 # How far apart the wallet row and its bank or card row may be dated, either way. A card can date the
-# charge before PayPal dates the payment, and a bank transfer posts after it; see the measurement cited on
-# docs/data-model.md → Wallet funding pairs.
+# charge before PayPal dates the payment, and a bank transfer posts after it.
 PAIR_WINDOW_DAYS = 4
 
 # How far from a wallet row the manual picker looks, whatever the amount — wide enough for a transfer

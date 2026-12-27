@@ -1000,7 +1000,10 @@ def _restore_state(conn: sqlite3.Connection, txn_id: str, state: dict) -> None:
     """Put a transaction back exactly as `_capture_state` found it, allocations and provenance both."""
     conn.execute("DELETE FROM txn_split WHERE txn_id = ?", (txn_id,))
     if state.get("parts"):
-        save_split(conn, txn_id, state["parts"])
+        try:
+            save_split(conn, txn_id, state["parts"])
+        except SplitValidationError as exc:
+            raise ReimbursementError(str(exc)) from exc
     conn.execute(
         "UPDATE txn SET is_split = ?, category_id = ?, category_source = ?, category_overridden = ? "
         "WHERE id = ?",

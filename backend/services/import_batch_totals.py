@@ -169,6 +169,10 @@ def delete_transactions(conn, where_sql: str, params=(), *, drop_emptied_sync_ca
         params,
     ).fetchall()
     ids = [row["id"] for row in conn.execute(f"SELECT id FROM txn WHERE {where_sql}", params)]
+    from backend.routers.import_export import marketplaces  # lazy: the vendors register from the import routers
+
+    # While the rows exist: the charge of a deleted order is given back its category, and the order's link goes.
+    marketplaces.release_links(conn, ids, permanently=True)
     # An order a deleted charge was linked to loses what it took from it: the amount of an added charge,
     # and the charge's text.
     order_links = links_with_charges(conn, ids)

@@ -8,7 +8,8 @@ Every path that trashes or restores a transaction goes through these two functio
 is read by more than the ledger's filters. A trashed row stops being a recurring occurrence and a
 restored one becomes one again, so each move owes the rows' payees a recurring rescan
 (`owe_recurring_rescan`), recorded in the caller's transaction. The caller runs `settle_owed_rescans`
-once that transaction has committed.
+once that transaction has committed. An Amazon order's card charge is out of the totals only because the
+order counts, so each move also has the marketplaces release or restore the links of the rows that moved.
 
 - **Only the move is owned here.** Why a row left (`rejection_reason`, `dedupe_resolved_by` and the
   other dedupe provenance) is the calling flow's record, written by it beside the move.
@@ -48,14 +49,20 @@ def _move(conn: sqlite3.Connection, ids: Iterable[str], *, set_sql: str, from_st
 
 def trash_txns(conn: sqlite3.Connection, ids: Iterable[str]) -> list[str]:
     """Trash the live rows among `ids`. Returns the ids trashed."""
-    return _move(conn, ids, set_sql="trashed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-                 from_state_sql="trashed_at IS NULL")
+    from backend.routers.import_export import marketplaces  # lazy: the vendors register from the import routers
+
+    trashed = _move(conn, ids, set_sql="trashed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                    from_state_sql="trashed_at IS NULL")
+    marketplaces.release_links(conn, trashed, permanently=False)
+    return trashed
 
 
 def restore_txns(conn: sqlite3.Connection, ids: Iterable[str]) -> list[str]:
     """Restore the trashed rows among `ids`. Returns the ids restored."""
+    from backend.routers.import_export import marketplaces  # lazy, as above
     from backend.services.data_problems import release_marks  # lazy: it trashes through this module
 
     restored = _move(conn, ids, set_sql="trashed_at = NULL", from_state_sql="trashed_at IS NOT NULL")
     release_marks(conn, restored)
+    marketplaces.restore_links(conn, restored)
     return restored

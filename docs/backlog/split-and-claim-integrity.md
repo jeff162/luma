@@ -38,8 +38,8 @@ Reproduced on a scratch ledger:
   completed records.
 - **Emptying a purchase's payment from the Trash** leaves a purchase of one. `trg_purchase_link_prune` acts only
   when the last member goes.
-- **Reopening** raises an unhandled `SplitValidationError` when a category in the saved split was deleted, and
-  overwrites a split edited since completion.
+- **Reopening** is refused, with no way forward, when a category in the saved split was deleted, and overwrites a
+  split edited since completion.
 - **Writing off a whole claim** stores it as zero, and `_read_claims` drops zero claims, so the record lists no
   transactions.
 

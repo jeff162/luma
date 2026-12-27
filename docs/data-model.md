@@ -1768,344 +1768,231 @@ restoring machine may not have. The lasting record that a file was imported is o
 
 ### The link primitive
 
-`txn_link` groups transactions under a `kind`. Each `txn_link_member` row carries a `role`. A link has
-an optional `external_ref` (the outside entity it stands for) and a `metadata_json` blob for
-kind-specific data.
+A row of `txn_link` states that some transactions belong together, and a row of `txn_link_member` puts one
+transaction in it (`services/txn_links.py`). `kind` is the relationship, `role` is the transaction's part in it,
+`external_ref` is the outside thing it stands for, such as an order number, and `metadata_json` holds what that
+kind needs.
 
-- **A link is pure association.** Creating or deleting one never changes the linked transactions. The
-  feature that owns a kind makes any change and records the prior state in `metadata_json` so it can
-  reverse it.
-- **A member row cascades with either endpoint; a link row has no foreign key to `txn`.** The owning
-  feature and the wipe path delete stale links explicitly.
-- Both tables ride the data backup. Writes to `txn_link` bump `recon_epoch`, which invalidates the
-  cached reconciliation attention counts.
-- `get_link` returns `metadata` already parsed into a dict.
-
-| kind | roles | what the owner changes |
+| kind | roles | what the feature changes |
 | --- | --- | --- |
-| `amazon_order` | `order`, `charge` | the charge moves to the excluded *Amazon Funding* leaf |
-| `wallet_funding` | `leg`, `purchase` (or `refund`) | the leg moves to the excluded *Money movement* leaf |
-| `wallet_pair` | `wallet`, `counterpart` | one or both rows are excluded (see [Wallet funding pairs](#wallet-funding-pairs)) |
-| `wallet_pair_declined`, `wallet_pair_reviewed` | — | nothing; they record a decision |
-| `refund` | `payment`, `refund` | the refund takes the payment's category (see [Refunds](#refunds)) |
-| `purchase` | `payment` | nothing (see [Multi-payment purchases](#multi-payment-purchases)) |
-| `reimbursement` | derived | nothing (see [Reimbursable expenses](#reimbursable-expenses)) |
+| `amazon_order` | `order`, `charge` | the charge is excluded ([Amazon orders](#amazon-orders)) |
+| `wallet_funding` | `leg`, and `purchase` or `refund` | the leg is excluded ([Wallet funding legs](#wallet-funding-legs)) |
+| `wallet_pair` | `wallet`, `counterpart` | both rows, one or neither is excluded ([Wallet funding pairs](#wallet-funding-pairs)) |
+| `wallet_pair_declined` | `wallet`, `counterpart` | nothing; the user said these two are not a pair |
+| `wallet_pair_reviewed` | `row` | nothing; the user said this row has nothing to pair with |
+| `refund` | `payment`, `refund` | the refund takes the payment's category ([Refunds](#refunds)) |
+| `purchase` | `payment` | nothing ([Multi-payment purchases](#multi-payment-purchases)) |
+| `reimbursement` | `expense`, `repayment` | nothing ([Reimbursable expenses](#reimbursable-expenses)) |
+
+Links are the source of truth for what they record, and are backed up.
+
+- **A link only associates.** Creating or deleting one changes no transaction. The feature that owns the kind makes
+  any change, and keeps what the row held before in `metadata_json` so that it can be put back.
+- **What a feature changed is put back only while it still stands.** A category the user has chosen since
+  is theirs, and unlinking or undoing an import leaves it alone.
+- **An excluded charge, a wallet pair and a followed category hold only while both transactions are in the ledger.**
+  When one goes to the Trash or is deleted, the other gets back what it held. Otherwise money stays excluded with
+  nothing left to count it. An Amazon charge gets it back at once, and the other two at the next import or sync.
+- **A wallet funding leg stays excluded whatever becomes of its payment**, because it is still money moved from the
+  user's own bank.
+- **Deleting a transaction removes its membership and not the link**, because the feature may have something to put
+  back.
+- **Every kind is declared in `services/link_kinds.py`**, and a link of any other is refused. Undo, the Trash,
+  deletion and the rule passes each have to handle a kind that changes a row, and one that does not gives a wrong
+  total that nothing reports. `tests/test_link_kinds.py` runs every such kind through all of them.
+- **Nothing in the schema stops two links with one `external_ref`.** A feature that needs one looks it up first
+  (`find_link`).
 
 ### Amazon orders
 
-Each order in an orders export becomes **one spending transaction** on a chosen Amazon account: amount
-is net cash (`total − refund`), the memo is the order's item list, and the user's rules categorize it.
-The matching card charge is moved to the excluded *Amazon Funding* leaf under `Transfers` and joined to
-the order by an `amazon_order` link, whose `external_ref` is the order id.
+A card statement shows only that Amazon was paid. An orders export says what was bought, so each order becomes one
+transaction on a chosen Amazon account, described by its items and categorized by the user's rules. The card charge
+that paid for it is moved to an excluded category and linked to it.
 
-- **The money counts once.** The order counts; its linked charge is excluded. Only a charge linked to
-  an imported order is excluded, so Amazon spending with no imported order still counts.
-- **An order may link several charges** (split shipments). Each charge's prior categorization is stashed
-  in `metadata_json.charge_priors`, keyed by charge id; a singular `charge_prior` is still read.
-- **The items file is enrichment, not rows.** Its per-item detail is folded into the order
-  transaction's `import_evidence`, once. Amazon's own categories are not used.
-- **Items with no imported order are parked** in `amazon_pending_item` (keyed by `order_id`, upserted,
-  with `parked_batch_id` naming the import that parked them) and attached when the orders file arrives
-  (`_take_parked_items`). A parked row is cleared when its parking import is undone. Attaching marks the
-  row with the orders import that took it (`consumed_batch_id`) rather than deleting it, so undoing that
-  import returns the items to waiting and importing the orders again re-attaches them. An items-only card
-  whose items were all taken by one orders card is folded into it (`_merge_items_card_into_orders`), so
-  importing the two files together or apart, in either order, ends in the same card; its parked rows go
-  with it, since undoing that card undoes both files. One whose items went to two orders cards stays
-  separate, so either can be undone back into it. A partly matched card's "no matching
-  order" count is derived from the ledger (`unmatched_parked_order_count`).
-- **An order funded only by points or gift-card balance** is recorded in the excluded category, since
-  the export gives no cash figure. An order whose card is not tracked counts as the sole record.
-- **A blank `payments` field is not points.** The exporter leaves it blank when it could not read the
-  payment, so an order with a positive `total` is cash for that total (already net of gift-card balance)
-  with no card to search by. Its charge must look like Amazon, as for any order with no instrument:
-  `AMZN` or `AMAZON` in the payee, or a name Amazon bills its own services under (`Prime Video`,
-  `Kindle`, `Audible`), since those charges never say Amazon. The names are one ordered list of families
-  (`AMAZON_PAYEE_FAMILIES`), which also labels each charge on the reconciliation report
-  (`payee_family`), a service before the generic Amazon match.
-- **Ingestion is keyed on the order id.** A re-imported order that has a link is `already_applied`; an
-  items file for an order that already carries item detail is `already_enriched`.
-- **Orders and charges converge in either order.** Every CSV import and sync runs
-  `link_orders_to_new_charges` over the rows it brought (see [Checks owed to new rows](#checks-owed-to-new-rows)), pairing every unmatched order that expects one of
-  their amounts by the balance rule below. It runs before PayPal pairing.
-- **Same-amount orders balanced by as many charges pair up** (`_pair_balanced_orders`: after each import
-  and Discard over the batch's orders, after each ingest over the ledger's). They are distinct purchases the matcher could not tell apart, and which charge pairs with which
-  order does not change the totals. Balance is judged per group of orders that compete for the same charges,
-  not per amount across the card, so a surplus months away does not block a clean pair; a surplus inside
-  the group is a duplicate and is left for the report. A lone order with one charge is a group of one.
-  Groups are judged in the matcher's ±3-day window, then what is left in the 14 days after each order:
-  Amazon charges on shipment, so an order held to ship with others is billed days or weeks after it was
-  placed, never before. Where both pairings are possible, an order whose name names a charge's payee family
-  (`Kindle+;` and a Kindle charge) takes that charge. A pending charge competes but is not linked until it
-  posts, so a group holding one waits.
-- **The order carries its charges' text** (`services/amazon_order_charges.py`). Each linked charge's names
-  and descriptive evidence are copied onto the order as a `Card charge` extra field with the `linked`
-  role and the charge's id, so a `match_source_text` rule written for the charge (`Kindle Svcs`, `Prime
-  Video`) categorizes the order, which is the row that counts. `refresh_order_from_charges` rebuilds the
-  fields from the charges linked now, with the amount, after every change to a link's charges, and re-runs
-  the rules over the order when its text changed. An import's own links leave that to the import's
-  categorization option; a delete does not re-run them. Migration 90 copied the text onto orders linked
-  before it existed.
-- **Unlinking is remembered.** `unlink_order_charges` records `declined_charge_ids` on the link, and no
-  automatic pass offers those charges to that order again; linking one by hand clears it.
-- **Undo restores the charge first.** The charge lives outside the batch, so batch undo and re-import
-  replace restore each linked charge's prior and delete the link before deleting the batch's rows. The
-  link belongs to the order's import: undoing a card that brought only a linked charge (a sync card)
-  detaches that charge and keeps the link.
-- **A charge can be added to a matched order** (`add_order_charge`): the part paid with card rewards,
-  which the export leaves out of the total and the card records as a charge of its own, paid back by an
-  equal credit. It joins as an ordinary `charge`, listed in `metadata_json.added_charge_ids`, and the order's
-  amount becomes `order_base_amount` (its amount before the first addition) plus the added charges still
-  linked. The credit stays income, so totals do not change; the purchase reads at what it cost.
-  `refresh_order_amount` re-derives the stored amount after every change to the link's charges: adding,
-  removing, unlinking, undo, and a hard delete. A split order is refused a hand change; a forced one
-  clears the split, since its parts must sum to the amount. The reconciliation offers it per
-  unaccounted charge (`order_candidates`), and suggests an order when an equal credit on the card shows the
-  charge was paid with rewards and exactly one candidate order was placed that day.
-- The batch has `source_kind = 'marketplace:amazon'`. `config_snapshot` holds the `import_summary`,
-  `amazon_file_hashes`, `amazon_format_notes` (per file, what it was imported without because its AZAD
-  release lacked an optional column; carried along when an items card folds into its orders card) and
-  `amazon_account_id` — the Amazon account the card imported into, which the
-  import history groups a vendor's cards by. It is recorded rather than derived from the card's rows,
-  since an items-only card has none; cards predating it were backfilled from their rows (migration v80),
-  and one with no rows to read stays unattributed. An upload whose hash matches a **completed** batch's
-  file is skipped; an undone batch's files, and files with discarded rows, are not remembered.
-- **A card imported from a watched folder names its saved Amazon source** (`profile_id`), which holds the
-  account, the categorize toggle, a filename pattern and the folder. A hand import names none: the form
-  asks for the account and toggle itself. The source is a `csv_import_profile` row marked
-  `marketplace:amazon`; deleting it leaves its cards, which are the provenance of rows still in the
-  ledger.
+| Table | A row is | Kept |
+| --- | --- | --- |
+| `amazon_pending_item` | an order's items, imported before the order | source of truth, backed up |
+| `amazon_funding_map` | the account one payment card charges | source of truth, backed up |
+| `amazon_charge_reviewed` | a charge with no order that the user has acknowledged | source of truth, backed up |
 
-**The funding-source map** (`amazon_funding_map`) says which account an order's paying instrument
-charges, because imported ledgers rarely carry card masks.
+**What counts**
 
-| row | meaning |
-| --- | --- |
-| `funding_account_id` set | **mapped**: the charge search is limited to that account |
-| `funding_account_id` NULL | **untracked**: not an account the user holds; the order is the sole record |
-| no row | **unmapped**: the last-4 disambiguates only among accounts that carry a mask |
+- **The money counts once, on the order.** Only a charge linked to an imported order is excluded, so Amazon
+  spending with no order still counts. An order whose card is not tracked is the only record, and counts.
+- **The user can choose the category the charge moves to.** The default is *Amazon purchase* under `Transfers`. One
+  that is not excluded counts the money twice, which the import form warns about and allows. A change applies to
+  later links only.
+- **An order's amount is the cash paid, less any refund.** Points and gift-card balance are left out, because the
+  export does not say how much of them was used.
+- **An order paid without cash is recorded in the excluded category at zero.** If it names a card but gives no
+  amount, a single charge on that card for the full total shows that the card paid all of it, and the order is
+  treated as cash. A charge that another order in the import could have been paid with shows nothing.
+- **A blank `payments` field does not mean points.** The exporter leaves it blank when it could not read the
+  payment, so an order with a positive total is cash for that total.
+- **Amazon's own categories are not used.** The user's rules categorize.
 
-`amazon_account_id` NULL is the global default; a value is an override for that Amazon account.
-Resolution is override, then global, then last-4, then no match. A `$0` charge never matches, and the
-search excludes the target Amazon account.
+**Matching orders to charges**
 
-**The search keeps to the order's owner's cards unless the order names the card.** A charge on an
-account whose owner is not compatible with the Amazon account's (`owners_compatible`: the same owner,
-either shared, or either unowned) is someone else's purchase. A card the order names, mapped or carrying
-a mask equal to the last-4, is searched whoever owns it: an in-store Whole Foods purchase lands on the
-Amazon account whose Prime number was given, paid with whoever's card was used, and the order says which. The map rides the data backup; a mapping whose account does
-not survive a restore is dropped, not turned into "untracked".
+- **Orders and charges can arrive in either order.** An orders import looks for charges, and a sync or file import
+  that brings a charge looks for its order (see [Checks owed to new rows](#checks-owed-to-new-rows)). This runs before
+  wallet pairing, which could otherwise claim the charge.
+- **Orders of one amount are linked only when there are as many charges as orders** among those competing
+  for the same charges. Which charge goes with which order does not change the totals. An extra charge may be a
+  duplicate, so those are left for the report.
+- **A charge may be dated long after its order and not long before**, because Amazon bills when it ships.
+- **A pending charge competes but is not linked**. The posted row can arrive under another id, which would
+  leave the order linked to a row in the Trash.
+- **A split charge is never linked, and a linked charge cannot be split**, because its parts count whatever category
+  the row has. The order is the one to split.
+- **The search stays on cards the order's owner could hold, unless the order names the card.** One person's card can
+  pay on another's Amazon account, and then the order says so. An order that names no card is matched only to a charge
+  whose payee looks like Amazon.
+- **Unlinking is remembered.** No automatic pass offers that charge to that order again until the user links them.
+- **An order can have several charges.** A split shipment bills in parts. A part paid with card rewards is missing
+  from the export and appears on the card as a charge and an equal credit. Adding that charge raises the order's
+  amount to what the purchase cost, and the credit stays income, so totals do not change.
+- **An order copies its charges' text into its evidence**, so that a rule written for the charge (`Kindle Svcs`)
+  categorizes the order, which is the row that counts. The copy has the `linked` role and is not used to find
+  duplicates.
+- **Everything an order takes from its charges is worked out again whenever they change**
+  (`refresh_order_from_charges`): the amount and the text. Every write that adds or removes a charge has to call it.
 
-**Reconciliation** (`amazon_reconciliation(batch_id)`) reports per batch:
+**Importing again and undoing**
 
-- **matched**: an order and the charges it excluded
-- **duplicate**: an order with two or more same-amount candidate charges **on one effective account**,
-  inside the matcher's own window. `mergeable` is set only when no other unmatched order shares the
-  amount; otherwise the copies may be distinct purchases (`merge_duplicate_charges` checks the same
-  condition). Copies spread across different accounts are never grouped here — they are distinct rows
-- **duplicate_review**: the same shape, but the copies appear only in the wider review window, so their
-  dates do not corroborate the way an in-window duplicate's do. Kept apart so each copy is looked at
-  before a merge or discard
-- **matched_review**: an unmatched order whose total is covered by a unique combination of unaccounted
-  charges. Accepting links the set; dismissing stores `split_suggestion_dismissed` on the link
-- **amazon_unmatched**: an order with no candidate charge. `no_charge_reviewed` on the link acknowledges
-  it, and linking a charge clears the flag
-- **payment_unmatched**: Amazon-looking charges in the batch's date range that no order links, on the
-  cards the batch's orders point at (a matched charge's account, a mapped instrument's) and the mapped
-  funding cards its Amazon account's owner may hold: the same owner, or either side shared or unowned.
-  The funding map serves every Amazon account, so without the owner scope one person's unmatched charges
-  are reported on another's import. `amazon_charge_reviewed` acknowledges one, and linking clears it
-- **unaccounted_duplicate**: reverse-scan charges that look like copies of *each other* — same account
-  and amount, dates close — with no order accounting for either. Carved out of `payment_unmatched`,
-  because this is the double import the general dedupe cannot catch
+- **An order is identified by its order id**, and an id already held is not imported again, including while the order
+  is in the Trash. Once it is deleted for good it can be imported again, from a file that has not been imported
+  before.
+- **Trashing an order gives its charges back, and restoring it links them again**, unless a charge has been split,
+  trashed or linked elsewhere since.
+- **Trashing a charge frees its order**, which is matched again at once, so that it takes the copy that was kept.
+  Restoring the charge links it again only if nothing has taken its place.
+- **The items file adds detail to orders and creates no transactions.** Items whose order has not arrived wait in
+  `amazon_pending_item`. `consumed_batch_id` is the import that attached them, and NULL means they are waiting.
+  Undoing that import makes them wait again, and so does deleting the order for good.
+- **The two files give the same result together or apart, in either order.**
+- **Undoing an import that brought only the charge keeps the order and its link.** The link belongs to the order.
+- **An import's Amazon account is recorded on the batch**, because an items file has no transactions to read it from.
 
-`reconciliation_attention_count` is the four duplicate and review buckets whole, plus each
-unacknowledged row of `amazon_unmatched` and `payment_unmatched`. It is cached as
-`import_batch.recon_attention_count` against `recon_epoch`.
+**Which card pays from which account.** `amazon_funding_map` is keyed by a card's last digits and network, because
+imported accounts rarely have a card number to match.
+
+- **`funding_account_id` NULL means the user does not track that card.** No charge is looked for. A card with no row
+  is not known yet, and any account whose number does not contradict it is searched.
+- **`amazon_account_id` NULL is the default for every Amazon account.** A row that names one overrides it there.
+- **A mapping whose account is missing from a restored backup is dropped.** Keeping it with a NULL account would turn
+  it into "not tracked".
+
+**The reconciliation report** lists what the matching could not settle, and offers a match, a merge or a dismissal
+(`amazon_reconciliation`).
+
+- **Charges are called copies of each other only when they are on one account.** Equal charges on two accounts are
+  two transactions, and merging them would remove a real one.
+- **Copies are not merged while another unmatched order has that amount**, since they may be separate purchases.
+- **An order without a charge, or a charge without an order, needs attention until the user acknowledges it.** Both
+  are often harmless, but a real mistake looks the same. Linking clears the acknowledgement.
 
 ### Wallet funding legs
 
-A wallet export (PayPal, Venmo) records one balance-funded purchase as two rows: the payment out and an
-equal, opposite, nameless deposit into the balance. `suppress_batch_funding_legs`
-(`services/money_movement.py`) pairs them within the batch and moves only the **leg** to the excluded
-*Money movement* leaf, linking it to the purchase (`wallet_funding`) with the leg's prior stashed.
+A wallet's export shows a purchase paid from a bank as two rows: the payment, and an equal deposit that covered it.
+The deposit is the **leg**. Left alone it reads as income, so it moves to the excluded *Money movement* category and
+is linked to the payment (`services/money_movement.py`).
 
-- **The structural signal is a nameless credit whose unique same-day equal-and-opposite twin is a named
-  debit.** A named credit with no offsetting purchase is left alone, and so is a group with two
-  same-amount rows on a side.
-- **A captured `Type` corroborates and is not required.** An unrecognized `Type` on a suppressed leg is
-  reported as `money_movement_unrecognized_types`.
-- **A payment the batch rejected as one existing transaction is still a purchase**, standing for that
-  transaction (`restated_transaction`), and the leg is linked to it. A sync that brought the payment first
-  leaves the file's leg with no row of its own batch to pair with otherwise. A transaction another leg
-  already funds is not offered.
-- **A stated reference outranks the structure** (`_referenced_pairs`). A PayPal statement's deposit
-  names the payment it paid for through `Ref ID`, so those pairs are taken as stated. Only a deposit
-  `Type` can be a payment's leg this way; a refund refers to its payment the same way and is real money
-  back.
-- **A withdrawal equal and opposite to a refund it names is the refund's leg**, linked with the refund
-  in the `refund` role. The refund itself stays paired with its payment.
-- `reverse_batch_money_movement_links` runs in batch undo and re-import replace.
+- **A leg is a nameless credit with exactly one named debit equal to it on the same day.** Real money received has a
+  name and no matching purchase. If either side has two candidates, nothing is paired.
+- **A reference stated by the source wins over this.** A PayPal statement names the payment each deposit covered.
+  Only a deposit is accepted this way, because a refund names its payment too and is real money back.
+- **A withdrawal that passes a refund on to the bank is the refund's leg.** The refund stays paired with its payment.
+- **The captured `Type` is not required**, since not every source has one.
+- **The payment may already be in the ledger.** When the file's own copy is refused as a duplicate of one held
+  transaction, the leg is linked to that transaction.
 
 ### PayPal source recognition
 
-- A PayPal activity CSV is recognized by its header (`sniff_paypal_activity`). A recognized import
-  attaches to the single system PayPal data source (`csv_import_profile.source_kind = 'source:paypal'`,
-  `account_id` NULL), which cannot be deleted. A hand-made PayPal source is adopted on its next PayPal
-  import. The batch is stamped `source:paypal`.
-- **A monthly statement (PDF)** imports through the same source: `services/paypal_statement.py` reads it
-  into rows under the CSV's column names. Only the document's first statement is read; the second
-  repeats the rows that touched the balance.
-- **A statement belongs to one PayPal account.** Its header names the PayPal account id; the first
-  import ties that id to the chosen account group, and later statements are held to it. The tie is read
-  from completed batches' `config_snapshot.statement`, so undoing those imports undoes it.
-- **A hold is not imported.** A row whose `Type` is *General Authorization*, *Account Hold for Open
-  Authorization* or *Reversal of General Account Hold* (`is_balance_hold_type`) changes no balance, and an
-  authorization is reported again under its own id as its status changes while the payment it held for
-  is a row under another. It is counted as skipped, like an absorbed conversion row.
-- **`Type`, `Item Title` and `Transaction ID` are always captured** (`_forced_evidence_headers`),
-  whatever the user's capture choices, because money-movement handling and refund pairing read them.
-  `Transaction ID` is declared categorical (`_PAYPAL_FORCED_CATEGORICAL`): a unique value would measure
-  as descriptive and feed duplicate matching. A statement declares its `Ref ID`, `Transaction ID`,
-  `Type` and funding bank categorical too.
-- **A payment PayPal converted the ledger's currency to pay is restated at the converted amount**
-  (`services/paypal_conversions.py`). It keeps its name and Transaction ID, and the conversion is captured
-  as a categorical `Currency conversion` field ("20.00 GBP = 25.40 USD"). From then on it is an ordinary
-  payment: its deposit is its leg and the card charge pairs away. The activity CSV records the conversion
-  as two rows at the payment's timestamp, which are absorbed (counted as skipped, not imported); a
-  statement prints it on the payment.
-- **Only an unambiguous conversion restates.** The foreign side equals the payment's total, the other
-  side is in the ledger's currency, and neither carries a fee; in the CSV, the payment is the only one in
-  its currency at that timestamp, with one conversion each way. Any other row in another currency is
-  refused as before (in a CSV, once its currency column is mapped), and in a statement so is a
-  same-currency deposit or withdrawal whose `Ref ID` names one.
-- **A refund in another currency converts at its own day's rate**, so it can come back as more or less
-  than was paid. It pairs either way ([Refunds](#refunds)), and the difference stays in the payment's
-  category.
-- **Money-movement `Type`s become rules the user approves.** Each approved type is a
-  `match_source_text` rule to the *Money movement* leaf, scoped `account_type = 'paypal'` and
-  `is_managed`. `is_money_movement_type` matches by fragment (deposit, withdrawal, currency conversion,
-  hold) and only pre-checks the review. The review covers the source's types across all its imports
-  (`money_movement_type_proposals_for_profile`), and applying runs `recategorize_all`.
+- **A PayPal file is recognized by its content**, and belongs to a PayPal data source, which cannot be deleted. One is
+  created when none was chosen; a hand-made source that was chosen becomes one.
+- **`Type`, `Item Title` and `Transaction ID` are always captured**, whatever the user chose. Pairing reads the first
+  and last, and the title is the best description of what was bought. `Transaction ID` and the statement's other
+  fields are categorical, because their values would otherwise be compared as text for duplicates.
+- **A hold is not a transaction.** It changes no balance, and the payment it held for is a row of its own.
+- **A statement belongs to one PayPal account, and an account in the ledger holds the statements of one.** The first
+  import ties them, which catches one person's statement going into another's account. The tie is read from completed
+  imports, so undoing them removes it.
+- **A payment in another currency is recorded at the amount PayPal converted to pay it**, since that is what it cost
+  this ledger. The original amount is kept as a `Currency conversion` field.
+- **Only an unambiguous conversion is used** (`services/paypal_conversions.py`). Any other row in another currency is
+  refused. In a statement so is a deposit or withdrawal that names it: the payment is not in the ledger, and the
+  deposit would pair away the card charge that is its only record.
+- **The user approves which `Type`s are money movement.** Each becomes an ordinary rule for `paypal` accounts, marked
+  `is_managed` so that the cleanup of unused rules leaves it alone.
 
 ### Wallet funding pairs
 
-A wallet account (type `paypal` or `p2p`, see [Type](#type)) holds the real transaction. What the wallet
-took from a card or bank, or sent back, also appears on that other account, and counted in both places
-the purchase counts twice, and money received in the wallet and cashed out is received twice. After
-every import and sync, `services/wallet_pairs.py` pairs each wallet row with the row on the other side
-of the movement and links them (`wallet_pair`).
+A wallet account (see [Type](#type)) holds the real transaction. The money it took from a card or bank, or sent to
+one, appears on that account too, and would count twice. `services/wallet_pairs.py` links the two rows after every
+import and sync.
 
-- **A transfer pair** (money into or out of the wallet) is movement on both sides, so both rows move to
-  the *Money movement* leaf.
-- **A payment pair** (a wallet payment a card or bank paid directly) counts once. The wallet row records
-  what was bought, so the card row is excluded, unless the wallet row is already money movement, in which
-  case nothing changes.
-- **Money movement is what [Money movement and transfer pairs](#money-movement-and-transfer-pairs)
-  defines**: excluded from totals, other than under Reimbursable. A cash-out left in a Reimbursable leaf
-  counts the repayment a second time, so it is moved like a counted row.
-- **A row the pairing may not move stays where it is**: one already money movement; a split row, whose
-  `category_id` is the stashed prior its parts replaced rather than a category it is filed under; and a
-  row a reimbursement claims, since the claim counts on its category (`receivable_change_refusal`
-  guards every other write the same way). A claimed bank or card row is not offered at all.
-- The card row is excluded only because its wallet row is in the ledger. A blanket rule would drop
-  spending for anyone not tracking the wallet.
-- Changed rows get `category_source = 'enrichment'` and their priors are stashed on the link (`priors`).
-- A wallet row with no captured `Type` (a synced account) could be either kind; the candidate's sign
-  settles it. A money-in row with no `Type` and no funding leg has no target, because a payment received
-  looks the same, so a top-up from a bank into a synced wallet is not paired; its bank row is listed as
-  having no wallet record and counts as filed.
-- **A funding leg whose purchase is already paired is accounted for.** The purchase is followed to the
-  copy it was merged into as a confirmed duplicate, and where that copy is paired with the card or bank
-  charge, the charge is the money the leg brought in: the leg is neither offered a counterpart nor listed
-  as unmatched. A sync describes a card-funded payment as the payment alone, which pairs with the charge
-  directly; the file describes it as the payment and its leg.
-- **Pairing clears a duplicate flag between the two rows**, and the duplicate sweeps never pair them
-  afterwards ([Soft duplicates](#soft-duplicates)). The post-ingest duplicate sweep runs before this pass,
-  so it can flag the wallet row against its own funding leg first.
+- **Money into or out of the wallet is a transfer, and neither side counts.** Both rows move to *Money movement*.
+- **A payment made directly from a card or bank counts once, on the wallet**, which records what was bought. If the
+  user already filed the wallet row as money movement, the card row is the one that counts, and nothing changes.
+- **The card row is excluded only because its wallet row is in the ledger.** A rule that excluded every PayPal charge
+  would lose the spending of someone who does not track the wallet.
+- **A card row a pairing has excluded cannot be split**, because its parts would count beside the wallet row. The
+  wallet row is the one to split.
+- **A pairing never moves a split row or one a reimbursement claims.** The parts decide what a split counts as, and
+  the claim depends on the category. A row that is already [money movement](#money-movement-and-transfer-pairs) stays
+  where it is.
+- **A cash-out filed under Reimbursable is moved**, because the repayment is already recorded there.
 
-**A candidate** is a row on an account that is not a wallet whose name, raw text or evidence names the
-wallet, with the same amount to the cent, within that module's `PAIR_WINDOW_DAYS`, on an
-account whose owner is compatible (same owner, the shared owner, or none). A pending bank or card row is
-offered; a pending wallet row waits until it posts, since a payment pair would exclude the card row while
-the pending wallet row counts in no total. Split rows and rows an Amazon order, wallet leg or
-reimbursement already claims are not offered.
-Two copies of one wallet row (a duplicate inside a merged wallet group) both want the same bank row, so
-neither pairs by itself; dedupe is the fix.
+**What can pair**
 
-**Only an unambiguous pairing applies itself**: a row with exactly one candidate no other row wants, or
-a cluster of interchangeable rows where every assignment has the same effect. A row with a single
-candidate claims it, which can leave another row with one uncontested candidate, so the rounds repeat
-until one claims nothing. Two rows cornered on one candidate are a shortage, and both go to the user.
+- **The other row names the wallet, has the same amount, is dated close to it (`PAIR_WINDOW_DAYS`) and is on an
+  account whose owner is compatible.** A household can have two wallets paid from different cards, so an equal amount
+  is not enough.
+- **A pending card row can pair; a pending wallet row waits.** Pairing it would exclude the card row while the pending
+  wallet row counts nowhere.
+- **A row an Amazon order, a wallet leg or a reimbursement already uses is not offered.**
+- **A synced wallet has no `Type`, so its money in is not paired**: a payment received looks the same as a top-up.
+  The bank row still counts.
+- **Only an unambiguous pair is made without the user**: one candidate that no other row wants, or a set of equal rows
+  where any choice has the same effect. A user can pair two different amounts.
 
-- **Decisions are links.** Unpairing writes `wallet_pair_declined`, so the pass does not repeat the
-  pair; acknowledging a row with nothing to pair writes `wallet_pair_reviewed`. As link kinds they
-  ride backups, cascade with their rows, and invalidate the attention cache.
-- **The pass runs after ingestion, after each pair, unpair or decline** (`pair_after_decision`), **and after
-  an account's type, owner or match text changes** (`architecture.md` → *Data flow*: the account edit, the
-  money-movement approvals that retype accounts, and an owner's deletion). It never runs from a report
-  read. A decision can make another row unambiguous, and which rows may pair is read from the accounts.
-- **Reversal restores only what is still the pairing's.** Unpairing, or undoing either row's import
-  (`reverse_batch_wallet_pairs`), puts a category back only while the row still holds the category
-  and source the pairing set.
-- **A pair whose wallet row was hard-deleted is healed at the start of the next pass**: the surviving
-  row is restored and the link dropped.
-- **A pair holds only on the rows and amounts it was made on.** The link records both rows' amounts
-  (`amounts`). The next pass releases a pair either of whose rows is in the trash (a cancelled pending
-  charge, a duplicate set aside), or whose amounts differ from those recorded (a charge that settled or
-  was revised at another amount), restoring what it changed and recording no decision, so the rows are
-  offered again. The recorded amounts are the test, not equality, since a pair the user made may join two
-  amounts on purpose. A pair with no amounts recorded (made before they were, or restored from such a
-  backup) has its current amounts recorded.
-- **A pair holds only while its accounts still allow it**: the wallet row on a wallet account, the
-  counterpart on one that is not, and their owners compatible as a candidate's must be. Once an edit breaks
-  that, the next pass releases it as an unpairing would, restoring what the pairing changed. Declines and
-  reviews are kept, inert until the account is set back. A change of match text releases nothing: it
-  decides what is offered, not whether a pair already made stands.
-- **Each wallet account has its own review**, since a wallet is one account and may be someone else's:
-  Tasks shows one entry per wallet account (`wallet_attention_counts`), and its link opens that account's
-  review (`wallet_id`). Only what is shown is narrowed; the analysis always covers every wallet, because
-  rows of two wallets can want one bank or card row. Owners keep most rows to one wallet, so a row is
-  listed under two only when it is on a shared or ownerless account both could draw on.
-- **The review is named for the wallets it covers** (`wallet_names`): one, unless an import or sync
-  brought in several.
-- **Attention** counts each row with a choice of candidates, each contested bank or card row once, and
-  each unreviewed row of the other kinds. It is cached in `db_meta` against `recon_epoch`
-  (`services/reconciliation_attention.py`). `card_counts` gives per batch the rows its review lists.
+**When a pair ends**
+
+- **A pair holds only while what it was made on is still true** (`_heal`): both rows in the ledger, their amounts as
+  recorded on the link, a wallet on one side only, and compatible owners. When one fails, the next pass releases it and
+  the rows can be offered again. The recorded amounts are compared, not the two rows, since a user may have paired
+  different ones.
+- **Changing a wallet's match text releases nothing.** It decides what is offered, not what was already settled.
+- **What the user decides is kept.** Unpairing declines that pair for good, and acknowledging a row keeps it from
+  needing attention. A decision runs the pass again, since it can leave another row with one candidate.
+- **The pass never runs from a report.** It runs after an ingest, after a decision, and after an account's type, owner
+  or match text changes.
+
+**The review**
+
+- **Each wallet account has its own**, because it may be another person's. The analysis still covers every wallet,
+  since two can want one bank row.
+- **A bank or card row naming the wallet, with no wallet record, is listed only on an account already paired with that
+  wallet, within the dates its rows cover.** Elsewhere it may belong to a wallet nobody tracks, where counting it is
+  right.
+- **A funding leg whose payment is already paired needs nothing more.** The card charge is the money it brought in.
 
 ### Refunds
 
-Money back on a purchase offsets what was spent, and does so in the totals only when the refund sits in
-the purchase's category. Where a source states which payment a refund returns,
-`services/refund_links.py` pairs the two after each import (`refund`, roles `payment` / `refund`).
+A refund reduces spending only if it is in the category of what was bought. Where the source states which payment a
+refund returns, `services/refund_links.py` pairs the two, and the refund takes the payment's category.
 
-- **Only a stated reference pairs.** A PayPal statement's `Ref ID` is the payment's `Transaction ID`; a
-  CSV refund says the same through the optional `Reference Txn ID` column. The refund must be on the
-  same account group, in the other direction, for no more than was paid, unless either row carries a
-  `Currency conversion` field: each side then converted at its own rate, and the excess stays in the
-  category as a small credit. A refund with no reference is an ordinary transaction. A reversal of a
-  payment received pairs the same way.
-- **The reference is the qualifying signal; a captured `Type` is only a veto.** Naming the transaction
-  returned is the source saying what the row is, and most file sources carry no `Type` column to
-  corroborate it with — so a word the PayPal vocabulary does not know ("Return" on a card export), or
-  no `Type` at all, still pairs. A `Type` is read only to rule a row out, and only where it names a
-  different mechanism: a deposit, withdrawal, currency conversion or hold references its counterpart in
-  the same field and belongs to [wallet funding legs](#wallet-funding-legs), not here
-  (`states_money_movement`).
-- **The payment is looked up by the id under either name it is stored under.** A mapped
-  `transaction_id` column lands in [`source_transaction_id`](#source_transaction_id); a source that
-  force-captures the header (PayPal) also leaves `Transaction ID` among the evidence fields. A stated
-  reference names the id without saying which, so both are indexed and the evidence value wins a
-  collision.
-- The pair may cross imports and arrive in either order.
-- **The refund follows the payment's category.** It takes the category with `category_source = 'refund'`
-  and `trg_refund_follows_payment` moves it whenever the payment's `category_id` changes. It is a
-  trigger because a category is written from many places. While the payment is split the trigger does
-  nothing, since a split payment's `category_id` is the stashed prior.
-- **A refund categorized by hand is linked and not moved.** What the pairing changed is stashed as
-  `refund_prior` and restored on undo only while the refund is still following.
-- The list feed carries `refund_link` per row (`refund_map_for`). A category write answers with
-  `followed_ids`, the refunds that moved with it (`ui-patterns.md` → *Transaction lists*).
+- **Only a stated reference pairs.** Nothing is guessed from amounts and dates. A refund without one is an ordinary
+  transaction.
+- **A `Type` can only rule a row out**, when it names money movement. Those rows use the same reference and are
+  [wallet funding legs](#wallet-funding-legs). Most files have no `Type`, so requiring one would pair nothing.
+- **A refund is on the same account group, in the other direction, and for no more than was paid.** One that was
+  converted from another currency can be more, because the rate moved. The difference stays in the category.
+- **The refund follows its payment.** A trigger (`trg_refund_follows_payment`) moves it whenever the payment's category
+  changes, because a category is written from many places.
+- **It does not follow a split payment**, which has no single category.
+- **A refund the user categorized is linked and left where it is.** Categorizing one later ends the following.
+- **The two can arrive in either order, in different imports.**
 
 A refund is not a [reimbursable expense](#reimbursable-expenses): nothing is owed back.
 
@@ -2587,6 +2474,8 @@ SQLite cannot enforce a sum across rows, so `services/txn_splits.py` checks thes
 - **Every part moves money in the transaction's direction**, so what a reimbursement can claim from a row has one
   direction.
 - **There are at least two parts, each filed in a leaf.** One part is a category assignment.
+- **A card charge is not split while an [Amazon order](#amazon-orders) or a [wallet payment](#wallet-funding-pairs)
+  counts its money.** Its parts would count as well. The order or the payment is the one to split.
 - **Parts may share a category**, because they record items and two items can belong together. A summary
   therefore counts distinct transactions, not rows.
 

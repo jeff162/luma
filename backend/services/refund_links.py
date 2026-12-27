@@ -30,8 +30,8 @@ already categorized by hand is linked but not moved, and so is the refund of a s
 no single category to follow.
 
 **Reversal restores only what is still the pairing's.** Undoing the import that brought either row in
-(``undo_batches`` runs ``reverse_batch_refund_links`` before the rows go), or losing the payment by any
-other deletion (healed on the next pass), puts the refund's category back only while it is still
+(``undo_batches`` runs ``reverse_batch_refund_links`` before the rows go), or losing the payment to the
+Trash or any other deletion (healed on the next pass), puts the refund's category back only while it is still
 following; a category chosen since is the user's and is left alone.
 
 The link is ``kind='refund'``, roles ``payment`` / ``refund``, with the refund's prior categorization in
@@ -184,13 +184,16 @@ def _release(conn: sqlite3.Connection, link_id: str) -> list[str]:
 
 
 def _heal(conn: sqlite3.Connection) -> tuple[int, list[str]]:
-    """Drop the pairings that lost a row. A member cascades away with its transaction, but the link has no
-    foreign key, so a refund whose payment was emptied from Trash or removed with an account merge would
+    """Drop the pairings that lost a row, to the Trash or for good. A payment trashed as a duplicate leaves its
+    refund to pair with the copy that was kept. A member cascades away with its transaction, but the link has
+    no foreign key, so a refund whose payment was emptied from Trash or removed with an account merge would
     otherwise go on following nothing, out of every rule's reach. Returns the number dropped and the
     refunds they left behind."""
     stale = conn.execute(
         """SELECT l.id FROM txn_link l LEFT JOIN txn_link_member m ON m.link_id = l.id
-           WHERE  l.kind = ? GROUP BY l.id HAVING COUNT(m.txn_id) < 2""",
+           LEFT   JOIN txn t ON t.id = m.txn_id
+           WHERE  l.kind = ? GROUP BY l.id
+           HAVING COUNT(m.txn_id) < 2 OR COUNT(t.trashed_at) > 0""",
         (LINK_KIND,),
     ).fetchall()
     return len(stale), [refund_id for row in stale for refund_id in _release(conn, row["id"])]

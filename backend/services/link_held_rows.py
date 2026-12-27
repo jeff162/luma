@@ -7,7 +7,7 @@ The rows a link keeps out of the totals so that the same money counts once.
 An Amazon order's card charge, a wallet funding leg, and the excluded side of a wallet funding pair each
 record money another row already counts (or, for a wallet transfer, money that never left the
 household). The owning feature moves the row into an excluded category when it links it. Two readers
-need to know which rows those are, and they ask different questions:
+need to know which rows those are, and each needs a different set:
 
 - **`held_txn_ids_sql`: which rows must stay out of the totals.** A rule apply may not take one, because
   a rule's category un-excludes the row and counts the money twice. The judgement is the link plus the
@@ -15,7 +15,8 @@ need to know which rows those are, and they ask different questions:
   excluded category leaves it just as held, and a row the user has filed in a counted category is their
   decision, which the user makes by editing or unlinking it.
 - **`is_second_record_sql`: whether a row is a second record of money another row counts.** Recurring
-  detection leaves these out, since the counted row carries the series. A wallet transfer pair's legs are
+  detection leaves these out, since the counted row carries the series, and one cannot be split, since its
+  parts would count. A wallet transfer pair's legs are
   held but are not second records: the two opposite legs are the movement transfer pairing reads. A
   wallet leg is neither the counted purchase nor a duplicate of it, so it stays in the pool as well.
 
@@ -27,10 +28,9 @@ of the ledger, and a list would be built from every link in its history.
 from __future__ import annotations
 
 from backend.services.amazon_order_amount import LINK_KIND as AMAZON_ORDER_KIND
-from backend.services.money_movement import LINK_KIND as WALLET_FUNDING_KIND
+from backend.services.link_kinds import HOLDING_KINDS
 
 AMAZON_CHARGE_ROLE = "charge"
-WALLET_LEG_ROLE = "leg"
 
 
 def _wallet_pairs():
@@ -41,19 +41,18 @@ def _wallet_pairs():
 
 
 def held_txn_ids_sql() -> tuple[str, tuple]:
-    pairs = _wallet_pairs()
-    sql = """
+    held = " OR ".join(f"(l.kind = ? AND m.role IN ({','.join('?' * len(kind.held))}))" for kind in HOLDING_KINDS)
+    sql = f"""
         SELECT m.txn_id
         FROM   txn_link l
         JOIN   txn_link_member m ON m.link_id = l.id
         JOIN   txn ht ON ht.id = m.txn_id
         JOIN   category hc ON hc.id = ht.category_id
         LEFT   JOIN category hpc ON hpc.id = hc.parent_id
-        WHERE  ((l.kind = ? AND m.role = ?) OR (l.kind = ? AND m.role = ?) OR (l.kind = ? AND m.role IN (?, ?)))
+        WHERE  ({held})
           AND  COALESCE(hpc.exclude_from_totals, hc.exclude_from_totals, 0) <> 0
     """
-    return sql, (AMAZON_ORDER_KIND, AMAZON_CHARGE_ROLE, WALLET_FUNDING_KIND, WALLET_LEG_ROLE,
-                 pairs.LINK_KIND, pairs.WALLET_ROLE, pairs.COUNTERPART_ROLE)
+    return sql, tuple(value for kind in HOLDING_KINDS for value in (kind.name, *kind.held))
 
 
 def is_second_record_sql(alias: str) -> tuple[str, tuple]:

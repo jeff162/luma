@@ -171,7 +171,7 @@ def _import_amazon_orders(conn, amazon_account_id: str, card_account_id: str, ch
 
     The card shows only "Amazon" and an amount; the order history says what was bought. Importing it
     puts each order on the Amazon account as the spending, itemized, and moves the card charge it
-    accounts for to the excluded Amazon Funding leaf, so the money counts once and the reconciliation
+    accounts for to the excluded Amazon purchase leaf, so the money counts once and the reconciliation
     report has matched orders to show. One order was paid from a gift-card balance, which no tracked
     account ever charged: it is recorded without a charge, the other case the report distinguishes.
     """

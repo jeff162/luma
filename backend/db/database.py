@@ -1666,7 +1666,7 @@ def init_db(db_path: str | None = None):
 
             -- Typed links between transactions: a general association primitive (services/txn_links.py).
             -- A link groups transactions under a `kind` (e.g. 'amazon_order'), each member carrying a
-            -- `role` within the link (e.g. the funding 'charge' vs the 'item' rows it was split into).
+            -- `role` within the link (e.g. the 'order' and the card 'charge' that paid for it).
             -- `external_ref` is the external entity the link represents (an Amazon order id);
             -- `metadata_json` is kind-specific (e.g. what a reversal must restore). The primitive only
             -- *associates* rows — it never mutates the linked transactions; the owning feature does that.

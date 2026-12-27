@@ -30,9 +30,10 @@ method below: rewritten, with what they moved now in code comments and the citat
 *Owners*, *Accounts*, *Transactions*, *Categories*, *Tags*, *Filtering transactions*, *Rules*, *Recurring
 series*, *Reimbursable expenses*, *Multi-payment purchases*, *Transaction splits*, *Reporting assumptions*,
 *Attached documents*, *Watched import folders*, *Schema evolution*, *Import batches and data sources*,
-*Rule suggestions*, *Duplicate detection*, *Syncs* and *Data problems* are done.
+*Rule suggestions*, *Duplicate detection*, *Syncs*, *Data problems* and *Transaction links and Amazon order
+import* are done.
 
-Left are *Transaction links and Amazon order import*, *Backups* and *Open*.
+Left are *Backups* and *Open*.
 
 ## Scope
 

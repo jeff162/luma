@@ -76,6 +76,15 @@ def _cash_order(order_id="111-0000000-0000010", last4="4321", amount=37.32, refu
     )
 
 
+def _apply(conn, order, *, batch_id, **kwargs):
+    """Apply one order and run the pairing pass an import ends with. `charge_linked` is whether it has a charge."""
+    result = apply_amazon_order(conn, order, batch_id=batch_id, **kwargs)
+    _pair_equal_amount_clusters(conn, batch_id, recategorize=False)
+    link = txn_links.find_link(conn, LINK_KIND, order.order_id)
+    result["charge_linked"] = bool(link and txn_links.member_txn_ids(conn, link["id"], role="charge"))
+    return result
+
+
 class AmazonOrdersTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
@@ -170,7 +179,7 @@ class AmazonOrdersTests(unittest.TestCase):
     def test_cash_order_creates_one_txn_and_excludes_charge(self):
         charge_id = self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
 
         self.assertEqual(result["status"], "applied")
         self.assertEqual(result["disposition"], "cash")
@@ -207,20 +216,19 @@ class AmazonOrdersTests(unittest.TestCase):
             link = txn_links.find_link(conn, LINK_KIND, _cash_order().order_id)
         roles = sorted(m["role"] for m in link["members"])
         self.assertEqual(roles, ["charge", "order"])
-        self.assertIn("charge_prior", link["metadata"])
-        self.assertIsNone(link["metadata"]["charge_prior"]["category_id"])
+        self.assertIsNone(link["metadata"]["charge_priors"][charge_id]["category_id"])
 
     def test_refund_reduces_counted_amount(self):
         self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            apply_amazon_order(conn, _cash_order(refund=10.0), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            _apply(conn, _cash_order(refund=10.0), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
         # net cash = 37.32 − 10.00 refund
         self.assertAlmostEqual(self._amazon_orders()[0]["amount"], 27.32, places=2)
 
     def test_reverse_restores_charge_and_deletes_order(self):
         charge_id = self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             link_id = result["link_id"]
             reversed_result = reverse_amazon_order(conn, link_id)
 
@@ -239,7 +247,7 @@ class AmazonOrdersTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             conn.execute("INSERT INTO category (id, name, category_type) VALUES ('shop', 'Shopping', 'expense')")
             conn.execute("UPDATE txn SET category_id = 'shop', category_source = 'manual', category_overridden = 1 WHERE id = ?", (charge_id,))
-            result = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             self.assertNotEqual(self._txn(charge_id)["category_id"], "shop")  # overridden while applied
             reverse_amazon_order(conn, result["link_id"])
         restored = self._txn(charge_id)
@@ -257,7 +265,7 @@ class AmazonOrdersTests(unittest.TestCase):
         charge_id = self._add_card_charge(37.32)
         self._flag(charge_id)
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
         self.assertEqual(self._txn(charge_id)["needs_review"], 0)
         self.assertEqual(self._amazon_orders()[0]["needs_review"], 1)
         with self._use_db_path(), get_db() as conn:
@@ -267,7 +275,7 @@ class AmazonOrdersTests(unittest.TestCase):
     def test_undoing_a_pairing_leaves_a_charge_that_was_not_flagged_unflagged(self):
         charge_id = self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             reverse_amazon_order(conn, result["link_id"])
         self.assertEqual(self._txn(charge_id)["needs_review"], 0)
 
@@ -275,7 +283,7 @@ class AmazonOrdersTests(unittest.TestCase):
         charge_id = self._add_card_charge(37.32)
         self._flag(charge_id)
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
         self.assertEqual(self._txn(charge_id)["needs_review"], 0)
         with self._use_db_path(), get_db() as conn:
             reverse_amazon_order(conn, result["link_id"])
@@ -284,10 +292,10 @@ class AmazonOrdersTests(unittest.TestCase):
     def test_a_link_saved_before_the_flag_was_kept_leaves_review_alone_on_unlink(self):
         charge_id = self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             link = txn_links.get_link(conn, result["link_id"])
             meta = link["metadata"]
-            meta["charge_prior"].pop("needs_review")
+            meta["charge_priors"][charge_id].pop("needs_review")
             txn_links.set_metadata(conn, result["link_id"], meta)
             unlink_order_charges(conn, result["link_id"])
         self.assertEqual(self._txn(charge_id)["needs_review"], 0)
@@ -301,7 +309,7 @@ class AmazonOrdersTests(unittest.TestCase):
             PaymentLeg(method="Rewards Points", last4=None, date=None, amount=None, is_non_cash=True),
         ]
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, order, account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, order, account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             funding_id = find_or_create_funding_category(conn)
         self.assertEqual(result["disposition"], "non_cash")
         self.assertFalse(result["charge_linked"])
@@ -322,7 +330,7 @@ class AmazonOrdersTests(unittest.TestCase):
             PaymentLeg(method="Rewards Points", last4=None, date=None, amount=None, is_non_cash=True),
         ]
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, order, account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, order, account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             funding_id = find_or_create_funding_category(conn)
         self.assertEqual(result["disposition"], "cash")
         self.assertTrue(result["charge_linked"])
@@ -341,7 +349,7 @@ class AmazonOrdersTests(unittest.TestCase):
             PaymentLeg(method="Rewards Points", last4=None, date=None, amount=None, is_non_cash=True),
         ]
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, order, account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, order, account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
         self.assertEqual(result["disposition"], "non_cash")
         self.assertFalse(result["charge_linked"])
         self.assertEqual(self._amazon_orders()[0]["amount"], 0.0)
@@ -349,7 +357,7 @@ class AmazonOrdersTests(unittest.TestCase):
     def test_cash_order_with_no_matching_charge_counts_directly(self):
         # Untracked card: no ledger charge to match, so the order is the sole record and still counts.
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, _cash_order(last4="9999"), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, _cash_order(last4="9999"), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
         self.assertEqual(result["disposition"], "cash")
         self.assertFalse(result["charge_linked"])
         orders = self._amazon_orders()
@@ -366,7 +374,7 @@ class AmazonOrdersTests(unittest.TestCase):
                               has_order_detail=True)
         self._add_card_charge(8.99, name="Prime Motor Group")
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, digital, account_id="amazon", batch_id=self.batch_id, flag_for_review=False)
+            result = _apply(conn, digital, account_id="amazon", batch_id=self.batch_id, flag_for_review=False)
         self.assertFalse(result["charge_linked"])
 
         service = self._add_card_charge(8.99, date="2024-12-19", name="Prime Video")
@@ -375,7 +383,7 @@ class AmazonOrdersTests(unittest.TestCase):
                             payment_legs=[PaymentLeg(method=None, last4=None, date="2024-12-19", amount=8.99)],
                             has_order_detail=True)
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, later, account_id="amazon", batch_id=self.batch_id, flag_for_review=False)
+            result = _apply(conn, later, account_id="amazon", batch_id=self.batch_id, flag_for_review=False)
             link = txn_links.find_link(conn, LINK_KIND, later.order_id)
             charges = txn_links.member_txn_ids(conn, link["id"], role="charge")
         self.assertTrue(result["charge_linked"])
@@ -391,7 +399,7 @@ class AmazonOrdersTests(unittest.TestCase):
         self.assertEqual(family("Corner Market"), "Other")
         charge = self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=False)
+            _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=False)
             [matched] = amazon_reconciliation(conn, self.batch_id)["matched"]
         self.assertEqual([(c["id"], c["payee_family"]) for c in matched["charges"]], [(charge, "Amazon")])
 
@@ -400,7 +408,7 @@ class AmazonOrdersTests(unittest.TestCase):
         self._add_card_charge(37.32)
         self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
         self.assertFalse(result["charge_linked"])
 
     # ---- reconciliation: duplicate-charge detection + trash-to-resolve ----------------------------
@@ -411,7 +419,7 @@ class AmazonOrdersTests(unittest.TestCase):
         c1 = self._add_card_charge(37.32)
         c2 = self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             report = amazon_reconciliation(conn, self.batch_id)
         self.assertEqual(len(report["duplicate"]), 1)
         self.assertEqual(report["amazon_unmatched"], [])
@@ -431,7 +439,7 @@ class AmazonOrdersTests(unittest.TestCase):
         c1 = self._add_card_charge(37.32)
         c2 = self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            applied = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            applied = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             outcome = trash_duplicate_charge(conn, c1, applied["link_id"])
             report = amazon_reconciliation(conn, self.batch_id)
             funding_id = find_or_create_funding_category(conn)
@@ -447,7 +455,7 @@ class AmazonOrdersTests(unittest.TestCase):
         # copy (the matched one included) so the user can trash the redundant one; the match survives.
         c1 = self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            applied = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            applied = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             self.assertTrue(applied["charge_linked"])
         c2 = self._add_card_charge(37.32)   # a duplicate arrives after the match
         with self._use_db_path(), get_db() as conn:
@@ -564,7 +572,7 @@ class AmazonOrdersTests(unittest.TestCase):
                    VALUES (?, 'card', 37.32, 'AMAZON.COM', 'AMAZON.COM', 'AMAZON MKTPLACE PMTS AMZN.COM/BILL WA — LONGER DETAIL', '2024-11-19', 0)""",
                 (detailed,),
             )
-            applied = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            applied = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             result = merge_duplicate_charges(conn, applied["link_id"])
             report = amazon_reconciliation(conn, self.batch_id)
         self.assertEqual(result["survivor_id"], detailed)          # richer copy kept
@@ -595,7 +603,7 @@ class AmazonOrdersTests(unittest.TestCase):
         self._insert_charge(survivor, "AMAZON MKTPLACE PMTSAMZN.COM/BILL WA SEATTLE")   # richest → kept
         self._insert_charge(loser, "AMAZON MARKETPLACE")
         with self._use_db_path(), get_db() as conn:
-            applied = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            applied = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             result = merge_duplicate_charges(conn, applied["link_id"])
         self.assertEqual(result["survivor_id"], survivor)
         self.assertIsNotNone(self._txn(loser)["trashed_at"])
@@ -608,7 +616,7 @@ class AmazonOrdersTests(unittest.TestCase):
         self._insert_charge(survivor, "AMAZON MKTPLACE PMTSAMZN.COM/BILL WA SEATTLE")   # richest → kept
         self._insert_charge(loser, "AMAZON MKTPLACE ORDER 112-9988776")
         with self._use_db_path(), get_db() as conn:
-            applied = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            applied = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             result = merge_duplicate_charges(conn, applied["link_id"])
         self.assertEqual(result["survivor_id"], survivor)
         self.assertEqual(self._folded_detail(survivor), ["AMAZON MKTPLACE ORDER 112-9988776"])
@@ -620,7 +628,7 @@ class AmazonOrdersTests(unittest.TestCase):
         self._insert_charge(survivor, "AMAZON MKTPLACE PMTS ORDER 112-9988776 SEATTLE")   # richest → kept
         self._insert_charge(loser, "AMAZON 1129988776")
         with self._use_db_path(), get_db() as conn:
-            applied = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            applied = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             result = merge_duplicate_charges(conn, applied["link_id"])
         self.assertEqual(result["survivor_id"], survivor)
         self.assertIsNotNone(self._txn(loser)["trashed_at"])
@@ -633,7 +641,7 @@ class AmazonOrdersTests(unittest.TestCase):
         self._insert_charge(survivor, "AMAZON MKTPLACE PMTSAMZN.COM/BILL WA SEATTLE")   # richest → kept
         self._insert_charge(loser, "AMAZON MARKETPLACE NA - PAYMENTS")
         with self._use_db_path(), get_db() as conn:
-            applied = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            applied = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             result = merge_duplicate_charges(conn, applied["link_id"])
         self.assertEqual(result["survivor_id"], survivor)
         self.assertIsNotNone(self._txn(loser)["trashed_at"])
@@ -645,8 +653,8 @@ class AmazonOrdersTests(unittest.TestCase):
         for _ in range(3):
             self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            a1 = apply_amazon_order(conn, _cash_order(order_id="A-1"), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
-            apply_amazon_order(conn, _cash_order(order_id="A-2"), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            a1 = _apply(conn, _cash_order(order_id="A-1"), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            _apply(conn, _cash_order(order_id="A-2"), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             with self.assertRaises(ValueError):
                 merge_duplicate_charges(conn, a1["link_id"])
 
@@ -655,7 +663,7 @@ class AmazonOrdersTests(unittest.TestCase):
         self._add_card_charge(37.32)
         self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             recon = amazon_reconciliation(conn, self.batch_id)
         self.assertEqual(len(recon["duplicate"]), 1)
         self.assertTrue(recon["duplicate"][0]["mergeable"])
@@ -666,8 +674,8 @@ class AmazonOrdersTests(unittest.TestCase):
         for _ in range(3):
             self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            apply_amazon_order(conn, _cash_order(order_id="A-1"), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
-            apply_amazon_order(conn, _cash_order(order_id="A-2"), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            _apply(conn, _cash_order(order_id="A-1"), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            _apply(conn, _cash_order(order_id="A-2"), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             recon = amazon_reconciliation(conn, self.batch_id)
         self.assertTrue(len(recon["duplicate"]) >= 1)
         self.assertTrue(all(not d["mergeable"] for d in recon["duplicate"]))
@@ -686,7 +694,7 @@ class AmazonOrdersTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             amazon_funding.upsert_funding_source(conn, last4="4321", network="Test Card",
                                                  funding_account_id="card")
-            result = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             funding_id = find_or_create_funding_category(conn)
         self.assertTrue(result["charge_linked"])
         self.assertEqual(result["funding_state"], "mapped")
@@ -698,7 +706,7 @@ class AmazonOrdersTests(unittest.TestCase):
         charge_id = self._add_card_charge(37.32, account_id="card")
         with self._use_db_path(), get_db() as conn:
             amazon_funding.upsert_funding_source(conn, last4="4321", network="Test Card", untracked=True)
-            result = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
         self.assertFalse(result["charge_linked"])
         self.assertEqual(result["funding_state"], "untracked")
         self.assertIsNone(self._txn(charge_id)["category_id"])   # the charge is left alone
@@ -715,7 +723,7 @@ class AmazonOrdersTests(unittest.TestCase):
             )
         charge_id = self._add_card_charge(37.32, account_id="nomask")
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, _cash_order(last4="4321"), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, _cash_order(last4="4321"), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             funding_id = find_or_create_funding_category(conn)
         self.assertTrue(result["charge_linked"])
         self.assertEqual(self._txn(charge_id)["category_id"], funding_id)
@@ -730,7 +738,7 @@ class AmazonOrdersTests(unittest.TestCase):
         order.payment_legs = [PaymentLeg(method="Test Card", last4="4321", date="2024-11-19", amount=0.0)]
         order.items = [AmazonItem(description="Freebie", price=0.0, asin="B0ZZZ")]
         with self._use_db_path(), get_db() as conn:
-            result = apply_amazon_order(conn, order, account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            result = _apply(conn, order, account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             funding_id = find_or_create_funding_category(conn)
         self.assertEqual(result["disposition"], "non_cash")
         self.assertFalse(result["charge_linked"])
@@ -742,8 +750,8 @@ class AmazonOrdersTests(unittest.TestCase):
     def test_reimport_is_idempotent(self):
         self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
-            second = apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            second = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
         self.assertEqual(second["status"], "already_applied")
         self.assertEqual(len(self._amazon_orders()), 1)  # not duplicated
 
@@ -1209,7 +1217,7 @@ class AmazonOrdersTests(unittest.TestCase):
         if credit:
             self._add_card_charge(-5.81, name="Rewards redemption credit")
         with self._use_db_path(), get_db() as conn:
-            apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=False)
+            _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=False)
             link_id = txn_links.find_link(conn, LINK_KIND, _cash_order().order_id)["id"]
         return link_id, rewards
 
@@ -1315,7 +1323,7 @@ class AmazonOrdersTests(unittest.TestCase):
         self._add_card_charge(12.00, account_id="robins")
         named = self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            linked = [apply_amazon_order(conn, order, account_id="amazon", batch_id=self.batch_id,
+            linked = [_apply(conn, order, account_id="amazon", batch_id=self.batch_id,
                                          flag_for_review=False)["charge_linked"]
                       for order in (cardless, _cash_order(order_id="unmasked-card", last4="9999", amount=12.00),
                                     _cash_order())]
@@ -1821,7 +1829,7 @@ class AmazonOrdersTests(unittest.TestCase):
         order = _cash_order()
         order.order_url = "https://www.amazon.com/your-orders/order-details?orderID=111-0000000-0000010"
         with self._use_db_path(), get_db() as conn:
-            apply_amazon_order(conn, order, account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            _apply(conn, order, account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
         evidence = json.loads(self._amazon_orders()[0]["import_evidence_json"])
         self.assertEqual(evidence["source_url"], order.order_url)
         self.assertNotIn(order.order_url, json.dumps(evidence["extra_text_fields"]))
@@ -1835,7 +1843,7 @@ class AmazonOrdersTests(unittest.TestCase):
             order = _cash_order(order_id=f"url-{i}")
             order.order_url = hostile
             with self._use_db_path(), get_db() as conn:
-                apply_amazon_order(conn, order, account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+                _apply(conn, order, account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
         # Every one of those orders exists, and not one of them captured a URL.
         stored = self._amazon_orders()
         self.assertEqual(len(stored), len(hostile_urls))
@@ -2262,7 +2270,7 @@ class AmazonOrdersTests(unittest.TestCase):
         self.assertEqual(len(recon2["matched"]), 1)                     # now matched
         self.assertEqual(len(recon2["amazon_unmatched"]), 0)
 
-        # Reverses through the batch-undo path (charge_prior stashed in the link).
+        # Reverses through the batch-undo path (charge_priors stashed in the link).
         with self._use_db_path(), get_db() as conn:
             reverse_batch_amazon_links(conn, summary["batch_id"])
         self.assertIsNone(self._txn(stray)["category_id"])
@@ -2290,7 +2298,7 @@ class AmazonOrdersTests(unittest.TestCase):
                 (transfers["id"],),
             )
             set_tenant_workflow_state(conn, FUNDING_CATEGORY_STATE_KEY, {"category_id": "amz"})
-            apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
         self.assertEqual(self._txn(charge_id)["category_id"], "amz")
 
     def test_funding_category_falls_back_when_choice_deleted(self):
@@ -2300,7 +2308,7 @@ class AmazonOrdersTests(unittest.TestCase):
         charge_id = self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
             set_tenant_workflow_state(conn, FUNDING_CATEGORY_STATE_KEY, {"category_id": "ghost"})
-            apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             default_id = find_or_create_funding_category(conn)
         self.assertEqual(self._txn(charge_id)["category_id"], default_id)
 
@@ -2334,7 +2342,7 @@ class AmazonOrdersTests(unittest.TestCase):
         # funding charge is `enrichment`, feature-owned, and must stay excluded (else it re-enters totals).
         charge_id = self._add_card_charge(37.32)
         with self._use_db_path(), get_db() as conn:
-            apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             funding_id = find_or_create_funding_category(conn)
             recategorize_all(conn)
         charge = self._txn(charge_id)
@@ -2347,7 +2355,7 @@ class AmazonOrdersTests(unittest.TestCase):
         charge_id = self._add_card_charge(37.32, name="AMAZON.COM")
         shopping_leaf = self._add_rule("amazon", "Online Shopping")
         with self._use_db_path(), get_db() as conn:
-            apply_amazon_order(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
+            _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=True)
             funding_id = find_or_create_funding_category(conn)
             recategorize_all(conn)
         charge = self._txn(charge_id)

@@ -5,7 +5,7 @@
 Typed links between transactions — a general association primitive.
 
 A link groups a set of transactions under a `kind` (e.g. ``'amazon_order'``), each member carrying a
-`role` within the link (e.g. the funding ``'charge'`` vs the ``'item'`` rows it was split into). It
+`role` within the link (e.g. the ``'order'`` and the card ``'charge'`` that paid for it). It
 optionally carries an `external_ref` (the external entity the link represents — an Amazon order id) and
 a free-form `metadata` blob (kind-specific data, such as what a reversal must restore).
 
@@ -26,6 +26,8 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from typing import Iterable, Optional
+
+from backend.services.link_kinds import LINK_KINDS
 
 
 def _now() -> str:
@@ -53,7 +55,10 @@ def create_link(
 ) -> str:
     """Create a link of `kind` over `members` (an iterable of ``(txn_id, role)``) and return its id.
     `external_ref` and `metadata` are optional. Members are attached via :func:`add_member`, so a
-    repeated txn_id keeps its last role."""
+    repeated txn_id keeps its last role. The kind and its roles have to be declared in `link_kinds`."""
+    members = list(members)
+    if kind not in LINK_KINDS or any(role not in LINK_KINDS[kind].roles for _, role in members):
+        raise ValueError(f"Undeclared link kind or role: {kind} {sorted({role for _, role in members})}")
     link_id = link_id or str(uuid.uuid4())
     conn.execute(
         "INSERT INTO txn_link (id, kind, external_ref, metadata_json, created_at) VALUES (?,?,?,?,?)",

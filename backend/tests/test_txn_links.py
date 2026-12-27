@@ -80,7 +80,7 @@ class TxnLinkTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             link_id = create_link(
                 conn, "amazon_order",
-                [(charge, "charge"), (item_a, "item"), (item_b, "item")],
+                [(charge, "charge"), (item_a, "order"), (item_b, "order")],
                 external_ref="111-0000000-0000010",
                 metadata={"prior_category_id": "shopping"},
             )
@@ -89,7 +89,7 @@ class TxnLinkTests(unittest.TestCase):
         self.assertEqual(link["external_ref"], "111-0000000-0000010")
         self.assertEqual(link["metadata"], {"prior_category_id": "shopping"})
         roles = {m["txn_id"]: m["role"] for m in link["members"]}
-        self.assertEqual(roles, {charge: "charge", item_a: "item", item_b: "item"})
+        self.assertEqual(roles, {charge: "charge", item_a: "order", item_b: "order"})
 
     def test_find_link_by_external_ref(self):
         charge = self._txn()
@@ -99,7 +99,7 @@ class TxnLinkTests(unittest.TestCase):
             self.assertIsNotNone(found)
             self.assertEqual([m["txn_id"] for m in found["members"]], [charge])
             # A different kind or ref does not match.
-            self.assertIsNone(find_link(conn, "cc_payment", "ORDER-1"))
+            self.assertIsNone(find_link(conn, "wallet_pair", "ORDER-1"))
             self.assertIsNone(find_link(conn, "amazon_order", "ORDER-2"))
 
     def test_add_member_is_idempotent_and_updates_role(self):
@@ -107,8 +107,8 @@ class TxnLinkTests(unittest.TestCase):
         item = self._txn()
         with self._use_db_path(), get_db() as conn:
             link_id = create_link(conn, "amazon_order", [(charge, "charge")])
-            add_member(conn, link_id, item, "item")
-            add_member(conn, link_id, item, "item")  # re-add: no duplicate
+            add_member(conn, link_id, item, "order")
+            add_member(conn, link_id, item, "order")  # re-add: no duplicate
             self.assertEqual(len(get_link(conn, link_id)["members"]), 2)
             add_member(conn, link_id, item, "charge")  # same txn, new role wins
             roles = {m["txn_id"]: m["role"] for m in get_link(conn, link_id)["members"]}
@@ -121,10 +121,10 @@ class TxnLinkTests(unittest.TestCase):
         with self._use_db_path(), get_db() as conn:
             link_id = create_link(
                 conn, "amazon_order",
-                [(charge, "charge"), (item_a, "item"), (item_b, "item")],
+                [(charge, "charge"), (item_a, "order"), (item_b, "order")],
             )
             self.assertEqual(member_txn_ids(conn, link_id, role="charge"), [charge])
-            self.assertEqual(set(member_txn_ids(conn, link_id, role="item")), {item_a, item_b})
+            self.assertEqual(set(member_txn_ids(conn, link_id, role="order")), {item_a, item_b})
             self.assertEqual(len(member_txn_ids(conn, link_id)), 3)
 
     def test_links_for_txn(self):
@@ -132,7 +132,7 @@ class TxnLinkTests(unittest.TestCase):
         other = self._txn()
         with self._use_db_path(), get_db() as conn:
             l1 = create_link(conn, "amazon_order", [(shared, "charge")], external_ref="A")
-            l2 = create_link(conn, "cc_payment", [(shared, "leg"), (other, "leg")], external_ref="B")
+            l2 = create_link(conn, "wallet_pair", [(shared, "wallet"), (other, "counterpart")], external_ref="B")
             ids = {link["id"] for link in links_for_txn(conn, shared)}
             self.assertEqual(ids, {l1, l2})
             self.assertEqual([link["id"] for link in links_for_txn(conn, other)], [l2])
@@ -151,7 +151,7 @@ class TxnLinkTests(unittest.TestCase):
         charge = self._txn()
         item = self._txn()
         with self._use_db_path(), get_db() as conn:
-            link_id = create_link(conn, "amazon_order", [(charge, "charge"), (item, "item")])
+            link_id = create_link(conn, "amazon_order", [(charge, "charge"), (item, "order")])
             remove_member(conn, link_id, item)
             self.assertEqual([m["txn_id"] for m in get_link(conn, link_id)["members"]], [charge])
         # Removing a member does not delete the transaction.
@@ -161,7 +161,7 @@ class TxnLinkTests(unittest.TestCase):
         charge = self._txn()
         item = self._txn()
         with self._use_db_path(), get_db() as conn:
-            link_id = create_link(conn, "amazon_order", [(charge, "charge"), (item, "item")])
+            link_id = create_link(conn, "amazon_order", [(charge, "charge"), (item, "order")])
             freed = delete_link(conn, link_id)
             self.assertEqual({m["txn_id"] for m in freed}, {charge, item})
             self.assertIsNone(get_link(conn, link_id))
@@ -173,7 +173,7 @@ class TxnLinkTests(unittest.TestCase):
         charge = self._txn()
         item = self._txn()
         with self._use_db_path(), get_db() as conn:
-            link_id = create_link(conn, "amazon_order", [(charge, "charge"), (item, "item")])
+            link_id = create_link(conn, "amazon_order", [(charge, "charge"), (item, "order")])
             conn.execute("DELETE FROM txn WHERE id = ?", (item,))
             link = get_link(conn, link_id)
         self.assertEqual([m["txn_id"] for m in link["members"]], [charge])

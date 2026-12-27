@@ -971,6 +971,10 @@ export const HELP_TOPICS = [
           Every item has to go the same direction as the transaction, all money out or all money in, so a
           refunded item within a purchase can't be entered.
         </p>
+        <p>
+          A card charge excluded from the totals because an Amazon order or a wallet payment records the same money
+          can't be split. Split the order or the payment instead.
+        </p>
 
         <HelpHeading anchor="imported-order">Splitting an imported order</HelpHeading>
         <p>
@@ -3470,6 +3474,12 @@ export const HELP_TOPICS = [
         </ul>
         <p>
           Merged and discarded copies can be restored from Settings &rarr; Trash.
+        </p>
+        <p>
+          Trashing an order puts its card charge back in the totals, and restoring the order excludes the charge
+          again. An order deleted from the Trash for good can be imported again from a newer export. A split
+          charge can&apos;t be linked until its split is cleared, and a linked charge can&apos;t be split. Split the
+          order instead.
         </p>
 
         <h4>Order categories</h4>

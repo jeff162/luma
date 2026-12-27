@@ -123,13 +123,14 @@ from backend.db.epochs import RULE_REACH_EPOCH_KEY, bump_epoch
 # categories that lost their group under Unassigned, and aligns leaf types with their groups' again. v122
 # adds `import_batch_sync_skip`, the skipped rows a sync card already counts, and cuts Plaid coverage back to
 # what each account received. v123 adds `connection_account.history_owed`, set on an account whose
-# transactions were dropped before it was mapped.
+# transactions were dropped before it was mapped. v124 releases the card charges an Amazon order held when it was
+# trashed or deleted.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 123
+CURRENT_VERSION = 124
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports `db.database`
 # and so this module. It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the
@@ -3190,6 +3191,22 @@ def _add_connection_account_history_owed(conn):
     _owe_late_accounts_their_history(conn)
 
 
+@migration(124)
+def _release_orderless_amazon_links(conn):
+    _release_amazon_links_without_orders(conn)
+
+
+def _release_amazon_links_without_orders(conn):
+    """Release what an Amazon order held when it went to the Trash or was deleted: its card charge stayed out of
+    the totals with nothing left to count the money, and its id stayed imported, so the order could not be
+    brought back. Also a restore step, so a backup older than the fix comes across the same way. A missing
+    table is the partial schema of an older migration test."""
+    if not {"txn_link", "txn_link_member", "txn", "amazon_pending_item"} <= _table_names(conn):
+        return
+    from backend.routers.import_export.amazon import release_links_without_orders
+    release_links_without_orders(conn)
+
+
 def get_db_version(conn) -> int:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS db_meta (
@@ -3249,6 +3266,7 @@ POST_RESTORE_DATA_INIT = {
     121: _repair_category_tree,
     122: _claim_only_received_history,
     123: _owe_late_accounts_their_history,
+    124: _release_amazon_links_without_orders,
 }
 
 # Every other migration that changes rows, with why a restored older backup does not need the change made to

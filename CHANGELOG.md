@@ -104,6 +104,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   those orders are imported.
 - A file a watched folder could not delete is tried again at every check, and one whose import failed is no longer
   listed once it has been imported by hand.
+- Trashing or deleting an Amazon order puts its card charge back in the totals. The charge used to stay excluded,
+  so the money was counted nowhere, and a deleted order could not be imported again. Orders already deleted are
+  corrected.
+- An Amazon import no longer links a pending charge, a split charge, or one that two orders of the same amount could
+  both have been paid with. A charge already linked to an order can no longer be split, which counted it twice.
+- A card charge paired with a PayPal or other wallet payment can no longer be split, which counted it twice. The
+  payment can be split instead.
+- Unlinking an Amazon charge or undoing an import keeps a category chosen since for the charge.
+- A refund follows the copy that was kept when its payment is trashed as a duplicate.
 - An upgrade that fails partway leaves the database as it was and runs again at the next start. It could leave a
   partly upgraded database that Luma could not open.
 - Restoring a backup from an older version no longer marks duplicates that need review as settled, or drops them
