@@ -336,6 +336,38 @@ def _resolve_shared_claims(conn, *, existing: dict,
     return replaced, winners, held_back
 
 
+def _fed_accounts(conn, external_account_ids) -> set[str]:
+    """Which of these provider accounts have a local account that a sync puts their rows in."""
+    return {e for e in external_account_ids
+            if conn.execute("SELECT 1 FROM account WHERE external_account_id = ?", (e,)).fetchone()}
+
+
+def _owe_dropped_history(conn, connection_id: str, provider: str, newly_fed: set[str]) -> None:
+    """Mark provider accounts that have just gained a local account as owed their history, where the provider's
+    change feed is already past it: the rows sent before were dropped, and the feed does not repeat them. What
+    was claimed about an account goes too, since it would cover the gap. A provider asked by date range needs
+    none of this for an account new to the connection, which has no coverage and so is asked for."""
+    # Lazy: the adapters are not needed to import this module.
+    from backend.services.providers import UnknownProviderError, get_adapter
+
+    if not newly_fed:
+        return
+    try:
+        if not get_adapter(provider).has_cursor:
+            return
+    except UnknownProviderError:
+        return
+    conn.executemany(
+        """
+        UPDATE connection_account
+        SET    coverage_start_date = NULL, coverage_through_date = NULL,
+               history_owed = (SELECT transactions_cursor IS NOT NULL FROM connection WHERE id = ?)
+        WHERE  connection_id = ? AND external_account_id = ?
+        """,
+        [(connection_id, connection_id, e) for e in newly_fed],
+    )
+
+
 def apply_account_mapping(conn: sqlite3.Connection, *, connection_id: str, provider: str,
                           institution: Optional[str], mappings: dict, default_owner_id: Optional[str]) -> dict:
     """Materialize the user's mapping decisions. `mappings` is
@@ -382,6 +414,7 @@ def apply_account_mapping(conn: sqlite3.Connection, *, connection_id: str, provi
     }
     # Losers first, so releasing a loser's handle can never undo the winner's stamp.
     order = [*replaced, *(e for e in decisions if e not in replaced)]
+    fed_before = _fed_accounts(conn, existing)
 
     created, linked, skipped = [], [], []
     # Collected rather than written inline: the assertion needs the local account's id, and for a `new`
@@ -515,6 +548,8 @@ def apply_account_mapping(conn: sqlite3.Connection, *, connection_id: str, provi
                 (connection_id, winner),
             )
         changed = True
+
+    _owe_dropped_history(conn, connection_id, provider, _fed_accounts(conn, existing) - fed_before)
 
     # A provider account that stops feeding the account it won hands back the ones it replaced: they show
     # again as skipped, for the user to decide about.

@@ -802,7 +802,8 @@ def _record_sync_coverage(conn, connection, *, synced_accounts: dict, account_co
     One that reports none (a cursor provider) cannot say how far back it went, and the depth it was asked for
     is not evidence. `history_received` marks the page that finished its history, and each account's claim
     then starts at the oldest transaction received for it. Its trailing edge moves to today once every page
-    is in (`drained`).
+    is in (`drained`). An account still owed its history (`history_owed`) has a gap, so nothing is claimed for
+    it until that is fetched (`_fetch_owed_history`).
     """
     if account_coverage is not None:
         for external_account_id, reported in account_coverage.items():
@@ -829,12 +830,21 @@ def _record_sync_coverage(conn, connection, *, synced_accounts: dict, account_co
         return
     if not drained:
         return
+    owed = _accounts_owed_history(conn, connection["id"])
     for external_account_id in synced_accounts:
+        if external_account_id in owed:
+            continue
         if history_received:
             _extend_coverage_start(conn, connection["id"], external_account_id,
                                    _oldest_received(conn, connection["id"], external_account_id))
         _advance_coverage_through(conn, connection["id"], external_account_id, date.today().isoformat(),
                                   require_start=True)
+
+
+def _accounts_owed_history(conn, connection_id: str) -> set[str]:
+    return {r["external_account_id"] for r in conn.execute(
+        "SELECT external_account_id FROM connection_account WHERE connection_id = ? AND history_owed = 1",
+        (connection_id,))}
 
 
 def _oldest_received(conn, connection_id: str, external_account_id: str) -> str | None:
@@ -1722,6 +1732,61 @@ def _insert_added(conn, run: _SyncRun, rules: _SyncRules, pull: _ConnectionPull,
     return True
 
 
+def _fetch_owed_history(conn, run: _SyncRun, rules: _SyncRules, pull: _ConnectionPull, *, app_config: dict,
+                        credential: str, ledger_currency: str, request_budget: dict) -> None:
+    """Fetch the history of accounts mapped after the change feed had passed it (`history_owed`).
+
+    Asked for by date range, one account at a time, which leaves the cursor where it is. Reading the feed again
+    from its start would need no second request shape, but would lose the removals and corrections made since the
+    cursor, and bring back transactions of every account that the user had permanently deleted. Run once the
+    feed is drained, so that whatever changes afterwards is still to come from it.
+
+    A failure is a warning: the rows the sync brought stand, and the account stays owed for the next one."""
+    connection_id = pull.connection["id"]
+    if not (pull.adapter.has_cursor and pull.adapter.can_refetch):
+        return
+    today = date.today()
+    # An account mapped while this sync was running is not among those it was set up for, and waits.
+    for external_account_id in sorted(_accounts_owed_history(conn, connection_id) & set(pull.dedupe.label_by_external)):
+        # Committed first, since nothing may be held open across a provider call.
+        committed = _commit_point(conn, run, rules, pull)
+        try:
+            answer = pull.adapter.fetch_records(
+                app_config, credential, external_account_id=external_account_id,
+                start=today - timedelta(days=pull.adapter.max_history_days), end=today,
+                request_budget=request_budget,
+                budget_checkpoint=functools.partial(_checkpoint_budget, conn, connection_id, request_budget),
+            )
+            # The provider's record call does not judge currency, as its sync call does.
+            foreign: dict[str, str] = {}
+            for record in answer["records"]:
+                t = record["row"]
+                if currency_matches(ledger_currency, t.get("currency")):
+                    _insert_added(conn, run, rules, pull, t)
+                else:
+                    foreign[external_account_id] = str(t.get("currency"))
+            for w in _currency_warnings(
+                conn, connection_id, foreign, ledger_currency,
+                pull.connection_advisories, currency_scope=pull.adapter.currency_scope,
+            ) if foreign else []:
+                if w not in pull.connection_warnings:
+                    pull.connection_warnings.append(w)
+            if answer["complete"]:
+                conn.execute("UPDATE connection_account SET history_owed = 0 "
+                             "WHERE connection_id = ? AND external_account_id = ?",
+                             (connection_id, external_account_id))
+                _extend_coverage_start(conn, connection_id, external_account_id,
+                                       _oldest_received(conn, connection_id, external_account_id))
+                _advance_coverage_through(conn, connection_id, external_account_id, today.isoformat(),
+                                          require_start=True)
+        except Exception as e:
+            _discard_since(conn, run, rules, pull, committed)
+            log_warning(f"[sync] history not fetched for an account of connection {connection_id}: {e}")
+            label = pull.dedupe.label_by_external[external_account_id]
+            pull.connection_warnings.append(
+                f"Earlier transactions for {label} were not fetched. The next sync will try again: {e}")
+
+
 def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
               full_history: bool = False, request: Request = None):
     # `days` is the provider fetch depth (`days_requested`): <= 0 means "as far back as this provider
@@ -2023,6 +2088,9 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 run.discovered += _discover_new_provider_accounts(
                     conn, connection, pull.adapter, app_config, credential, pull.seen_unknown, pull.connection_advisories,
                 )
+                if backfill_complete and drained:
+                    _fetch_owed_history(conn, run, sync_rules, pull, app_config=app_config, credential=credential,
+                                        ledger_currency=ledger_currency, request_budget=request_budget)
                 # Once per pull and after the drain, for a provider whose pages carry no balances. A
                 # failure here leaves the pull's rows standing: balances are reported, not lost, so the
                 # problem is a warning on a sync that otherwise succeeded. Committed first, since nothing may

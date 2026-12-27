@@ -645,6 +645,10 @@ def init_db(db_path: str | None = None):
                 -- NULL for a provider that lists nothing, and until a pull has. It is what tells a provider
                 -- account that is still reported from one whose id the provider has since replaced.
                 last_listed_at         TEXT,
+                -- 1 when a provider with a change feed sent this account's transactions before it had a local
+                -- account. They were dropped and the feed will not send them again, so a sync asks for the
+                -- account's history by date (routers/sync.py, `_fetch_owed_history`) and clears this.
+                history_owed           INTEGER NOT NULL DEFAULT 0,
                 created_at          TEXT NOT NULL DEFAULT (datetime('now')),
                 updated_at          TEXT,
                 PRIMARY KEY (connection_id, external_account_id)

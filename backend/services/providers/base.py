@@ -203,8 +203,9 @@ class ProviderAdapter(ABC):
     # per-connection switch in the connection's settings; the live request is the provider's to bill.
     offers_realtime_balances: bool = False
 
-    # Whether `fetch_records` is implemented, so a data problem from this provider can be checked
-    # (`services/data_problems.py`).
+    # Whether `fetch_records` is implemented. A data problem from this provider can then be checked
+    # (`services/data_problems.py`), and a change-feed provider can be asked for the history of an account
+    # mapped after the feed had passed it (`routers/sync.py`, `_fetch_owed_history`).
     can_refetch: bool = False
 
     # How far back a *routine* (non-backfill) sync reaches on a provider with no cursor that rides the default
@@ -449,7 +450,7 @@ class ProviderAdapter(ABC):
         """One account's transactions posted from `start` through `end`, with the provider's own records:
         `{"records": [{"row": dict, "record": dict}], "complete": bool}`, where `row` is the shape
         `fetch_transactions` returns and `record` the JSON as received. For evidence and for checking whether
-        a wrong transaction was corrected, so `complete` is True only when the provider returned everything
+        a wrong transaction was corrected, and for the history of an account mapped late, so `complete` is True only when the provider returned everything
         it holds for that account and range: an absence is read from it. A metered adapter spends and
         checkpoints as in `fetch_transactions_sync`, and answers incomplete where it declines to ask. Only
         for adapters declaring `can_refetch`."""

@@ -28,11 +28,12 @@ from backend.routers import providers as providers_module
 
 from backend.tests._fake_adapter import DONE as _DONE, FakeCursorAdapter as _FakeAdapter
 from backend.services import duplicate_detection, ingest_followups
+from backend.services.connection_mapping import apply_account_mapping
 from backend.services.providers.base import ProviderFeedChanged
 from backend.services.source_capabilities import KEEP_ZERO_AMOUNT, REJECT_ZERO_AMOUNT
 
 
-class SyncPeriodCardTests(unittest.TestCase):
+class _SyncFixture(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tempdir.name) / "sync-cards.db"
@@ -133,6 +134,8 @@ class SyncPeriodCardTests(unittest.TestCase):
                 (self.connection_id,),
             ).fetchone())
 
+
+class SyncPeriodCardTests(_SyncFixture):
     # ---- card structure -------------------------------------------------
 
     def test_initial_sync_creates_single_initial_card_and_stamps_rows(self):
@@ -1242,6 +1245,104 @@ class RefreshAccountsTests(unittest.TestCase):
                 "plaid", providers_module.RefreshAccountsRequest(external_id="does-not-exist"), request
             )
         self.assertEqual(ctx.exception.status_code, 404)
+
+
+class LateMappedAccountTests(_SyncFixture):
+    """An account mapped after the change feed has passed its transactions gets them by date range."""
+
+    LATE = "acct-ext-late"
+
+    def _late_txn(self, txn_id, day, **kw):
+        return {**self._txn(txn_id, -7.0, f"Shop {txn_id}", day=day), "external_account_id": self.LATE, **kw}
+
+    def _late_account(self):
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("INSERT INTO connection_account (connection_id, external_account_id, provider_name) "
+                         "VALUES (?, ?, 'Savings')", (self.connection_id, self.LATE))
+
+    def _map(self, mode="new"):
+        with self._use_db_path(), get_db() as conn:
+            apply_account_mapping(conn, connection_id=self.connection_id, provider="plaid", institution="Example Bank",
+                                  mappings={self.LATE: {"mode": mode}}, default_owner_id=SHARED_OWNER_ID)
+
+    def _state(self):
+        with self._use_db_path(), get_db() as conn:
+            row = conn.execute("SELECT history_owed, coverage_start_date, coverage_through_date "
+                               "FROM connection_account WHERE external_account_id = ?", (self.LATE,)).fetchone()
+            ids = {r[0] for r in conn.execute("SELECT external_transaction_id FROM txn")}
+        return tuple(row), ids
+
+    def _adapter(self, records=(), pages=None, error=None):
+        adapter = _FakeAdapter(pages=pages)
+        adapter.can_refetch = True
+        adapter.asked = []
+
+        def fetch_records(app_config, credential, *, external_account_id, start, end, request_budget,
+                          budget_checkpoint):
+            adapter.asked.append((external_account_id, start.isoformat(), end.isoformat()))
+            if error:
+                raise error
+            return {"records": [{"row": r, "record": {}} for r in records], "complete": True}
+
+        adapter.fetch_records = fetch_records
+        return adapter
+
+    def _first_sync_then_map(self):
+        self._late_account()
+        with self._driven_sync([self._txn("t1", -1.0, "Coffee"), self._late_txn("old", "2026-07-01")]):
+            pass
+        self.assertEqual(self._state()[1], {"t1"})
+        self._map()
+
+    def test_mapping_late_brings_the_skipped_transactions_once(self):
+        self._first_sync_then_map()
+        adapter = self._adapter([self._late_txn("old", "2026-07-01"),
+                                 self._late_txn("foreign", "2026-06-01", currency="EUR")])
+        with self._driven_sync(adapter=adapter, on_date="2026-08-20") as res:
+            self.assertEqual(res["added"], 1)
+        self.assertEqual(adapter.asked, [(self.LATE, "2024-08-20", "2026-08-20")])
+        self.assertEqual(adapter.calls[0]["cursor"], "cur-1", "the feed goes on from where it was")
+        self.assertEqual(self._state(), ((0, "2026-07-01", "2026-08-20"), {"t1", "old"}))
+        with self._driven_sync(adapter=adapter, on_date="2026-08-21"):
+            pass
+        self.assertEqual(len(adapter.asked), 1)
+
+    def test_a_failed_request_keeps_the_sync_and_is_tried_again(self):
+        self._first_sync_then_map()
+        failing = self._adapter(error=RuntimeError("try later"),
+                                pages=[{"added": [self._late_txn("new", "2026-08-19")]}])
+        with self._driven_sync(adapter=failing, on_date="2026-08-20") as res:
+            self.assertIn("Savings", res["warned"][0]["warnings"][0])
+        self.assertEqual(self._state(), ((1, None, None), {"t1", "new"}), "nothing is claimed over the gap")
+        with self._driven_sync(adapter=self._adapter([self._late_txn("old", "2026-07-01")]), on_date="2026-08-21"):
+            pass
+        self.assertEqual(self._state(), ((0, "2026-07-01", "2026-08-21"), {"t1", "new", "old"}))
+
+    def test_an_account_skipped_for_a_while_gets_what_it_missed(self):
+        self._late_account()
+        self._map()
+        with self._driven_sync([self._late_txn("before", "2026-07-01")]):
+            pass
+        self.assertEqual(self._state()[0], (0, "2026-07-01", "2026-08-10"), "mapped before the feed began")
+        self._map("skip")
+        with self._driven_sync([self._late_txn("missed", "2026-08-12")], "2026-08-15"):
+            pass
+        self._map()
+        self.assertEqual(self._state()[0], (1, None, None))
+
+    def test_an_account_mapped_partway_through_the_first_import_waits_for_its_end(self):
+        self._late_account()
+        with self._driven_sync(pages=[{"added": [self._late_txn("old", "2026-07-01")],
+                                       "update_status": "INITIAL_UPDATE_COMPLETE"}]):
+            pass
+        self._map()
+        waiting = self._adapter(pages=[{"update_status": "INITIAL_UPDATE_COMPLETE"}])
+        with self._driven_sync(adapter=waiting):
+            pass
+        self.assertEqual(waiting.asked, [])
+        with self._driven_sync(adapter=self._adapter([self._late_txn("old", "2026-07-01")])):
+            pass
+        self.assertEqual(self._state(), ((0, "2026-07-01", "2026-08-10"), {"old"}))
 
 
 class _FrozenDate:

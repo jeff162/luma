@@ -122,13 +122,14 @@ from backend.db.epochs import RULE_REACH_EPOCH_KEY, bump_epoch
 # `category_rule.trashed_series_json`, a trashed recurring rule's series, kept for restore. v121 moves deleted
 # categories that lost their group under Unassigned, and aligns leaf types with their groups' again. v122
 # adds `import_batch_sync_skip`, the skipped rows a sync card already counts, and cuts Plaid coverage back to
-# what each account received.
+# what each account received. v123 adds `connection_account.history_owed`, set on an account whose
+# transactions were dropped before it was mapped.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 122
+CURRENT_VERSION = 123
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports `db.database`
 # and so this module. It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the
@@ -3159,6 +3160,36 @@ def _add_sync_skips_and_cut_back_plaid_coverage(conn):
     _claim_only_received_history(conn)
 
 
+def _owe_late_accounts_their_history(conn):
+    """Mark the mapped Plaid accounts that hold nothing from a finished first import: one mapped after it had its
+    transactions dropped. One that has nothing to send costs a single request. An account that has since received
+    newer rows cannot be told from a complete one, so it is left."""
+    needed = {
+        "connection": {"provider", "initial_sync_complete", "transactions_cursor"},
+        "connection_account": {"account_id", "mapping_mode", "coverage_start_date", "history_owed"},
+    }
+    for table, columns in needed.items():
+        if not columns <= {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            return
+    conn.execute(
+        """
+        UPDATE connection_account SET history_owed = 1
+        WHERE  account_id IS NOT NULL AND mapping_mode IN ('new', 'existing', 'group')
+          AND  coverage_start_date IS NULL
+          AND  connection_id IN (SELECT id FROM connection WHERE provider = 'plaid' AND initial_sync_complete = 1
+                                                             AND transactions_cursor IS NOT NULL)
+        """
+    )
+
+
+@migration(123)
+def _add_connection_account_history_owed(conn):
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(connection_account)")}
+    if columns and "history_owed" not in columns:
+        conn.execute("ALTER TABLE connection_account ADD COLUMN history_owed INTEGER NOT NULL DEFAULT 0")
+    _owe_late_accounts_their_history(conn)
+
+
 def get_db_version(conn) -> int:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS db_meta (
@@ -3217,6 +3248,7 @@ POST_RESTORE_DATA_INIT = {
     115: _list_garbled_copies,
     121: _repair_category_tree,
     122: _claim_only_received_history,
+    123: _owe_late_accounts_their_history,
 }
 
 # Every other migration that changes rows, with why a restored older backup does not need the change made to

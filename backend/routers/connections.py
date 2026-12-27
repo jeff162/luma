@@ -317,7 +317,7 @@ def remove_synced_transactions(connection_id: str, force: bool = Query(False)):
             """
             UPDATE connection_account
             SET    coverage_start_date = NULL, coverage_through_date = NULL,
-                   history_complete = 0, history_empty_streak = 0
+                   history_complete = 0, history_empty_streak = 0, history_owed = 0
             WHERE  connection_id = ?
             """,
             (connection_id,),

@@ -87,7 +87,7 @@ otherwise learn by branching on `provider`:
 | `zero_amount_rows` | Whether $0 rows are kept or refused — see below. **No default.** |
 | `currency_scope` | Whether the provider states a currency per `"account"` or per `"transaction"` — see [Currency](#currency). **No default.** |
 | `offers_realtime_balances` | Whether `fetch_balances` can ask for a live balance rather than the provider's cached one. `True` puts a per-connection switch in the connection's settings — see [Balances](#balances). |
-| `can_refetch` | Whether `fetch_records` is implemented, so a data problem from this provider can be checked — see [Asking for the same records again](#asking-for-the-same-records-again). |
+| `can_refetch` | Whether `fetch_records` is implemented, so a data problem from this provider can be checked, and a change-feed provider can send the history of an account mapped late — see [Asking for the same records again](#asking-for-the-same-records-again). |
 
 Most have a default. `zero_amount_rows` and `currency_scope` deliberately do not, because their answers do
 not generalize between providers and a wrong inherited guess is silent.
@@ -496,7 +496,8 @@ declares `offers_realtime_balances` and leaves the choice to each connection.
 A wrong transaction is followed up by asking for it again (`data-model.md` → *Data problems*).
 `fetch_records` returns one account's transactions for a date range, each as the normalized row beside the
 provider's own record, which is the evidence in a report. An adapter that implements it declares
-`can_refetch`.
+`can_refetch`. A sync also uses it where a change feed has passed an account's transactions before the account was
+mapped (`data-model.md` → *History and coverage*), so a provider with a change feed needs it.
 
 - **It is separate from the sync's position.** A cursor provider uses its date-range request, and no cursor or
   watermark moves.

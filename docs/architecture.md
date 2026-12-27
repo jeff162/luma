@@ -405,8 +405,9 @@ CSV import card (`data-model.md` → *Three stores describe a sync*).
   provider call (*Database concurrency*).
 - **The caller owns history state, per account.** The sync decides which accounts want older data and
   the adapter reports how far it reached, so a first backfill, a deepening pull and a late-arriving
-  account differ only in which accounts are asked for. A provider with only a change feed cannot be asked
-  for one account's history (`data-model.md` → *History and coverage*).
+  account differ only in which accounts are asked for. A provider with a change feed sends
+  each transaction once, so a late-arriving account's history is asked for by date instead (`data-model.md` →
+  *History and coverage*).
 - **The ledger's currency is a setting adapters are told** (`services/ledger_currency.py`); the adapter
   drops rows in another currency and reports them.
 - **Data problems are checked after the sync's rows have committed** (`services/connection_checks.py`),

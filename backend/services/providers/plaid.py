@@ -228,7 +228,7 @@ class PlaidAdapter(ProviderAdapter):
         # `pending_since` is ignored: the change feed reports settled and cancelled pending rows itself.
         #
         # `account_targets` is ignored: a cursor is a checkpoint in a change feed, not a date range, so
-        # there is no way to ask this API for one account's history.
+        # this call cannot be asked for one account's history. `fetch_records` can.
         with _reconnect_signal(), _paging_restart_signal():
             result = plaid_service.fetch_transactions_sync(
                 app_config, credential, cursor=cursor, days_requested=days_requested,

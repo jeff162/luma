@@ -1567,6 +1567,10 @@ little only leaves a duplicate for review.
 - **A provider with only a change feed** cannot report that, and the depth requested is a limit the bank may not
   have met. An account's claim starts at the oldest transaction received for it, and is made when the
   connection's history is complete. An account that received nothing claims nothing.
+- **An account mapped after a change feed has passed its transactions is owed them** (`history_owed`), because they
+  were dropped and the feed does not repeat them. The next sync asks for that account's history by date, and
+  nothing is claimed for the account until it has. Reading the feed again from its start would lose the removals
+  and corrections made since the cursor, and bring back rows deleted for good from the other accounts.
 - **`history_complete`** means the provider has nothing older for the account, which a coverage date cannot
   show. Only this may stop a request for older history.
 - **`history_empty_streak`** counts the empty stretches a walk has met in a row, kept so that a paused walk can

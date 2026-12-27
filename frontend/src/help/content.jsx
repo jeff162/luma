@@ -2654,7 +2654,8 @@ export const HELP_TOPICS = [
             <strong>To map</strong> means an account was added at the provider after the initial
             mapping. Its transactions are skipped until it is mapped
             from <strong>Account mapping&hellip;</strong> (or <strong>Connection settings&hellip;</strong>)
-            in the card's menu, or by clicking the count.
+            in the card's menu, or by clicking the count. Mapping it also fetches the transactions that
+            were skipped.
           </li>
           <li>
             *needs review* A bank re-linked at the provider can return its accounts as new ones. Mapping a

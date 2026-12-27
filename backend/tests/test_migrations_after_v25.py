@@ -351,6 +351,28 @@ class PlaidCoverageCutBackTests(MigrationCase):
         })
 
 
+class OwedHistoryTests(MigrationCase):
+    """v123 marks the Plaid accounts mapped after their transactions were dropped, as far as that can be told."""
+
+    def test_only_a_mapped_account_holding_nothing_is_marked(self):
+        self._database_at(122, """
+            CREATE TABLE connection (id TEXT PRIMARY KEY, provider TEXT, initial_sync_complete INTEGER,
+                                     transactions_cursor TEXT);
+            CREATE TABLE connection_account (connection_id TEXT, external_account_id TEXT, account_id TEXT,
+                mapping_mode TEXT, coverage_start_date TEXT);
+            INSERT INTO connection VALUES ('p', 'plaid', 1, 'c'), ('q', 'plaid', 0, 'c'), ('s', 'simplefin', 1, 'c');
+            INSERT INTO connection_account VALUES
+                ('p', 'late',     'a1', 'new',  NULL),
+                ('p', 'held',     'a2', 'new',  '2025-01-01'),
+                ('p', 'skipped',  NULL, 'skip', NULL),
+                ('q', 'starting', 'a3', 'new',  NULL),
+                ('s', 'walked',   'a4', 'new',  NULL);
+        """)
+        self._upgrade()
+        self.assertEqual([r["external_account_id"] for r in self.conn.execute(
+            "SELECT external_account_id FROM connection_account WHERE history_owed = 1")], ["late"])
+
+
 class RestoredWatchFolderMarkTests(MigrationCase):
     """v95 marks the folders an earlier restore from another system switched off, whose only record was
     the notice beside them, so they get the decision a restore now asks for."""
