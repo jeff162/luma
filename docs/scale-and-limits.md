@@ -114,6 +114,7 @@ a copy of a real ledger of about 20,000 transactions, and for a copy with ten ti
 | Reconciliation counts, on the first Tasks read after an amount edit | 0.9 s | 3.8 s | Cached until a write changes something the reports read, which categorizing, notes and marking reviewed do not. | Start with the Amazon reports, the largest part. |
 | Balance history (`services/balance_totals.py`) | 40 ms | 250–400 ms | Cached, so it is read once per change to a balance or an amount. | Store a checkpoint for the history flag, or roll up closed months. |
 | Full recurring scan | 250 ms | 370–550 ms | It runs about once a day and reads only recent activity. | |
+| Recurring rescan of one payee, after an edit | 62 ms | not measured | It reads all recent activity, because a payee's rows cannot be selected in SQL. Not noticeable yet. | Store the payee key on `txn`, with an index. |
 | Filling every derived cache after a start | 1.5 s | 13 s | It runs in the background, and nothing waits for it unless it needs the same cache. | |
 | Whole-ledger duplicate scan | 0.8 s | 6 s | It runs only after a release changes the matcher. A merge or an account mapping runs it over one group. | |
 | Wallet pairing, after an import or a sync | 50 ms | 0.6 s | It follows the wallets' rows and the rows that name a wallet. | |
@@ -121,8 +122,8 @@ a copy of a real ledger of about 20,000 transactions, and for a copy with ten ti
 | Planner statistics, after an import or a sync | 18 ms | 100 ms | A sampled count is cheaper but misleads the planner (*Obstacles*). | |
 
 What runs most often stays cheap at any size: asking whether the background catch-up has anything to do
-takes about a millisecond, and the duplicate sweep and recurring rescan that follow an ordinary write look
-only at the rows or payees it touched.
+takes about a millisecond, and the duplicate sweep looks only at the rows that arrived. The recurring rescan
+is the exception.
 
 ## The Tasks list is recomputed on every mutation
 
@@ -253,6 +254,6 @@ another window to attach to it:
 - **Dependency-based cache invalidation**, if transaction-derived views proliferate enough that the
   hand-maintained refresh set hurts. → [`backlog/query-cache-invalidation.md`](backlog/query-cache-invalidation.md)
 - **A structural database check does not answer whether the data is coherent**: a cursor ahead of a
-  restored ledger, a coverage claim disagreeing with its rows and a mapping pointing at a merged account
-  all read as `ok`. What a semantic checker should assert is unstarted design.
+  restored ledger and a coverage claim disagreeing with its rows both read as `ok`. What a semantic
+  checker should assert is unstarted design.
   → [`backlog/data-consistency-checker.md`](backlog/data-consistency-checker.md)

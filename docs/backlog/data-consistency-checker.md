@@ -3,10 +3,9 @@
 ## What it is
 
 Settings → Database Maintenance can check that the database files are not damaged. It cannot tell whether the data
-in them still makes sense: a connection that will skip transactions after a restore, an import record
-that disagrees with the rows it imported, a mapping to an account that no longer stands on its own. Each
-of these passes the damage check and still gives wrong results. This project is a checker that looks for
-them, and possibly repairs some.
+in them still makes sense: a connection that will skip transactions after a restore, or an import record
+that disagrees with the rows it imported. Each of these passes the damage check and still gives wrong
+results. This project is a checker that looks for them, and possibly repairs some.
 
 **Where it stands:** not started, and needs its own design (which checks, how serious each is, report
 or repair).
@@ -22,9 +21,10 @@ The starting set:
 - a connection whose `transactions_cursor` sits ahead of a restored ledger, so those rows are never
   re-fetched (see [`../operations.md`](../operations.md) → restore);
 - a coverage claim (`import_batch_account`, `connection_account.coverage_*`) disagreeing with the rows it
-  claims to cover;
-- a mapping pointing at an account that has since been merged into a group;
-- a suspect-duplicate pointer whose counterpart was trashed.
+  claims to cover.
+
+A mapping to a merged account and a duplicate flag whose match is in the Trash are both allowed states, not
+faults.
 
 ## Shape
 

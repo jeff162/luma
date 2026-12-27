@@ -1133,8 +1133,8 @@ A rule with `is_recurring` set has a series whose members are the transactions t
   covers the payees touched, including the one a renamed transaction left. `owe_full_recurring_scan` is for a
   change no list of payees can name, such as which account a transaction resolves to or which categories are
   money movement. `test_recurring_rescan_on_edit.py` fails for a writer that owes nothing.
-- **The debt is recorded in the write's transaction and settled after it commits**, because a scan inside the
-  write would hold the write lock for all its reading. A scan that fails leaves the debt for the next one.
+- **The debt is recorded in the write's transaction (`recurring_rescan_owed`) and settled after it commits**,
+  because a scan inside the write would hold the write lock for all its reading. A scan that fails leaves the debt for the next one.
 - **An overdue debt is retried when the app loads, and Tasks reports it**, since series and findings are out
   of date until it is settled.
 - **A full scan, covering every payee, runs about once a day**, when the app loads.
@@ -1633,6 +1633,8 @@ only in the log.
 ### Sync import cards
 
 - **The first backfill is one card.** After it, a row goes on the card for its own month.
+- **A sync finds its card by a marker in `config_snapshot`**, the month or the first backfill. A write to the
+  snapshot has to keep it, or the next sync starts a second card.
 - **A row is filed once.** A later change of its date does not move it, so a reviewed card does not change.
 - **A card is created only when it has something to report**: a row added, refused, or skipped for lack of an
   account. A row already held is not reported.
@@ -2530,26 +2532,33 @@ category for any difference.
 
 ## Open
 
-Decisions still owed, each naming the backlog item that will settle it. See `AGENTS.md` → *Obstacles
-and owed decisions*.
+Decisions still owed about what is stored or counted, each naming the backlog item that will settle it. See
+`AGENTS.md` → *Obstacles and owed decisions*.
 
-- **Incremental backups for attached documents**, once documents are the bulk of a backup.
-  → [`backlog/document-incremental-backups.md`](backlog/document-incremental-backups.md)
-- **`cash_date`, a second date for cash-basis timing.** What decides it is the drill-through question:
-  an attributed node lists purchases dated outside the displayed period.
-  → [`backlog/cash-basis-reporting.md`](backlog/cash-basis-reporting.md)
-- **Document text beyond a PDF's text layer**: OCR, and itemized lines from a document. OCR is also the
-  precondition for suggesting multi-payment purchases.
-  → [`backlog/document-extraction.md`](backlog/document-extraction.md)
-- **Marketplace enrichment remainder**: AZAD ingestion ergonomics, re-deriving enrichment from stored
-  raw values, the column-centric mapping rework, and hand-mapping an AZAD layout Luma cannot read.
-  → [`backlog/amazon-paypal-improvements.md`](backlog/amazon-paypal-improvements.md)
-- **Recurring detection**: the pool-load cost of a scoped scan, and showing a transfer pair that is not
-  a series.
-  → [`backlog/recurring-detection.md`](backlog/recurring-detection.md)
-- **Dedupe follow-ups**, including the prefix-stripping item and a duplicate-resolution history.
-  → [`backlog/duplicate-detection-improvements.md`](backlog/duplicate-detection-improvements.md)
-- **An online merchant categorizer**, ending in the existing rule store.
+- **Should each account have its own currency?** The ledger holds one today
+  ([One ledger currency](#one-ledger-currency)).
+  → [`backlog/per-account-currency.md`](backlog/per-account-currency.md)
+- **Should applying a rule when it is saved spare what was set by hand?** It overrides hand edits today
+  ([Rules and hand edits](#rules-and-hand-edits)).
+  → [`backlog/rule-and-tag-improvements.md`](backlog/rule-and-tag-improvements.md)
+- **Do categories from an online categorizer count in totals before they are reviewed?**
   → [`backlog/online-categorizer.md`](backlog/online-categorizer.md)
-- **The invariants a semantic database checker would assert.**
+- **Is a second date for cash-basis timing (`cash_date`) worth having?** A figure for one period would then
+  open a list with purchases dated outside it.
+  → [`backlog/cash-basis-reporting.md`](backlog/cash-basis-reporting.md)
+- **Should a transfer pair that is not a recurring series be stored?** Pairs are worked out on each scan, so
+  nothing else can tell that a row is half of one
+  ([Money movement and transfer pairs](#money-movement-and-transfer-pairs)).
+  → [`backlog/recurring-detection.md`](backlog/recurring-detection.md)
+- **What should happen to a named row in a covered range whose only match is a coincidence?** It is refused
+  today, even when its real match is on another account or nowhere. Also open: a history of duplicate
+  decisions, with undo for a whole batch.
+  → [`backlog/duplicate-detection-improvements.md`](backlog/duplicate-detection-improvements.md)
+- **Can a document belong to an order, and can one document cover several transactions?** Today it is attached
+  to one transaction.
+  → [`backlog/document-extraction.md`](backlog/document-extraction.md)
+- **Can detail be added to transactions already held, from the stored rows of refused duplicates?** Also open:
+  undoing one [wallet funding leg](#wallet-funding-legs).
+  → [`backlog/amazon-paypal-improvements.md`](backlog/amazon-paypal-improvements.md)
+- **Which of the invariants here should a checker test, and should it repair or only report?**
   → [`backlog/data-consistency-checker.md`](backlog/data-consistency-checker.md)

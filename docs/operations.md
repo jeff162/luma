@@ -563,9 +563,8 @@ the section names the folder and the user the server runs as.
 - **`integrity_check` does not check foreign keys.** They are separate passes, and a database can pass
   one with a table full of orphans. Any diagnostic worth having runs both.
 - **A structural check answers "is the file corrupt", never "is the data coherent".** A cursor ahead of
-  a restored ledger, a coverage claim disagreeing with the rows it covers, a mapping pointing at a
-  merged account — all read as `ok`. A green diagnostic that implies more than it checked is worse than
-  no diagnostic.
+  a restored ledger or a coverage claim disagreeing with the rows it covers reads as `ok`. A
+  green diagnostic that implies more than it checked is worse than no diagnostic.
 - **Per-table sizes come from SQLite's `dbstat` table, which not every build of SQLite includes.** Where
   it is missing, Settings → Database Maintenance lists row counts only and says so.
 - **SQLite's own salvage (`.recover`) lives in the `sqlite3` command-line program**, not in Python's

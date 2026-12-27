@@ -24,16 +24,10 @@ found, one came from a stated goal and caught a real defect (a dropped foreign-c
 nowhere), one from a contract, and six from passages retelling the code. None of those six mattered to a
 caller, because the contract each one illustrated still held.
 
-**Where it stands:** `architecture.md` and `scale-and-limits.md` have been through all four steps of the
-method below: rewritten, with what they moved now in code comments and the citations to them repointed.
-`data-model.md` is being taken next, ahead of `security-model.md`, a section at a time: *Core hierarchy*,
-*Owners*, *Accounts*, *Transactions*, *Categories*, *Tags*, *Filtering transactions*, *Rules*, *Recurring
-series*, *Reimbursable expenses*, *Multi-payment purchases*, *Transaction splits*, *Reporting assumptions*,
-*Attached documents*, *Watched import folders*, *Schema evolution*, *Import batches and data sources*,
-*Rule suggestions*, *Duplicate detection*, *Syncs*, *Data problems*, *Transaction links and Amazon order
-import* and *Backups* (with *Preferences*, now a section of its own) are done.
+**Where it stands:** `architecture.md`, `scale-and-limits.md` and `data-model.md` have been through all four steps
+of the method below: rewritten, with what they moved now in code comments and the citations to them repointed.
 
-Left is *Open*.
+Left is `security-model.md`.
 
 ## Scope
 
@@ -117,29 +111,24 @@ or in the doc it points to:
 This is a minimum. A column is described only where its name does not make it obvious, including what NULL
 means where that is not evident. A JSON column's contents count as columns.
 
+To repeat the coverage check, create an empty ledger and control database in a scratch directory with
+`init_db` and `init_control_db`, list the tables and columns, and search the docs for each name.
+
 ### Wording
 
 Data and code do not talk or decide. Use the literal verb: "nobody has set an owner", not "nobody has said";
 "tests whether two owners are compatible", not "asks whether"; a type "indicates" a wallet, it does not
-"decide" it. The later `data-model.md` sections still have wording of this kind to fix as each is rewritten.
+"decide" it.
 
 A heading names its subject and nothing more: "Attributes", not "Attributes — filtering by what a row is"; "Filter
 facets", not "One facet registry, both halves". Repoint the citations when one is renamed.
 
-### Found so far, for later sections of data-model.md
+### Found so far, for security-model.md
 
-Noticed while working on earlier sections. Check each against the code when its section comes up.
-
-- **JSON columns** (`column_map`, `config_snapshot` and the rest) have not been checked for described contents.
-
-To repeat the coverage check, create an empty ledger and control database in a scratch directory with
-`init_db` and `init_control_db`, list the tables and columns, and search the docs for each name.
+- **`user_recovery_code`** is named in no doc.
 
 Moving a retelling to a comment happens only when it would pass `code-commenting-style.md` at that site,
 after checking the code and its callers agree with it; otherwise it is deleted.
-
-The trial suggests `data-model.md`, mostly decisions already, will lose less than its size implies; the
-work there is more rewording than cutting.
 
 ## Method
 
