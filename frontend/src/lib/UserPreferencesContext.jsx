@@ -37,6 +37,7 @@ import { Spinner } from '../components/ui.jsx'
 import { api } from './api.js'
 import { deviceLayoutPreferenceKey, otherOrientationKey, useDeviceLayoutKey } from './deviceLayout.js'
 import { vh } from './displaySize.js'
+import { useStableValue } from './useStableValue.js'
 
 const UserPreferencesContext = createContext(null)
 
@@ -252,18 +253,6 @@ export function useUserPreferences() {
   return context
 }
 
-// Anchor a value to a referentially-stable identity that only changes when its serialized content does.
-// Preferences are JSON-friendly by contract, so structural equality via JSON is sufficient and cheap for
-// the small defaults/values involved.
-function useStablePreferenceValue(value) {
-  const serialized = JSON.stringify(value) ?? 'undefined'
-  const ref = useRef({ serialized, value })
-  if (ref.current.serialized !== serialized) {
-    ref.current = { serialized, value }
-  }
-  return ref.current.value
-}
-
 // Consumers routinely read a preference value into an effect/memo dependency array, so this hook must
 // return a value (and setter) whose identity is stable across renders and changes only when the
 // preference's content changes. The stored preference object already behaves that way — it is rebuilt
@@ -272,7 +261,7 @@ function useStablePreferenceValue(value) {
 // forever whenever the preference was unset. Anchoring the default by content stops that at the source.
 export function useUserPreference(key, defaultValue) {
   const { preferences, setPreference } = useUserPreferences()
-  const stableDefault = useStablePreferenceValue(defaultValue)
+  const stableDefault = useStableValue(defaultValue)
   const value = getPreferenceValue(preferences, key, stableDefault)
   const setValue = useCallback(
     nextValueOrUpdater => setPreference(key, nextValueOrUpdater, stableDefault),
@@ -285,7 +274,7 @@ export function useUserPreference(key, defaultValue) {
 // provider (a hook rendered on its own in a test), the value lives in component state for the mount.
 export function useOptionalUserPreference(key, defaultValue) {
   const context = useContext(UserPreferencesContext)
-  const stableDefault = useStablePreferenceValue(defaultValue)
+  const stableDefault = useStableValue(defaultValue)
   const [local, setLocal] = useState(stableDefault)
   const remembered = Boolean(key && context)
   const value = remembered ? getPreferenceValue(context.preferences, key, stableDefault) : local
@@ -306,7 +295,7 @@ export function useOptionalUserPreference(key, defaultValue) {
 export function useDeviceLayoutPreference(baseKey, defaultValue) {
   const { preferences, setPreference } = useUserPreferences()
   const deviceKey = deviceLayoutPreferenceKey(baseKey, useDeviceLayoutKey())
-  const stableDefault = useStablePreferenceValue(defaultValue)
+  const stableDefault = useStableValue(defaultValue)
   const seed = getPreferenceValue(preferences, baseKey, stableDefault)
   const value = getPreferenceValue(preferences, deviceKey, seed)
   const setValue = useCallback(nextValueOrUpdater => {
@@ -331,7 +320,7 @@ export function useDevicePreference(baseKey, defaultValue) {
   const layoutKey = useDeviceLayoutKey()
   const key = deviceLayoutPreferenceKey(baseKey, layoutKey)
   const otherWay = otherOrientationKey(layoutKey)
-  const stableDefault = useStablePreferenceValue(defaultValue)
+  const stableDefault = useStableValue(defaultValue)
   const seed = otherWay
     ? getPreferenceValue(preferences, deviceLayoutPreferenceKey(baseKey, otherWay), stableDefault)
     : stableDefault

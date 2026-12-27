@@ -10,6 +10,7 @@ import {
 import {
   bucketAnchorMonth, bucketIndexAtScroll, centeredScrollLeft, trendPlotLayout, trendScrollTargetIndex,
 } from '../lib/trendPlotLayout.js'
+import { useStableValue } from '../lib/useStableValue.js'
 import AxisAvgPill from './AxisAvgPill.jsx'
 import ClippedBar from './ClippedBar.jsx'
 import PanningChartTooltip from './PanningChartTooltip.jsx'
@@ -43,8 +44,13 @@ const XAXIS_HEIGHT = 48
 // against.
 const AXIS_COLUMN_WIDTH = 76
 const AXIS_LABEL_WIDTH = 60
+// One element for every render, for the same reason the buckets are held below.
+const BUCKET_TICK = <TrendBucketTick />
 
-export default function TrendPlot({ data, domain, clamped = false, reversed = false, average = null, name, formatter, fillOf, onBucketClick }) {
+export default function TrendPlot({ data: latestBuckets, domain, clamped = false, reversed = false, average = null, name, formatter, fillOf, onBucketClick }) {
+  // Recharts takes a new array for new figures and replaces every bar, and the page rebuilds this one on every
+  // render. So the buckets are held until their content changes, and the bars with them.
+  const data = useStableValue(latestBuckets)
   // The plot is handed an explicit width rather than discovering one after it has drawn, so the only
   // measurement left is the viewport it may have to stretch to fill. Observing it here — once, on the
   // scroll container itself — is what keeps a re-bucket free of any measure-then-redraw: this width does
@@ -176,7 +182,7 @@ export default function TrendPlot({ data, domain, clamped = false, reversed = fa
             style={{ cursor: 'pointer' }}
           >
             <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-            <XAxis dataKey="label" interval={0} tick={<TrendBucketTick />} height={XAXIS_HEIGHT} />
+            <XAxis dataKey="label" interval={0} tick={BUCKET_TICK} height={XAXIS_HEIGHT} />
             {/* Hidden, not absent: the scale still has to be computed here, and it is identical to the
               column's because the domain and data are. */}
             <YAxis hide domain={domain} allowDataOverflow={clamped} reversed={reversed} />

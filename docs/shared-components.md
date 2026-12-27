@@ -48,6 +48,7 @@ header comment of its own file. Paths are under `frontend/src/`.
 | `PillGridTable` / `PillTableHeader` | A table with sortable, reorderable or resizable columns, including a column that sorts by one of several fields (`sortFields`). | `components/PillGridTable.jsx`, `components/PillTableHeader.jsx` |
 | `moveDivider` / `dividerIsDraggable` | Resizing columns in a table that runs its own resize code instead of `PillGridTable`'s, as Accounts does. | `lib/columnDividers.js` |
 | `useColumnPreference` | Remembering column order and widths. | `lib/useColumnPreference.js` |
+| `useStableValue` | A value rebuilt on every render whose reader treats a new reference as a change: a dependency array, or a chart that redraws. | `lib/useStableValue.js` |
 | `useStableOrder` | A sorted list whose rows the user acts on, so a reload doesn't move the row they just clicked. | `lib/useStableOrder.js` |
 | `WindowedRows` | A long list. Heights are measured per item, so section headers can be interleaved with rows. | `components/WindowedRows.jsx` |
 | `MatchReport` | A report table that sets each record beside the record it matched. | `components/importExport/MatchReport.jsx` |

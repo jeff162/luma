@@ -465,13 +465,14 @@ test('single-period trend keeps its grain chooser through bar clicks and compare
     await datePicker.click()
     await page.getByText(label, { exact: true }).click()
   }
-  // The trend is two charts, the fixed axis column first and the panning plot after it, each drawing one
-  // rectangle per bucket; the plot's are the second half.
+  // The trend is two charts, the fixed axis column and the panning plot, and only the plot has gridlines.
+  const plotBars = page.locator('.recharts-wrapper:has(.recharts-cartesian-grid) .recharts-bar-rectangle')
   const firstPlotBar = async () => {
-    const bars = page.locator('.recharts-bar-rectangle')
-    await expect.poll(() => bars.count()).toBeGreaterThan(2)
-    return bars.nth((await bars.count()) / 2)
+    await expect.poll(() => plotBars.count()).toBeGreaterThan(1)
+    return plotBars.first()
   }
+  // The chart is closed to clicks from the moment its figures are out of date until the new ones are drawn.
+  const trendIsCurrent = () => plotBars.first().evaluate(node => getComputedStyle(node).pointerEvents !== 'none')
 
   await pickPreset('Year to date')
   await expect(grain).toHaveValue('month')
@@ -491,9 +492,11 @@ test('single-period trend keeps its grain chooser through bar clicks and compare
   const ranges = new URL((await spanRequest).url()).searchParams.get('ranges').split(',')
   expect(ranges.at(-1)).toBe(`${thisMonth}-01:${today}`)
   expect(ranges.every(range => range.slice(8, 10) === '01' && Number(range.slice(-2)) <= now.getDate())).toBe(true)
-  // The response redraws the chart with new bars, so a bar found before then is gone by the click
-  // (`docs/transient-failures.md` entry 3). Wait for the monthly bar to leave before taking one.
+  // The same-span chart is drawn when it has its figures and the monthly bars have made way for its own. The
+  // bars are replaced only for new figures (`TrendPlot`), so one taken from here on stays for the click
+  // (`docs/transient-failures.md` entry 3).
   await spanResponse
+  await expect.poll(trendIsCurrent).toBe(true)
   await expect.poll(() => monthlyBar.evaluate(node => node.isConnected)).toBe(false)
 
   // A click in a bar's column selects that exact span, keeps the chooser and its pick, and the back-step

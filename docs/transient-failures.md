@@ -98,16 +98,36 @@ say so directly: an inverted pair with ascending rowids is that, and nothing els
 
 ## 3. A click on a same-span trend bar does not navigate
 
-**Status: fixed in the product (2026-11-09), then failed again (2026-12-01). Sunset: 2026-12-29.** The chart
-was still dimmed as stale when the test clicked, and a dimmed chart ignored pointer events (below). The
-cause was read from the evidence but not reproduced on demand, so the sunset stands in for that: four
-failures in about two weeks of runs means four quiet weeks would almost certainly have shown it again. The
-sunset moved from 2026-12-07 when the spec failed again (see *The 2026-12-01 failure*). If it has not fired
-by then,
+**Status: two causes, both fixed in the product (2026-11-09 and 2026-12-27). Sunset: 2027-01-24.** First,
+the chart was still dimmed as stale when the test clicked, and a dimmed chart ignored pointer events
+(below). Second, its bars were replaced under the test (*The 2026-12-27 failure*). Each cause was read from
+the evidence but not reproduced on demand, so the sunset stands in for that: four failures in about two
+weeks of runs means four quiet weeks would almost certainly have shown it again. The sunset moves each time
+the spec fails (see *The 2026-12-01 failure* and *The 2026-12-27 failure*). If it has not fired by then,
 delete this entry and the spec's diagnostics (`instrumentTrendClick`, `trendClickReport`), drop the entry
 reference in `StaleWhileRefreshing`'s comment, and add the lesson below to `agent-profile.md`.
 
-**Last seen: 2026-12-01.**
+**Last seen: 2026-12-27.**
+
+### The 2026-12-27 failure
+
+Once, in a gate run, and before the click: `scrollIntoViewIfNeeded` found the bar it had just been given no longer
+attached. The trace shows a same-span bar being found about 80ms after the response and replaced during the scroll,
+with no other summary request in flight. It is the scroll failure of 2026-10-25 again (*How it was found*), not the
+dimmed chart.
+
+**Cause: every render of the Dashboard replaced every bar of the trend.** The page rebuilt the chart's buckets on
+each render and the plot rebuilt its axis label element, and Recharts takes either as new figures. New same-span
+totals render the page twice, the second time to keep them for the next load, so the bars were drawn and then
+replaced by identical ones. An isolated instance logged both renders on every switch to same span, at normal speed and
+with the processor slowed 4 and 8 times. The failure itself was not reproduced, because the two usually land too close
+together for the test to act in between.
+
+The old wait could not tell either: the monthly bars were replaced once by themselves while the totals loaded, so the
+monthly bar leaving did not mean the same-span chart was drawn.
+
+**Fix (2026-12-27):** `TrendPlot` holds its buckets until their content changes, so the bars are replaced only for new
+figures (`TrendPlotStableBars.test.jsx`). The test also waits for the chart to be current.
 
 ### The 2026-12-01 failure
 
@@ -156,7 +176,7 @@ pointer-events: none`, so the point resolved to the card behind it.
 
 Earlier occurrences (three on 2026-10-25) were read as a race between the same-span response and the
 click. Two of them failed while scrolling to a bar the redraw had replaced. The test was changed to wait
-for the response and for the monthly chart to leave, which fixed that failure. It also moved the click
+for the response and for the monthly chart to leave, which made that failure rarer (see *The 2026-12-27 failure*). It also moved the click
 later, closer to the end of the dim's 400ms hold.
 
 ### Lesson for `agent-profile.md` when this entry closes
