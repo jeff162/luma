@@ -94,7 +94,7 @@ function restoreKindTitle(inspection) {
 function FactList({ items }) {
   return (
     <ul style={{ margin: 0, paddingLeft: 16, listStyle: 'none', display: 'grid', gap: 4 }}>
-      {items.map(item => <li key={item}>{item}</li>)}
+      {items.map((item, index) => <li key={index}>{item}</li>)}
     </ul>
   )
 }
@@ -165,6 +165,12 @@ export default function BackupRestoreSection() {
   const [restoreMsg, setRestoreMsg] = useState(null)
   const [restoreFailure, setRestoreFailure] = useState('')
   const [restoreSuccess, setRestoreSuccess] = useState(null)
+  // An earlier restore that stopped after its ledger committed, with documents still to write.
+  const [unfinishedRestore, setUnfinishedRestore] = useState(null)
+  const [resumingDocuments, setResumingDocuments] = useState(false)
+  // The kept copy could not be read, so finishing without it is offered as if there were none.
+  const [resumeFailed, setResumeFailed] = useState(false)
+  const [confirmingFinishWithout, setConfirmingFinishWithout] = useState(false)
   const [restoreGaveNewIdentifier, setRestoreGaveNewIdentifier] = useState(false)
   // Whether the databases failed the check run after the restore finished.
   const [restoreCheckFailed, setRestoreCheckFailed] = useState(false)
@@ -268,6 +274,44 @@ export default function BackupRestoreSection() {
   }
 
   useEffect(() => { loadHistory() }, [])
+
+  async function loadUnfinishedRestore() {
+    try {
+      const state = await api.getRestoreState()
+      setUnfinishedRestore(state.phase === 'documents_pending' && !state.running ? state : null)
+    } catch { /* a restore the marker blocks is refused with the reason */ }
+  }
+
+  useEffect(() => { loadUnfinishedRestore() }, [])
+
+  async function resumeDocuments() {
+    setResumingDocuments(true)
+    try {
+      const { documents } = await api.resumeRestoreDocuments()
+      const lost = documents.missing + documents.corrupt
+      setRestoreMsg(lost
+        ? `❌ The restore is finished, but the backup had no usable file for ${lost} document${lost === 1 ? '' : 's'}.`
+        : '✅ The restore is finished.')
+    } catch (e) {
+      setResumeFailed(true)
+      setRestoreFailure(e.message || 'The documents could not be restored.')
+    }
+    await loadUnfinishedRestore()
+    setResumingDocuments(false)
+  }
+
+  async function finishWithoutDocuments() {
+    setConfirmingFinishWithout(false)
+    setResumingDocuments(true)
+    try {
+      await api.finishRestoreWithoutDocuments()
+      setRestoreMsg('✅ The restore is finished.')
+    } catch (e) {
+      setRestoreFailure(e.message || 'The restore could not be finished.')
+    }
+    await loadUnfinishedRestore()
+    setResumingDocuments(false)
+  }
 
   async function renameHistoryEntry(id, filename) {
     setHistoryError('')
@@ -602,6 +646,7 @@ export default function BackupRestoreSection() {
         return
       }
       setRestoreFailure(e.message || 'The backup could not be restored.')
+      loadUnfinishedRestore()
     }
     setRestoring(false)
   }
@@ -825,6 +870,35 @@ export default function BackupRestoreSection() {
 
       <Subsection title="Restore">
         <Card style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {unfinishedRestore ? (
+            <div role="status" style={{
+              display: 'flex', alignItems: 'center', gap: 10,
+              fontSize: 13, lineHeight: 1.5, borderRadius: 8, padding: '8px 12px',
+              background: 'color-mix(in srgb, var(--warning, #d97706) 12%, var(--surface2))',
+              border: '1px solid color-mix(in srgb, var(--warning, #d97706) 35%, var(--border))',
+            }}>
+              {/* The accounts part is applied after the documents, and the marker does not record whether it
+                  was chosen, so what a resume cannot finish is said every time. */}
+              <span>
+                A restore was interrupted after the ledger was restored and before its documents were. Imports
+                and syncs are refused until it is finished. Restoring the same backup again finishes
+                it{unfinishedRestore.artifact_available
+                  ? ', or just the documents can be restored. Users & security, if chosen, were not restored.' : '.'}
+              </span>
+              <span style={{ marginLeft: 'auto', flexShrink: 0, display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                {unfinishedRestore.artifact_available ? (
+                  <Button disabled={resumingDocuments || restoring} onClick={resumeDocuments}>
+                    <BusyLabel busy={resumingDocuments} busyLabel="Restoring…">Restore documents</BusyLabel>
+                  </Button>
+                ) : null}
+                {!unfinishedRestore.artifact_available || resumeFailed ? (
+                  <Button variant="secondary" disabled={resumingDocuments || restoring} onClick={() => setConfirmingFinishWithout(true)}>
+                    Finish without the documents
+                  </Button>
+                ) : null}
+              </span>
+            </div>
+          ) : null}
           <div>
             <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>Restore from backup</div>
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1208,6 +1282,27 @@ export default function BackupRestoreSection() {
 
       {trashFailure ? (
         <AppNoticeDialog title="Not moved to the trash" description={trashFailure} onClose={() => setTrashFailure('')} />
+      ) : null}
+      {confirmingFinishWithout && unfinishedRestore ? (
+        <AppConfirmDialog
+          title="Finish without the documents?"
+          description={unfinishedRestore.missing_documents.length
+            ? 'These documents stay listed but have no file. If the backup can still be found, restore it again instead.'
+            : 'Every document already has its file, so nothing is lost.'}
+          confirmLabel="Finish"
+          confirmVariant={unfinishedRestore.missing_documents.length ? 'danger' : 'primary'}
+          onConfirm={finishWithoutDocuments}
+          onCancel={() => setConfirmingFinishWithout(false)}
+          width="min(520px, 100%)"
+        >
+          {unfinishedRestore.missing_documents.length ? (
+            <div style={{ fontSize: 13, lineHeight: 1.5 }}>
+              <FactList items={unfinishedRestore.missing_documents.map(d => (
+                d.txn_date ? `${d.filename} — ${d.txn_name}, ${formatDate(d.txn_date)}` : `${d.filename} — not attached`
+              ))} />
+            </div>
+          ) : null}
+        </AppConfirmDialog>
       ) : null}
       {restoreFailure ? (
         <AppNoticeDialog title="Restore failed" description={restoreFailure} onClose={() => setRestoreFailure('')} />

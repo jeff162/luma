@@ -24,7 +24,7 @@ and shipping it does not commit to it.
 **Where the value lives.** `import_workflow_state`, the tenant-wide shared store — not `ui_preference`.
 `docs/data-model.md`'s dividing line settles it: `ui_preference` is for things that may legitimately
 differ per person, and the currency the ledger is denominated in is not one of them. Everyone in a
-workspace is reading the same numbers, and a restore into a different preference profile would orphan a
+workspace is reading the same numbers, and a restore onto a system with other users would drop a
 per-user copy. Being tenant state, it also rides backups, so a restored ledger keeps its denomination.
 """
 

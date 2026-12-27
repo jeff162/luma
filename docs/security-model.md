@@ -441,6 +441,10 @@ must not.
 The mechanism is in `services/crypto_service.py`. What belongs here is why the shape is what it is, and the rules a
 change has to respect.
 
+A row of `vault_slot` is one way for one member to open the vault: their passphrase, a passkey or a recovery code.
+It is in the control database and travels in a backup's accounts part. A slot with no sealed DEK belongs to someone
+waiting to be let in (*Enrollment, grant, revocation and rotation*).
+
 **A slot holds a keypair, not a wrapped DEK.** A wrap made from someone's own secret can only ever be made
 *by* them, so under direct wrapping:
 
@@ -689,7 +693,10 @@ surface says so before it is made, along with any passphrase an unencrypted back
 slot or sign-in, carries that name in the clear. A host name is not a secret, and a restore has
 to be able to say which name a passkey needs. A restore leaves out a passkey registered under a name the
 install is never opened at, since it can never work there, and says so before anything changes;
-someone who wants it serves the install under that name and restores again. A passkey's label rides along
+someone who wants it serves the install under that name and restores again. The names it is opened at are the
+rows of `served_host`, which records each one a signed-in page was opened under where a passkey could run, since the
+app cannot see a reverse proxy's list of names. It describes this machine, so it is not in a backup. The name comes
+from the browser, and the most a false one can do is keep a passkey nobody can use. A passkey's label rides along
 in the clear too, so a restore can name it, and discloses whatever the user named it, as a backup key's
 name does.
 
@@ -716,7 +723,7 @@ a key nothing opens.
 
 **An encrypted backup names its keys in the clear**, so someone restoring it can work out *which* private
 key to find before they hold one. Keys are therefore named for what they are, not for who or where.
-`SECURITY.md` states this as a scope item; `data-model.md` → *Backups* has the format.
+`SECURITY.md` states this as a scope item.
 
 ## Recovery and compromise response
 
@@ -734,7 +741,9 @@ of replacement it is, as a reset asks lost or compromised; only the user knows.
 
 **Withholding is the default, not a bar.** Whoever can restore can also stop the app, delete both
 databases and restore the same file, which puts the credentials back with nothing to check, so a refusal
-would protect nothing. The record of retired keys is local, which cuts both ways: a copy of an old file
+would protect nothing. The record of retired keys (`retired_vault_key`, a row per key this vault stopped using, with
+the reason) is local: it is not in a backup and outlives every restore, since restoring an old file is what it is
+there to catch. That cuts both ways: a copy of an old file
 restored on another install is not caught, and revoking at the provider is what covers that; and an
 install that was itself restored from another, then replaced the key, holds a record against that other
 system's backups while that system still uses the key. Restoring them anyway forgets the record, since

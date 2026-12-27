@@ -1397,6 +1397,11 @@ export const api = {
   },
   getBackupRecipients: () => request('/import-export/backup/recipients'),
   getRestoreTargetStatus: () => request('/import-export/restore/target-status'),
+  // Whether a restore was interrupted after its ledger committed, leaving documents to write.
+  getRestoreState: () => request('/import-export/restore/state'),
+  resumeRestoreDocuments: () => request('/import-export/restore/resume-documents', { method: 'POST' }),
+  // For a backup that can no longer be found: ends the restore without the files it still owed.
+  finishRestoreWithoutDocuments: () => request('/import-export/restore/finish-without-documents', { method: 'POST' }),
   createBackupRecipient: (data) => request('/import-export/backup/recipients', { method: 'POST', body: JSON.stringify(data) }),
   // Generates a keypair and stores NOTHING: the private key comes back once, in this response, and the
   // caller submits the public half through createBackupRecipient only after the user has saved it.

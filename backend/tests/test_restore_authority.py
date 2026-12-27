@@ -30,6 +30,7 @@ GUARDED = [
     ("post", "/api/import-export/restore", {"json": {"data": {}}}),
     ("post", "/api/import-export/restore-file", {"files": {"file": ("backup.zip", b"not a backup", "application/zip")}}),
     ("post", "/api/import-export/restore/resume-documents", {}),
+    ("post", "/api/import-export/restore/finish-without-documents", {}),
     ("post", "/api/import-export/restore/credentials", {"json": {"data": {}}}),
     ("post", "/api/import-export/restore/credentials-file", {"files": {"file": ("credentials.json", b"{}", "application/json")}}),
     ("post", "/api/import-export/backup/recipients", {"json": {"label": "Offsite", "public_key": "not a key"}}),

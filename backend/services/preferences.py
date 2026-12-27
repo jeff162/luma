@@ -5,9 +5,8 @@
 UI/layout preferences storage, in the data DB.
 
 Non-sensitive preferences (page layouts, dashboard tag reports, collapse state, import drafts, …)
-live in the data DB's `ui_preference` table keyed by `scope_id` — the authenticated user id (auth
-mode) or the local-preference-profile id (local mode). This keeps them with the data they describe
-and inside data backups. The control DB keeps only identity/secrets.
+live in the data DB's `ui_preference` table keyed by `scope_id`: a user id, or `SHARED_SCOPE_ID` for a
+setting of the whole ledger. This keeps them with the data they describe and inside data backups. The control DB keeps only identity/secrets.
 
 Values are stored verbatim (the `/preferences` API JSON-encodes them); this layer does not parse.
 """

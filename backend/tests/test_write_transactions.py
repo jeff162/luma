@@ -55,15 +55,18 @@ class WriteTransactionTests(unittest.TestCase):
         finally:
             holder.join()
 
+    # Transactions that only read, so they never need the write lock and must not take it.
+    READ_ONLY = {"routers/import_export/backup.py": 1}  # _hold_one_snapshot
+
     def test_no_code_path_opens_a_deferred_transaction(self):
         deferred = re.compile(r"""execute\(\s*["']BEGIN(\s+DEFERRED)?\s*["']""", re.IGNORECASE)
-        offenders = [
-            str(path.relative_to(BACKEND))
+        found = {
+            path.relative_to(BACKEND).as_posix(): len(deferred.findall(path.read_text(encoding="utf-8")))
             for path in BACKEND.rglob("*.py")
             if "venv" not in path.parts and "tests" not in path.parts
-            and deferred.search(path.read_text(encoding="utf-8"))
-        ]
-        self.assertEqual(offenders, [], "open a transaction with BEGIN IMMEDIATE")
+        }
+        self.assertEqual({path: count for path, count in found.items() if count}, self.READ_ONLY,
+                         "open a transaction with BEGIN IMMEDIATE")
 
 
 if __name__ == "__main__":

@@ -10,8 +10,8 @@ describe and finish rather than a silent inconsistency.
 
 **A phase, not a flag**, because the two possible values mean opposite things about the data:
 
-- ``staging`` — the restore has not committed. *Nothing was changed*, so finding this after an unclean
-  shutdown means the attempt can be reported and the row cleared.
+- ``staging`` — the restore has not committed. *Nothing was changed*, so one left by an unclean shutdown
+  is cleared at the next start (``clear_uncommitted_restore``).
 - ``documents_pending`` — the ledger is live and its files are not all there yet, so the documents phase
   has work outstanding and the app should say so instead of serving broken links.
 
@@ -34,14 +34,19 @@ sync paths consult the gate without importing the backup router.
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 from typing import Optional
 
 from fastapi import HTTPException
 
+from backend.db.database import current_db_path, get_db
 from backend.time_utils import utcnow_iso
 
 RESTORE_PHASE_STAGING = "staging"
 RESTORE_PHASE_DOCUMENTS = "documents_pending"
+
+# How an uploaded backup's staged copy is named, beside the data database.
+RESTORE_STAGING_PREFIX = ".restore-staging-"
 
 
 def get_restore_state(conn: sqlite3.Connection) -> Optional[dict]:
@@ -64,6 +69,23 @@ def clear_restore_state(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM restore_state WHERE id = 1")
 
 
+def clear_uncommitted_restore() -> None:
+    """At startup, release a restore that a shutdown cut off before it committed, and delete the staged
+    uploads that no restore is waiting to resume from.
+
+    Left in place, the marker would refuse every later restore on behalf of one that no longer exists.
+    Only for startup: a restore running now looks the same from here."""
+    with get_db() as conn:
+        state = get_restore_state(conn)
+        if state and state["phase"] == RESTORE_PHASE_STAGING:
+            clear_restore_state(conn)
+            state = None
+    claimed = Path(state["artifact_path"]).name if state and state["artifact_path"] else None
+    for staged in Path(current_db_path()).parent.glob(f"{RESTORE_STAGING_PREFIX}*"):
+        if staged.name != claimed:
+            staged.unlink(missing_ok=True)
+
+
 def require_no_pending_restore(conn: sqlite3.Connection, action: str) -> None:
     """Refuse an operation while a restore still owes its document files.
 
@@ -78,5 +100,6 @@ def require_no_pending_restore(conn: sqlite3.Connection, action: str) -> None:
     if state and state["phase"] == RESTORE_PHASE_DOCUMENTS:
         raise HTTPException(status_code=409, detail={
             "code": "restore_documents_pending",
-            "message": f"A restore is still writing its attached documents. Finish that before {action}.",
+            "message": "A restore has not finished writing its attached documents. Finish it in Settings → "
+                       f"Backup / Restore before {action}.",
         })

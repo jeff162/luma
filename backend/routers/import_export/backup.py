@@ -44,12 +44,14 @@ services; `core` never imports this module.
 """
 
 import csv
+import functools
 import hashlib
 import io
 import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 import zipfile
@@ -104,6 +106,7 @@ from backend.services.documents import (
 )
 from backend.services.providers.config import forget_synced_state, remove_connection, sync_marker_is_live
 from backend.services.restore_state import (
+    RESTORE_STAGING_PREFIX,
     RESTORE_PHASE_DOCUMENTS,
     RESTORE_PHASE_STAGING,
     clear_restore_state,
@@ -830,7 +833,7 @@ def restore_staging_file():
     RAM-backed on many Linux installs, and the data directory is the volume the user has sized.
     """
     directory = os.path.dirname(current_db_path()) or "."
-    handle, path = tempfile.mkstemp(dir=directory, prefix=".restore-staging-", suffix=".zip")
+    handle, path = tempfile.mkstemp(dir=directory, prefix=RESTORE_STAGING_PREFIX, suffix=".zip")
     return os.fdopen(handle, "w+b"), path
 
 
@@ -923,6 +926,23 @@ def _write_ndjson_member(zf, name: str, rows) -> dict:
     return {"sha256": digest.hexdigest(), "rows": count}
 
 
+def _hold_one_snapshot(conn) -> None:
+    """Have every later read on `conn` see the database as it is now, until the connection commits.
+
+    A backup reads its tables one after another while other requests go on writing. Read separately, a
+    row added between two of them can go in without the row it refers to, and restoring that file fails.
+
+    The transaction is deferred, unlike every other one the app opens (`get_db`): it only reads, and taking
+    the write lock would stop every other request from writing for as long as the backup takes. That makes a
+    write under it liable to fail at once, so the instance id, which is created when missing, is settled
+    first. A connection already in a transaction has its snapshot."""
+    if conn.in_transaction:
+        return
+    get_db_instance_id(conn)
+    conn.commit()
+    conn.execute("BEGIN")
+
+
 def write_backup_archive(conn, sink, kind: str = BACKUP_KIND_DATA, accounts_part: Optional[dict] = None,
                          made_by: Optional[str] = None) -> dict:
     """Write a backup of `kind` into `sink` (any writable binary file object), and return its
@@ -935,6 +955,7 @@ def write_backup_archive(conn, sink, kind: str = BACKUP_KIND_DATA, accounts_part
     per person and is handed over whole. `meta.json` is written last because it carries the digest of each
     member, which is only known once that member has been written.
     """
+    _hold_one_snapshot(conn)
     members = {}
     exported_at = utcnow_iso()
     with zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
@@ -1247,18 +1268,19 @@ def export_backup(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
     selected = []
-    with get_db() as conn:
-        if encrypted:
+    if encrypted:
+        with get_db() as conn:
             selected = _recipients_for_export(conn, recipients)
-            if not selected:
-                raise HTTPException(status_code=400, detail="No enabled backup keys are configured")
-        accounts_part = accounts_backup.collect(conn, encrypted)
+        if not selected:
+            raise HTTPException(status_code=400, detail="No enabled backup keys are configured")
 
     made_by = (user or {}).get("display_name") or (user or {}).get("username")
     check_passed = database_health.check_passed()
     artifact = backup_temp_file()
     try:
         with get_db() as conn:
+            _hold_one_snapshot(conn)
+            accounts_part = accounts_backup.collect(conn, encrypted)
             try:
                 written = write_backup_archive(conn, artifact, BACKUP_KIND_FULL, accounts_part, made_by)
             except DocumentFilesUnreadable as exc:
@@ -1801,6 +1823,7 @@ _RESTORE_NULLIFY = (
     ("account", "owner_id", "owner"),
     ("account", "parent_account_id", "account"),
     ("category", "parent_id", "category"),
+    ("category", "import_source_batch_id", "import_batch"),
     ("csv_import_profile", "account_id", "account"),
     ("import_batch", "profile_id", "csv_import_profile"),
     # A sync card from a backup that predates the `connections` section names a connection this install may
@@ -1811,6 +1834,10 @@ _RESTORE_NULLIFY = (
     ("txn", "category_id", "category"),
     ("txn", "import_batch_id", "import_batch"),
     ("txn", "recurring_series_id", "recurring_series"),
+    ("txn_split", "category_id", "category"),
+    # A document without a transaction is a stored one, which is what a file whose transaction is not in
+    # the backup amounts to: kept, and open to being attached again.
+    ("document", "txn_id", "txn"),
     # The row a duplicate was matched against. A pointer at a row the backup no longer holds names nothing,
     # which is how the dangling-pointer sweep after an undo treats it too.
     ("txn", "suspect_duplicate_of", "txn"),
@@ -1851,6 +1878,9 @@ _RESTORE_REQUIRE = (
     ("recurring_membership_override", "series_id", "recurring_series"),
     ("txn_link_member", "link_id", "txn_link"),
     ("txn_link_member", "txn_id", "txn"),
+    ("txn_split", "txn_id", "txn"),
+    ("transfer_pair_decision", "paying_txn_id", "txn"),
+    ("data_problem_txn", "problem_id", "data_problem"),
 )
 
 _RESTORE_DROP_LINK = (
@@ -1862,6 +1892,15 @@ _RESTORE_DROP_LINK = (
     ("account_balance", "import_batch_id", "import_batch"),
     ("amazon_funding_map", "funding_account_id", "account"),
     ("amazon_funding_map", "amazon_account_id", "account"),
+    # A rule with no account or owner applies to all of them, so clearing a broken one would widen it.
+    ("category_rule", "account_id", "account"),
+    ("category_rule", "owner_id", "owner"),
+    # With no second account a transfer series reads as a payee's, and with no rule a rule's series has no
+    # way to claim a transaction.
+    ("recurring_series", "counterpart_account_id", "account"),
+    ("recurring_series", "rule_id", "category_rule"),
+    # NULL records that the payment was said to have no other side.
+    ("transfer_pair_decision", "receiving_txn_id", "txn"),
 )
 
 
@@ -1956,7 +1995,8 @@ def _restore_preflight(header: dict, force: bool, *, restores_data: bool = True,
     # mixing real data into a demo tenant breaks the "clear is always safe" contract. Refuse outright.
     with get_db() as conn:
         require_no_demo_data(conn, "restoring a backup")
-        require_no_pending_restore(conn, "restoring another backup")
+        if not (restores_data and _finishes_pending_restore(header, get_restore_state(conn))):
+            require_no_pending_restore(conn, "restoring another backup")
         # A sync writes each page against the connection and the ledger a data restore is about to replace,
         # so the two cannot overlap.
         if restores_data and any(sync_marker_is_live(row["sync_started_at"])
@@ -2033,6 +2073,9 @@ def _restore_sections(conn, header: dict, section_rows, backup_version, source: 
 
     conn.execute("BEGIN IMMEDIATE")
     conn.execute("PRAGMA defer_foreign_keys = ON")
+    # Repeating an interrupted restore. The first run already settled whose backup history is kept, but it
+    # also gave the system a new identifier, so by that alone its own backup would now look like another's.
+    repeats_a_restore = _finishes_pending_restore(header, get_restore_state(conn))
     previous_preferences = [dict(row) for row in conn.execute(
         "SELECT * FROM ui_preference WHERE scope_id != ?", (SHARED_SCOPE_ID,))]
     _wipe_user_data_tables(conn)
@@ -2095,7 +2138,7 @@ def _restore_sections(conn, header: dict, section_rows, backup_version, source: 
 
     _apply_referential_rules(conn)
     # After the preferences, which hold the history's retention.
-    _restore_backup_history(conn, same_system, section_rows("backup_history"), header, source)
+    _restore_backup_history(conn, same_system or repeats_a_restore, section_rows("backup_history"), header, source)
 
     # Every restore makes a new system: the data has gone back in time or come from elsewhere, so a backup
     # made before it, here or on the system the file came from, is no longer this system's own and has to
@@ -2121,15 +2164,15 @@ def _restore_sections(conn, header: dict, section_rows, backup_version, source: 
 
     # Hand the restore over to its documents phase, atomically with the ledger this marker describes.
     # Written here rather than after the commit because that is the whole point of the phase: a crash
-    # before commit must leave neither the ledger nor the marker, and a commit must leave both. The
-    # earlier `staging` row is replaced in place, so its artifact path — the thing a resume needs —
+    # before commit must leave neither the ledger nor the marker, and a commit must leave both. The row
+    # `_begin_restore` wrote is replaced in place, so its artifact path — the thing a resume needs —
     # carries forward. Rewritten unconditionally, including when the payload named no documents at all:
     # the phase still owes the directory sweep that removes the previous ledger's files.
-    staging = get_restore_state(conn)
+    begun = get_restore_state(conn)
     set_restore_state(
         conn, RESTORE_PHASE_DOCUMENTS,
-        staging["artifact_path"] if staging else None,
-        staging["artifact_id"] if staging else None,
+        begun["artifact_path"] if begun else None,
+        begun["artifact_id"] if begun else None,
     )
 
     # Counted from the tables rather than from what the payload offered, so the report is what actually
@@ -2167,8 +2210,8 @@ def _restore_backup_history(conn, same_system: bool, rows, header: dict, source:
 # marker is what makes that gap survivable rather than silent. It records a *phase*, because the two
 # possible states mean opposite things about the data:
 #
-#   staging           — the restore has not committed. NOTHING was changed, so finding this after a
-#                       crash means the attempt can simply be reported and the row cleared.
+#   staging           — the restore has not committed. NOTHING was changed, so one a crash left behind
+#                       is cleared at the next start (`clear_uncommitted_restore`).
 #   documents_pending — the ledger is live and its files are not all there yet, so the documents phase
 #                       has work left and the app should say so rather than serve broken links.
 #
@@ -2178,11 +2221,38 @@ def _restore_backup_history(conn, same_system: bool, rows, header: dict, source:
 # which point it has nothing left to guard. `documents_pending` goes inside the restore transaction, so
 # it exists exactly when the ledger it describes exists.
 
+# Held by the request doing the work. The marker cannot tell a documents phase that is running from one
+# that was interrupted, and the second is what a resume or a repeat of the restore is allowed to take over.
+_restore_running = threading.Lock()
+
+
+def _one_restore_at_a_time(work):
+    """Refuse `work` while another restore, or the resuming of one, is running in this process."""
+    @functools.wraps(work)
+    def guarded(*args, **kwargs):
+        if not _restore_running.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail={
+                "code": "restore_in_progress", "message": "A restore is already in progress.",
+            })
+        try:
+            return work(*args, **kwargs)
+        finally:
+            _restore_running.release()
+    return guarded
+
+
 def _artifact_identity(header: dict) -> str:
     """Enough of a backup's identity to recognize the same artifact again — which system it came from
-    and when it was taken. Used only when the staged file is gone and a resume needs to confirm that a
-    re-uploaded backup is *this* one, rather than filling the document directory from a different one."""
+    and when it was taken."""
     return f"{header.get('instance_id') or ''}@{header.get('exported_at') or ''}"
+
+
+def _finishes_pending_restore(header: dict, state: Optional[dict]) -> bool:
+    """Whether restoring this backup would finish the interrupted restore `state` records, because it is the
+    same backup. That is how one is finished when no staged copy was kept, which is always so for an
+    encrypted backup."""
+    return (bool(state) and state["phase"] == RESTORE_PHASE_DOCUMENTS and bool(header.get("exported_at"))
+            and state["artifact_id"] == _artifact_identity(header))
 
 
 def _begin_restore(header: dict, artifact_path: Optional[str]) -> None:
@@ -2191,19 +2261,29 @@ def _begin_restore(header: dict, artifact_path: Optional[str]) -> None:
     A concurrent restore is refused rather than queued: two of them wiping and rebuilding the same
     ledger has no coherent outcome, and the second would be racing the first's document phase over the
     same files.
+
+    Repeating an interrupted restore leaves the marker at `documents_pending`, since that stays true if the
+    repeat fails before it commits. Only the staged file it names changes, to this copy of the same backup.
     """
+    superseded = None
     with get_db() as conn:
         existing = get_restore_state(conn)
-        if existing:
+        if _finishes_pending_restore(header, existing):
+            superseded = existing["artifact_path"]
+            set_restore_state(conn, RESTORE_PHASE_DOCUMENTS, artifact_path, existing["artifact_id"])
+        elif existing:
             raise HTTPException(status_code=409, detail={
                 "code": "restore_in_progress",
                 "message": (
                     "A restore is already in progress."
                     if existing["phase"] == RESTORE_PHASE_STAGING
-                    else "A previous restore still has documents to write. Finish or clear it first."
+                    else "An earlier restore has not finished writing its documents."
                 ),
             })
-        set_restore_state(conn, RESTORE_PHASE_STAGING, artifact_path, _artifact_identity(header))
+        else:
+            set_restore_state(conn, RESTORE_PHASE_STAGING, artifact_path, _artifact_identity(header))
+    if superseded and superseded != artifact_path:
+        Path(superseded).unlink(missing_ok=True)
 
 
 def _abandon_restore_if_staging() -> None:
@@ -2224,22 +2304,41 @@ def restore_state_status():
     """Whether a restore is running or has documents outstanding, for the surfaces that must say so.
 
     While documents are pending the ledger is correct but some attachments have no file yet, so this is
-    what lets the app explain that instead of showing a broken link with no reason.
+    what lets the app explain that instead of showing a broken link with no reason. `running` tells a phase
+    still at work from one that was interrupted and is waiting to be finished.
     """
     with get_db() as conn:
         state = get_restore_state(conn)
         if not state:
             return {"phase": None}
         pending = missing_document_ids(conn) if state["phase"] == RESTORE_PHASE_DOCUMENTS else []
+        # With the transaction, because a pasted document's filename is the same as every other's.
+        missing = [dict(row) for document_id in pending for row in conn.execute(
+            "SELECT d.id, d.filename, t.date AS txn_date, t.amount AS txn_amount, "
+            "COALESCE(t.display_name, t.merchant_name, t.raw_name) AS txn_name "
+            "FROM document d LEFT JOIN txn t ON t.id = d.txn_id WHERE d.id = ?", (document_id,))]
         return {
             "phase": state["phase"],
+            "running": _restore_running.locked(),
             "started_at": state["started_at"],
-            "documents_pending": len(pending),
+            "missing_documents": missing,
             "artifact_available": bool(state["artifact_path"] and os.path.exists(state["artifact_path"])),
         }
 
 
+def _require_documents_pending() -> dict:
+    with get_db() as conn:
+        state = get_restore_state(conn)
+    if not state or state["phase"] != RESTORE_PHASE_DOCUMENTS:
+        raise HTTPException(status_code=409, detail={
+            "code": "no_documents_pending",
+            "message": "No restore is waiting to finish writing documents.",
+        })
+    return state
+
+
 @router.post("/restore/resume-documents", dependencies=[Depends(require_admin_or_local)])
+@_one_restore_at_a_time
 def resume_restore_documents():
     """Finish the documents phase of a restore that was interrupted after its ledger committed.
 
@@ -2248,14 +2347,7 @@ def resume_restore_documents():
     a comparison between the committed ledger and the directory, which is computable in one pass,
     self-correcting, and able to catch a *torn* file that a position counter would skip straight past.
     """
-    with get_db() as conn:
-        state = get_restore_state(conn)
-    if not state or state["phase"] != RESTORE_PHASE_DOCUMENTS:
-        raise HTTPException(status_code=409, detail={
-            "code": "no_documents_pending",
-            "message": "No restore is waiting to finish writing documents.",
-        })
-    path = state["artifact_path"]
+    path = _require_documents_pending()["artifact_path"]
     if not path or not os.path.exists(path):
         raise HTTPException(status_code=409, detail={
             "code": "artifact_missing",
@@ -2270,6 +2362,22 @@ def resume_restore_documents():
     # Windows. The phase cleared the marker, so nothing claims it any more; a phase that raised instead
     # never reaches this and leaves the artifact for the next attempt.
     Path(path).unlink(missing_ok=True)
+    return {"ok": True, "documents": documents}
+
+
+@router.post("/restore/finish-without-documents", dependencies=[Depends(require_admin_or_local)])
+@_one_restore_at_a_time
+def finish_restore_without_documents():
+    """End an interrupted restore whose backup can no longer be found, giving up the files it still owed.
+
+    Without this, imports and syncs would be refused for good over a ledger that is complete. The document
+    rows stay, so what was lost is still listed on its transactions. A staged copy is not a reason to
+    refuse: it may be the copy that cannot be read.
+    """
+    path = _require_documents_pending()["artifact_path"]
+    documents = _restore_documents(None)
+    if path:
+        Path(path).unlink(missing_ok=True)
     return {"ok": True, "documents": documents}
 
 
@@ -2301,6 +2409,7 @@ def _current_user_ids() -> set[str]:
     return {user["id"] for user in control_database.list_users()}
 
 
+@_one_restore_at_a_time
 def restore_payload(payload: dict, force: bool = False, source: Optional[dict] = None) -> dict:
     """`restore_backup` for a payload already in hand, with the uploaded file's `source` description when
     there was one."""
@@ -2336,6 +2445,7 @@ def restore_payload(payload: dict, force: bool = False, source: Optional[dict] =
 RETIRED_CREDENTIALS_CONFIRM_PHRASE = "RESTORE ANYWAY"
 
 
+@_one_restore_at_a_time
 def restore_from_archive(zf, force: bool = False, artifact_path: Optional[str] = None, *,
                          include_data: bool = True, include_accounts: bool = False,
                          include_credentials: bool = True,
@@ -3212,7 +3322,7 @@ def _restore_staged_file(staged, staged_path, filename: str | None, force: bool,
                 # an encrypted backup exists to avoid — the staged file beside it is ciphertext and
                 # cannot be reopened without the private key. An interrupted documents phase here is
                 # finished by restoring the same backup again, which the marker's recorded identity
-                # lets the app confirm.
+                # lets through (`_finishes_pending_restore`).
                 return _restore_from_zip(inner, force, source=source, **accounts_options)
         finally:
             plaintext.close()

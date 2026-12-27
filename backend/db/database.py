@@ -130,7 +130,8 @@ def get_db(db_path: str | None = None, *, handed_between_threads: bool = False):
     that has read wait for the write lock: if another request holds it, the write fails at once with
     `database is locked` and `BUSY_TIMEOUT_SECONDS` never applies. Preparing a statement can read too
     (a full-text index reads its settings), so no ordering of the caller's own statements avoids it.
-    Reads outside a transaction are unaffected; a code path that opens one itself writes `BEGIN IMMEDIATE`.
+    Reads outside a transaction are unaffected; a code path that opens one itself writes `BEGIN IMMEDIATE`,
+    unless it only reads (a backup's snapshot, `_hold_one_snapshot`).
     """
     resolved_path = _normalize_db_path(db_path)
     Path(resolved_path).parent.mkdir(parents=True, exist_ok=True)
@@ -1070,7 +1071,7 @@ def init_db(db_path: str | None = None):
                 -- Single-row table; the CHECK is what makes that a schema fact rather than a convention.
                 id             INTEGER PRIMARY KEY CHECK (id = 1),
                 -- 'staging'           — a restore is running and has NOT committed. Nothing was changed,
-                --                       so finding this after an unclean shutdown means report and clear.
+                --                       so one left by an unclean shutdown is cleared at the next start.
                 -- 'documents_pending' — the ledger is live and its files are not all there yet, so the
                 --                       documents phase can resume. These mean opposite things about the
                 --                       data, which is why a phase is recorded rather than a flag.

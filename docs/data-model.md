@@ -21,6 +21,7 @@ they are exposed through the API and the UI is in `architecture.md`.
 - [Watched import folders](#watched-import-folders)
 - [Transaction links and Amazon order import](#transaction-links-and-amazon-order-import)
 - [Backups](#backups)
+- [Preferences](#preferences)
 - [Schema evolution](#schema-evolution)
 - [Reporting assumptions](#reporting-assumptions)
 - [Transaction splits](#transaction-splits)
@@ -1998,358 +1999,222 @@ A refund is not a [reimbursable expense](#reimbursable-expenses): nothing is owe
 
 ## Backups
 
-A backup is always everything, in two parts, and the restore chooses which to put back. The **data** part
-is the financial data and holds no secret. The **accounts** part is the identities, the perimeter, the
-backup keys, and the data-source credentials as ciphertext with the vault slots that open them
-(`services/accounts_backup.py`). The data part is the same layout the financial-data backup always had,
-with the accounts members beside its sections.
+A backup is always everything, in two parts, and the restore chooses which to put back. The **data** part is
+the whole data database, with the attached document files, and holds no secret. The **accounts** part is the
+people and how they sign in, the sign-in settings, the backup keys, and the data-source credentials as
+ciphertext with the vault slots that open them. The credentials and the vault slots travel as one part because
+either alone restores and never syncs (`security-model.md` → *Secrets in backup and export*).
 
-A file's `kind` says what it holds: `full` for a backup written now, `data` for one from before the
-accounts part, and `credentials` for the standalone credentials backup that preceded it. It is declared in
-`meta.json` and, for an encrypted archive, in `manifest.json` outside the ciphertext, with
-`credentials_included` and `exported_at`, so the restore can offer its choices and say how old the file is
-before a private key is produced. A file
-without the field is identified by the sections it carries. A standalone credentials file restores
-through its own endpoint, which refuses every other kind by name, as the archive restore refuses it.
+| Table | A row is | Kept |
+| --- | --- | --- |
+| `backup_history` | a backup that was made, or that this system was restored from | backed up; a restore keeps the live rows or takes the file's (*The backup history*) |
+| `restore_state` | the restore now running or interrupted, one at most | never backed up |
+| `backup_recipient` | a public key that encrypted backups are sealed to | source of truth, in the accounts part |
+| `credentials_export` (control database) | one member's passphrase that went into one backup | not backed up; an accounts restore keeps the rows of everyone it keeps |
 
-Secrets stay in the data database as ciphertext and keys stay in the control database. That separation
-is why a leaked database does not leak tokens, and why the credentials and the vault have to travel as
-one part: either half alone restores and never syncs.
+A file says what it holds without being decrypted: its `kind`, whether it has the credentials, and when it was
+made. The restore can then offer its choices before anyone has produced a private key. A file with no `kind` is a
+data backup.
 
 ### The data backup
 
-It covers the whole data database, so a restore reproduces the working app and not only the ledger:
-every table, the user's decisions and preferences included, plus each document file. The exceptions
-are listed with their reasons in `backend/tests/test_backup_restore.py`: `EXCLUDED_TABLES` (among them
-`connection_sync_log`, `import_watch_file`, the `document_fts` index, the wallet-mention tables, `db_meta`, and the credential
-tables that ride the other backup) and `EXCLUDED_COLUMNS`.
-`test_backup_carries_every_column_of_every_table` compares each section's columns with the live table,
-because an omitted column restores at its default, which for `txn.trashed_at` would bring every trashed
-row back.
+- **Every table and column is carried unless it is listed with a reason** (`EXCLUDED_TABLES` and
+  `EXCLUDED_COLUMNS`, `backend/tests/test_backup_restore.py`). A test fails for any other, because an omitted
+  column restores at its default without a sign: for `txn.trashed_at` that would bring every trashed row back.
+- **It holds the ledger as it was at one moment**, though other requests go on writing while it is made. Tables
+  read at different moments could hold a row without the row it refers to.
+- **Neither making nor restoring one may hold the ledger in memory**, so rows and files are streamed, through
+  temporary files beside the database rather than in the system's temporary directory, which is in memory on many
+  Linux installs.
+- **The ledger and the accounts are verified before anything is changed.** A document file is checked as it is
+  written, so a damaged one costs that file and not the restore. The checks find accidental damage only; only an
+  encrypted backup is protected against tampering.
 
-- **Layout.** `meta.json` (the header and a sha256 per member) and one NDJSON member per section,
-  `sections/<name>.ndjson`, a row per line. Document files are `documents/<id>` members, stored
-  uncompressed. The line-per-row layout is what lets both directions stream; neither may hold the
-  archive in memory.
-- **The export builds in a staging file beside the database**, not the system temp directory, which is
-  RAM-backed on many Linux installs. The file is unnamed, so an interrupted export leaves nothing.
-- **Integrity.** Restore recomputes every member digest before anything destructive. Older single-JSON
-  payloads and the standalone credentials backup carry `content_sha256` over the canonical payload. Both are
-  optional and detect accidental corruption only; authenticity is the encrypted backup's AES-GCM tag.
-- **An encrypted restore decrypts `payload.bin` to a staging file and checks the tag before opening
-  it.** The envelope's `manifest.json` carries `format: "luma-encrypted-backup"`.
-- **Restore is destructive and is one transaction**, so a failed restore leaves the target untouched.
-  It runs with `PRAGMA defer_foreign_keys = ON`, inserting rows as they stream and repairing references
-  in SQL before commit. `restored_counts` is counted from the tables afterwards.
-- **Referential repair has three outcomes.** An optional reference is nulled. A row meaningless without
-  its reference (a rule with no category) is dropped. A reference where NULL is a different, legitimate
-  state is dropped too: an Amazon funding mapping with no account means "untracked", which a lost
-  account should not become.
+### Restoring the data
 
-### Two version axes
+**The ledger is replaced in one transaction**, so a restore that fails leaves it as it was. References are
+repaired just before it commits, with one of three results:
 
-- **`version`** is the payload format, set by `BACKUP_PAYLOAD_VERSION`. Restore accepts the versions in
-  `RESTORABLE_PAYLOAD_VERSIONS` (`routers/import_export/backup.py`) and rejects any other.
-- **`schema_version`** is the migration level (`db_meta.version`) the data conformed to.
+- An optional reference is cleared.
+- A row that means nothing without its reference is dropped, such as a rule with no category.
+- A row is also dropped when an empty reference would mean something else. A rule limited to an account that is
+  missing would apply to every account, and an Amazon card mapped to no account is one the user marked as
+  untracked.
 
-Restore inserts only the payload columns the live table still has (`_insert_section` intersects with
-`PRAGMA table_info`). A column the schema has since added takes its default; one since dropped is
-skipped. Likewise a section: restore reads only the sections `BACKUP_SECTIONS` lists, so an older
-backup's retired section is ignored (`merchant_renames`, whose table v84 dropped).
+Every foreign key of a backed-up table needs one of these, since a single row that breaks a key without one fails
+the whole restore. `test_every_foreign_key_of_a_backed_up_table_has_a_repair` holds the list to the schema.
 
-- **A renamed column is translated explicitly**, since drop-and-default would lose its value. A
-  version-7 account's `plaid_account_id` / `plaid_item_id` become `external_account_id` and a resolved
-  `connection_id` plus `provider` (`_reconcile_restored_account_links`), and a pre-9 transaction's
-  `plaid_transaction_id` becomes `external_transaction_id` (`_legacy_transaction_transform`). Without
-  the second, the next sync would re-add every restored row.
-- **After the insert, restore replays the data-init half of every migration newer than the backup**
-  (`run_post_restore_data_init`), so derived columns the backup predates are recomputed. See
-  [Schema evolution](#schema-evolution).
-- **A backup with a newer `schema_version` than this build is refused** (`newer_schema`), because its
-  newer columns would be dropped.
+**The document files are written after the ledger commits**, since files cannot be part of the transaction.
+`restore_state` records which side of that commit a restore reached, and the two phases mean opposite things:
+
+- **`staging`:** nothing was changed. One left by a shutdown is cleared at the next start.
+- **`documents_pending`:** the ledger is live and some of its files may be missing. The phase is written in the
+  same transaction as the ledger, so it exists exactly when that ledger does, which is why the row is in the data
+  database. Whatever could add a document meanwhile is refused, because the phase ends by deleting every file the
+  ledger does not name.
+
+`operations.md` → *Restore is a destructive operation* has the ways to finish an interrupted restore.
+
+### Older and newer backups
+
+A backup records its file format (`version`) and the schema its rows conform to (`schema_version`). A restore
+takes the columns that both the file and the current schema have: one added since gets its default, and one
+dropped since is ignored.
+
+- **A renamed column has to be translated explicitly**, or its value is lost. A transaction restored without its
+  provider id, for example, would be added again by the next sync.
+- **Data that newer migrations derive is worked out after the rows are in** ([Schema evolution](#schema-evolution)).
+- **A backup from a newer schema loses the columns this version does not have**, so it needs confirmation (below).
 
 ### The compatibility guard
 
-The payload is stamped with the source database's `instance_id` and `access_mode`. Three conditions are
-checked independently, and any of them answers `409 restore_incompatible` naming the reasons that
-fired, with `force` the only way past:
+A backup carries the `instance_id` and the sign-in mode of the system it came from. Restoring the ledger needs an
+explicit confirmation in any of three cases:
 
-- `different_system` — the target holds data and the backup is another instance's. **This is the one an
-  empty target suppresses**: there is nothing to overwrite, so a fresh install takes any backup
-- `mode_mismatch` — the backup was made in the other access mode (`auth` vs `local`)
-- `newer_schema` — the backup's `schema_version` is past this build's, which is the one direction that
-  loses data, since restore drops columns this schema does not know
+- **The backup is another system's and there is data here to lose.** An empty system takes any backup, and this is
+  the only one of the three that being empty settles.
+- **It was made in the other sign-in mode.** Not checked when the accounts part is restored too, since the sign-in
+  setting comes with it.
+- **It is from a newer schema.**
 
-So "the target is empty" is not on its own a pass: a first install restoring an `auth`-mode backup's
-financial data into a `local`-mode instance is refused, and so is any downgrade. A restore that applies
-the accounts part skips `mode_mismatch`, since the file's sign-in setting comes with it. A restore of the
-accounts part alone is checked by none of the three: each is a question about the ledger, and the
-confirmation before it names what it replaces.
+A restore of the accounts part alone is checked for none of them, because all three are about the ledger.
 
-**Every restore of the financial data gives the system a new `instance_id`** (`new_db_instance_id`). A
-restore moves the system back in time or brings it from elsewhere, so whatever backups preceded it, here
-or on the system the file came from, are no longer this system's own: restoring one of them, the same
-file included, asks the `different_system` question. Whether the backup was this system's own is decided
-before the wipe, for the backup history and the watched folders. The id also namespaces browser-local UI
-caches, which a restore therefore starts afresh.
+**Every restore of the data gives the system a new `instance_id`**, because the ledger has gone back in time or
+come from elsewhere. Backups made before it, the restored file included, are no longer this system's own, and
+restoring one asks for the confirmation. The id also names the browser's cached UI state, which therefore starts
+afresh.
 
-**A restore leaves the workspace id alone.** It lives in `db_meta` beside `instance_id` and is not
-exported. It records which control database the ledger belongs to (`architecture.md` → *The two
-databases, and what separates them*), and restoring data does not change that.
+**A restore leaves the workspace id alone.** It records which control database the ledger belongs to
+(`architecture.md` → *The two databases, and what separates them*), and restoring data does not change that.
 
 ### The backup history
 
-`backup_history` (`services/backup_history.py`) holds a row per backup made, written when the file is
-complete on the server: when, by whom (a name, since the row can outlive the people of the system it came
-from), the filename (the one chosen in the browser's save picker where it has one, else the suggested one), the keys an encrypted file was sealed to, whether the credentials were
-included, and the archive's size divided into ledger, accounts part and documents. The documents share is
-the signal that documents are becoming the bulk of a backup
-([`backlog/document-incremental-backups.md`](backlog/document-incremental-backups.md)).
+`backup_history` is what the user has to go by in finding a backup: when it was made and by whom, its filename, the
+keys it was sealed to, whether it holds the credentials, and its size by part. The maker is a name and not an id,
+since the row can outlive the people of the system it came from.
 
-- **It rides the data backup, and the restore decides whose history survives.** Restoring this system's
-  own backup keeps the live history, which already holds every row the file's copy does and every backup
-  made since; the table is outside the wipe for that reason. Any other restore takes the file's history and
-  adds a row for the file itself (`restored_at` set), since a backup never holds its own row; its sizes are
-  read from the archive and its maker from `meta.json`'s `made_by`.
-- **Retention is a count**, a ledger setting in the shared preference scope: the newest rows outside the
-  trash are kept however old, since backups are made by hand and an age would keep a handful of rows for
-  one system and hundreds for another. A trashed row takes no place in the count and goes once it is older
-  than the oldest row kept.
-- **`database_check` is how the check of both databases came out as the backup was made**: `passed`,
-  `failed`, or NULL where it was not run (a row older than the check, and the row a restore adds for its
-  file). A failed check never stops a backup, since a copy of a failing database is worth more than none,
-  so this is what keeps such a file from later being trusted as a good one (`operations.md` → *Checking
-  the databases*).
-- **A row can be wrong, so it can be corrected or trashed.** It is written before the file is saved. With a
-  save picker (Chromium, in a secure context) the file is chosen first and the page writes it, so a cancel
-  makes no backup and a failed write trashes the row (`X-Backup-Id` names it); otherwise the backup is a
-  download and nothing reports whether the save happened or what name it used. `filename` is editable, and
-  `deleted_at` is the history's trash (Settings → Trash, for an administrator). Trashing a row withdraws the
-  `credentials_export` row made with the same file (*The accounts part* below), which shares its id
-  as `backup_id`, and restoring it puts that row back.
+- **Restoring this system's own backup keeps the live history**, which already has every row in the file and every
+  backup made since. Any other restore takes the file's history and adds a row for the file itself, since a backup
+  never holds its own row. Repeating an interrupted restore keeps the history the first run settled.
+- **Retention is a count, not an age**, since backups are made by hand: an age would keep a handful of rows for one
+  system and hundreds for another. A trashed row takes no place in the count, and goes once it is older than the
+  oldest row kept.
+- **A row can be wrong, so it can be renamed or trashed.** It is written before the file is saved, and a browser
+  without a save picker reports neither whether the save happened nor the name it used.
+- **`database_check` is the result of checking both databases when the backup was made**, NULL where that was not
+  done. A failed check never stops a backup, since a copy of a failing database is worth more than none; the result
+  is what stops that copy being trusted later as a good one.
 
 ### A connection is split across the two parts
 
-The credential (`credential` / `credential_enc`) rides the accounts part. The data part's
-`connections` section carries the rest: that the connection exists, its sync-health fields,
-`transactions_cursor` with `initial_sync_complete` and `deferred_removals`, and the request budget. The resume point belongs with
-the data because it is a claim about data held, written with the rows it describes.
+The credential is in the accounts part. Everything else about a connection is in the data part, the point its next
+sync resumes from included, because that is a claim about which rows are already held.
 
-**A restore of both the data and the credentials replaces the connections** (`_restore_connections`
-with `replace`). Both halves of every row are then the backup's, so the table is emptied and the backup's
-connections go in for the credentials to be written onto. A connection the backup does not name is removed
-as a disconnect without revoking removes it (`remove_connection`, logged with reason `restored`), and
-the restore result names it (`removed_connections`). The sync log goes with the connections: this
-system's is emptied and the backup's put back, keeping only the disconnect rows the restore itself wrote.
-A restore that reconciles leaves this system's log as it was, since its connections are still its own.
+**Restoring the data and the credentials replaces the connections**, since both halves of every row are then the
+backup's. A connection the backup does not have is removed as a disconnect without revoking would remove it, and the
+result names it, because its access may still be live at the provider. The sync log is replaced with them.
 
-**Otherwise `connection` is not wiped**, because the half the restore leaves alone sits on the same
-row. A data restore without the credentials reconciles:
+**Restoring the data alone reconciles them**, because the credential it leaves alone is on the same row:
 
-- **A connection in both** (same id, or the same provider handle under another id) takes the backup's
-  state and keeps its credential.
-- **One only in the backup** is created without a credential, so its accounts, mappings and cards have
-  a parent. A later restore of the accounts part fills it in.
-- **Any row the restore leaves without a credential is flagged `reauth_required`**, as a vault reset
-  flags it, because the backup's flag described a connection that still had one.
-- **One only on the install** keeps its credential and returns to its never-synced state
-  (`forget_synced_state`): its synced rows and `connection_account` rows went with the old ledger, so its
-  resume point, last-sync record and `last_synced_at` would describe rows that are gone. *Refresh accounts* rebuilds the
-  account list; Tasks reports the state (`connections_without_accounts`).
+- **A connection in both**, by id or by the provider's own handle, takes the backup's state and keeps its
+  credential.
+- **One only in the backup** is created without a credential, so that its accounts, mappings and import cards
+  have something to belong to.
+- **One only here** keeps its credential and returns to its never-synced state, since its rows went with the old
+  ledger.
+- **Any left with no credential is flagged for reconnecting.** The backup's own flag described a connection that had
+  one.
 
-The backup's resume point is reset, not restored, when the backup is older than
-`RESTORED_CURSOR_MAX_AGE_DAYS` or undated, or when the live row's handle has changed.
-`sync_started_at` and `sync_progress` stay with the target, since they describe a running process, and a
-data restore is refused while a sync is running. **The request budget kept is whichever copy was written
-last** (`provider_request_budget_at`), because the spending belongs to the credential and the current
-copy is on whichever system used it most recently. Two systems syncing one credential in the same few hours
-would together have spent more than either copy says; that costs at most a refused request, which a
-metered adapter recovers from (`building-a-connector.md` → *Request budgets and pausing*).
+**The resume point is reset instead of restored when the backup cannot vouch for it**: the backup is undated or
+older than `RESTORED_CURSOR_MAX_AGE_DAYS`, or the connection has a different provider handle now. What describes a
+running sync stays with this system, and the data is not restored while one is running.
 
-**Restoring credentials writes them onto the rows; it does not replace rows**
-(`accounts_backup.write_credentials`). It matches by id, then by provider handle, writes the credential
-and handle, and inserts only a connection the install never had. A connection the file does not hold keeps
-its row, loses its credential and is flagged `reauth_required`. `connection_account` cascades from
-`connection`, so replacing rows would erase the mappings. The two parts can be restored in either order.
+**The request budget kept is whichever copy was written last**, because the spending belongs to the credential, and
+the latest copy is on whichever system used it last. Two systems syncing one credential within a few hours can
+have spent more than either copy says. That costs at most a refused request, which a metered adapter recovers from
+(`building-a-connector.md` → *Request budgets and pausing*).
 
-**A connection may hold no credential.** A vault reset clears credentials and keeps the rows, because
-the mappings, coverage and cards hang off `connection_id`. `crypto_service.connection_has_credential`
-asks without decrypting, and `decrypt_connection_credential` raises `MissingCredential`. A disconnect
-then removes the row locally and reports `revoked: false`; re-authorize and refresh-accounts refuse. A
-sync of everything or of one provider leaves it out, since it is already flagged and could only fail
-again; a sync naming it records that refusal and flags `reauth_required`.
+**Restoring credentials writes them onto the rows and never replaces a row**, because deleting a connection takes its
+account mappings with it. So the two parts can be restored in either order.
+
+**A connection may hold no credential.** A vault reset leaves one in that state too, since its mappings, coverage and
+import cards are worth keeping. Code that needs the credential checks with `connection_has_credential`, which does
+not need the vault open. A disconnect then removes the row here and reports that nothing was revoked, and a sync
+leaves the connection out unless it was asked for by name.
 
 ### The accounts part
 
-Members `accounts/<rows>.ndjson` for `users`, `recovery_codes`, `passkeys`, `settings` and `backup_keys`,
-and `accounts/credentials.json` (absent when the credentials were left out), all digested in `meta.json`,
-which also records `accounts_version`.
+`security-model.md` → *Secrets in backup and export* has which vault slots go in, when the credentials are left out,
+which passkeys and credentials a restore withholds, and why an administrator of the file has to prove themselves.
+The rest is here:
 
-- **Identities are the control database's people and how they sign in**: `user_account`,
-  `user_recovery_code` and `app_passkey`, every column but `tenant_id`, plus the perimeter's two settings,
-  `auth_enabled` and `password_policy` (`control_database.IDENTITY_TABLES`, `PERIMETER_SETTING_KEYS`).
-  Everything else in that database describes the machine and stays; `test_accounts_backup.py` lists each
-  table left out with its reason.
-- **The backup keys** are the data database's `backup_recipient` rows.
-- **The credentials are copied as stored**: `connection.credential_enc` and `provider_config.secret_enc`,
-  with every vault member's slots (`crypto_service.export_vault_slots`) in a `vault_slots` list, each
-  under its own `user_id`. Which go in is `accounts_backup._carried_slots`: every recovery code and
-  passkey, and every passphrase in an encrypted backup. An unencrypted backup leaves out a passphrase not
-  judged under the current rule or failing it (`crypto_service.passphrase_export_shortfall`). A recovery slot
-  carries `issued_at`; a passkey slot its `credential_id`, `prf_salt`, `label`, and `rp_id`, the host name
-  it was registered under (files written before carry `site`, a salted digest of it, which matches a name
-  but cannot be read back). Each carries its strength verdict and the basis it was taken under, so it comes
-  back judged.
-- **Export needs no unlocked vault**, since it copies wrapped material, and the person taking it needs no
-  vault access. When there is ciphertext but no slot to carry, the credentials are **left out** and the
-  rest of the backup written: `vault_access_required` when nobody can open the vault,
-  `no_strong_unlock` when an unencrypted backup has left out every way in. `GET /backup/status` says
-  which before the file is made, for both kinds of backup, and lists the passphrases an unencrypted
-  backup leaves out. `meta.json` records `credentials_included`. The reasoning is in `security-model.md` → *Secrets in backup and export*.
-- **Restore replaces.** The credentials are written back verbatim, then `replace_identities` makes the
-  control database's people, slots and perimeter exactly the file's in one transaction and ends every
-  sign-in session. A part without the credentials — left out of the file, withheld for a retired key, or
-  declined at restore (`include_credentials`) — leaves the vault and the credentials here as they are,
-  less the slots of the people it removes; if that leaves nobody able to open the vault, the credentials
-  are cleared as a vault reset clears them (`crypto_service.clear_stored_secrets`). A person in both keeps their row, so the id this machine's records hang off survives;
-  a person the file does not name is deleted. The slots are adopted under their own `user_id` and `id`,
-  which their AAD binds them to, so the vault opens again for each member with a slot in the file, with
-  the secrets in force at export. The per-person preferences in the data part are keyed by the same ids,
-  so a full restore reattaches them.
-- **A passkey registered under a name this install is never opened at is not adopted**, a vault slot or
-  an `app_passkey` row alike, since it could never work here. The names are `served_host` plus the
-  restoring page's own (`transport.passkey_host_names`). Unless `leave_passkeys_elsewhere` is given the
-  restore is refused first with `passkeys_elsewhere`, naming each such passkey, its `purpose` (`vault` or
-  `sign-in`) and where it works, the members it leaves with no way into the vault, and this install's
-  names; the result repeats the list. A sign-in passkey strands nobody, since every account keeps its
-  password. An adopted passkey keeps its name, and one whose file records none keeps `rp_id` empty until
-  it next answers.
-- **A file that turns sign-in on needs an administrator of it** (`check_restoring_admin`): the username
-  and password of an active admin with a password, checked against the file's own hash before anything is
-  touched. Refused as `admin_password_required` or `incorrect_admin_password`, with the file's admin
-  names.
-- **The data database is written first, then the control database.** No transaction spans them. An
-  interruption between leaves credentials under the backup's key beside the old vault, and restoring the
-  same file again completes it, since every step is a replacement.
-- **`credentials_export`** (control database) holds one row per backup and member whose passphrase it
-  carried (`user_id`): a timestamp and `wrapped_dek_fingerprint`, a digest of that passphrase slot's
-  wrapping. A member whose passphrase was left out gets no row, even when their recovery code or a passkey
-  went in. On a keypair slot it covers
-  `wrapped_private_key`, the field a passphrase change alters; a KDF upgrade at unlock alters it too and
-  moves the rows with it, since the same passphrase still opens those files. The passphrase-change
-  dialog uses it to name the backups that would put the old passphrase back. It is in the control
-  database so it survives a data restore, and a restore of the accounts part keeps the rows of everyone it
-  keeps. Each row also records what else of that member's opens the file (their recovery code by issue
-  time, their passkeys by credential id) and `seal_digest`, the key it is under. `backup_id` names the file's
-  `backup_history` row, and `withdrawn_at` is set while that row is in the trash; every reader skips a
-  withdrawn row. The reset dialog lists the newest
-  backup per passphrase from these (`crypto_service.credentials_backups_by_passphrase`), and the backup
-  task compares the newest with the vault now (`routers/tasks.py` → `_backup_due_task`).
-- **`retired_vault_key`** (control database) records each seal of a key a reset or a rotation retired,
-  with the reason: a reset's `lost` or `compromised`, a rotation's `replaced` (to end someone's access) or
-  `routine` (`crypto_service.ROTATION_REASONS`). Removing the last member resets the vault and retires its
-  key as `lost` (`crypto_service.remove_vault_member`). Credentials under a key retired as `compromised` or
-  `replaced` are not restored from a standalone credentials file (`credentials_retired`). An archive's
-  accounts part asks: unless `restore_retired_credentials` is given, the restore is refused with
-  `credentials_retired` and the retirement's reason and date before anything changes; false withholds them
-  (`credentials_withheld`, the rest of the part restoring as a file without credentials does), and true, with
-  `retired_credentials_confirm` the typed `RESTORE ANYWAY` (refused as `confirmation_required` otherwise),
-  restores them and deletes their seals' records, since the key is this vault's again. A key retired as
-  `lost` or `routine` was not taken from anyone, so its backups stay the way back. The table
-  survives an accounts restore, which is exactly what it has to outlive.
-- **`served_host`** (control database) holds each host name a page of this install was opened under by a
-  session past the perimeter, where a passkey could run (`transport.note_served_host`). It may name a host
-  nobody uses, since the `Host` header is the client's; the most that does is keep a file's passkey for it.
-  It is not in the backup and survives a restore: it describes this machine.
+- **It carries the people and what they sign in with, and only the settings that control sign-in.** Everything else
+  in the control database describes this machine and stays; `backend/tests/test_accounts_backup.py` lists each table
+  left out with its reason.
+- **It replaces and never merges.** Someone in both the file and this system keeps their row, so what is recorded
+  against their id here survives; someone not in the file is deleted. Everyone is signed out.
+- **Without the credentials, the vault and the credentials here stay as they are**, less the slots of the people
+  removed. If nobody left can open the vault, the credentials are cleared as a vault reset clears them.
+- **The data is restored first, then the accounts**, and no transaction spans the two databases. Restoring the same
+  file again completes an interrupted one, since every step is a replacement.
+- **`credentials_export` lets a passphrase change name the backups it affects**: those a former passphrase opens
+  still. A row identifies the wrapping that went into the file by a digest, so it can be compared with the current
+  one and gives nothing away. It also records what else opens that file and which vault key it is under, for the
+  vault reset. While the backup's history row is in the trash the row is skipped, since that is how the user
+  reports a backup that was never saved.
+- **A standalone credentials backup is an older file, no longer written.** It has no people in it, so its slots are
+  never adopted: its credentials go into the vault already here.
 
-### The standalone credentials backup
+### Backup keys
 
-The file the accounts part replaced: `kind: credentials`, the same `connections`, `provider_configs` and
-`vault_slots` as one JSON payload (`RESTORABLE_CREDENTIALS_VERSIONS`; v3 and v4 carried a single slot as
-`vault`, v1 and v2 plaintext). It is no longer written. It carries no identities, so its slots may belong
-to no one here and are never adopted; it restores into whatever vault the install has.
+- **A generated private key is returned once and never stored**, and its public half is added only after the user has
+  saved it, so no backup is sealed to a key nobody kept.
+- **Enabled means eligible.** An encrypted backup is sealed to every enabled key unless some are chosen. Naming one
+  that is unknown or disabled is an error, because a file sealed to fewer keys than intended is found out only when
+  it has to be opened.
+- **The UI says "backup key" and the code says "recipient"**, which is the name written into every encrypted file.
 
-- **It asks for a secret only when the file's ciphertext is not already valid under the live workspace
-  key.** It is valid when one of the file's slots seals the key this install holds now
-  (`exported_slots_hold_live_dek`, comparing the seal, which rotation changes and a passphrase change
-  does not), or, with the vault unlocked, when one of its secrets opens with the live key. Rows then go
-  back verbatim.
-- **Otherwise it needs one of the exporter's secrets** — a passphrase, a recovery code, or a passkey's
-  PRF output with its credential id (`deks_from_exported_slot`, whose AAD is the slot's own `user_id` and
-  `id`) — and the local vault unlocked. Each secret is re-sealed under this workspace's key. The refusal
-  that asks (`backup_secret_required`) lists the `unlock_options` the file carries, offering a passkey
-  only when the request's RP id matches its `site`.
+## Preferences
 
-### Backup recipients
+A row of `ui_preference` is one setting, under a user's id or, for a setting of the whole ledger, under a shared
+scope (`SHARED_SCOPE_ID`). It is in the data database, so a data backup carries it, and `services/preferences.py` is
+the one way in.
 
-- `POST /import-export/backup/keypair` generates a keypair and stores nothing. The private key is
-  returned once; the caller submits the public half to `/backup/recipients` after the user has saved
-  it, so no recipient exists whose private key was never kept.
-- Keys must be at least 2048 bits.
-- Recipient names are unique after trimming and case-folding.
-- `enabled` is eligibility. An encrypted export with no list seals to every enabled recipient;
-  `?recipients=` narrows it, and an unknown or disabled id is an error, since a file sealed to fewer
-  keys than asked for fails only at restore.
-- The UI says "backup key"; the code, API and file format say "recipient", because `manifest.json`
-  writes `recipient_id` into every encrypted backup.
-- The list rides the accounts part, not the data part: it decides who can read a backup, which is the
-  perimeter's concern rather than the ledger's.
+**What may differ from person to person is per user**: columns, collapse and sort state, the dashboard view they
+prefer, their saved filters and tag reports. **What describes the shared data is stored once**, because everyone reads
+the same data and a copy per user would be lost in a restore onto a system with other users. It has two places:
 
-### Preferences
+- **A setting the user chooses for the ledger** goes in the shared scope of `ui_preference`, such as how long the sync
+  log is kept. Not in `db_meta`, which backups leave out.
+- **State the app keeps while working** goes in `import_workflow_state`, one JSON value per key, such as the category
+  workspace's draft and the marker that demo data is loaded. A few settings are there as well, the ledger currency
+  among them, and stay there.
 
-`ui_preference(scope_id, pref_key, pref_value)` lives in the data database, so a data backup carries
-it. `scope_id` is the user id in auth mode or the local preference profile id. The control database
-keeps identity, secrets and the profile definitions. `/preferences` (`services/preferences.py`) is the
-one facade.
+**How dates and numbers are written is per person; the currency is not.** The currency says what the stored numbers
+mean ([One ledger currency](#one-ledger-currency)), while the date order and number format say how one person writes
+them, so two people can read the same ledger as `1 Feb` and `Feb 1`. The search box reads what is typed in that
+person's format, since `01/02/2026` and `1.234` mean something different in each. The server takes the format from the
+store and not from the request, so the list, the CSV export and a bulk action over everything matching all read a
+search the same way.
 
-**The dividing line is per-person chrome versus shared data state.** `ui_preference` holds what may
-differ per person: columns, collapse and sort state, which dashboard view they prefer. State that
-describes the shared data lives in `import_workflow_state`, the workspace-wide store with one JSON
-value per key, because every user reads the same data and a restore into another profile would orphan a
-per-user copy. Examples of shared state: the category workspace draft, the ledger currency, and the
-marker that the ledger holds demo data. Saved tag reports (`ui.dashboard.tagReports`) and saved filters (`ui.filterBar.savedFilters`) are per
-user: they are each person's own views of the data, not part of it.
+**A preference about how the app fits the screen is also per kind of screen**, because a layout that fits a desktop
+does not fit a tablet: column widths, the display size, a pane's width, a floating panel's place.
 
-**How dates and numbers are written is per person; the currency is not.** The currency says what the
-stored numbers mean, so it is shared (*One ledger currency*). The date order (`ui.format.dateOrder`) and
-the number format (`ui.format.number`) say how one person writes them, so two people can read the same
-ledger as `1 Feb` and `Feb 1`. The frontend applies both to its shared formatters before anything
-renders (`lib/displayFormat.js`). The backend reads the same two keys to read the ledger's search box
-(`services/input_format.py`): a typed `01/02/2026` or `1.234` means something different in each format.
-They are read from the store and not sent with a request, so the list, the CSV export and a bulk action
-over everything matching all read a search the same way. A `2026-02-01` date is read the same in every
-order.
+- **The kind is the screen, not the window** (its pointer, its size, and on a touch screen its orientation), so
+  resizing a window keeps its layout.
+- **A screen with no layout of its own starts from the latest one saved on any device**
+  (`useDeviceLayoutPreference`).
+- **A preference about the device's hardware never starts from another device's** (`useDevicePreference`), such as the
+  margin for a band the screen draws over the app: what one screen needs is wrong on the next. The same touch screen
+  in its other orientation is the exception.
 
-**A preference about how the app fits the screen is also per kind of screen**, because a layout that fits
-a desktop does not fit a tablet: column order and widths, the display size, a pane's width or whether it
-is collapsed, a splitter's position, a floating panel's place and size. Each is saved under
-`<key>@<device>`, where the device is the primary pointer and
-the screen size, shorter side first, plus the orientation on a touch screen (`@mouse-1080x1920`,
-`@touch-810x1080-portrait`). It is the screen and not the window, so resizing a window keeps its layout.
-Each save also writes the plain `<key>`, the latest layout from any device, which a screen with no layout
-of its own starts from (`useDeviceLayoutPreference`). **A preference about the device's hardware** (the
-top margin, for a band the screen draws over the app without reporting it) is saved under
-`<key>@<device>` too, but never starts from another device's value (`useDevicePreference`): what one
-screen's hardware needs is wrong on the next. A touch screen with no value for its orientation starts from
-the one set for the other orientation instead. Every other preference is shared across devices,
-and a page left open picks up another device's change on its next catch-up (`architecture.md` → *Data flow*).
+**Preferences belong to users who exist.** They are keyed by user id alone, so a row for anyone else can never be
+read. Deleting a user deletes theirs. A restore keeps them only for the people who exist once it is done: each takes
+all their settings from the backup if it has any and otherwise keeps their own. The shared scope always comes from the
+backup.
 
-**A restore keeps preferences only for the users who exist once it is done**: the backup's users when its
-accounts part is restored, this install's users when only the data is. Preferences are keyed by user id
-alone, so a row for anyone else could never be read. Each remaining user takes their settings from the
-backup where it has some and keeps their own where it has none, and the ledger-wide scope always comes from
-the backup (`_restore_preferences`).
-
-**Deleting a user deletes their preferences.** Startup also deletes any left for someone who is no longer
-a user (`forget_departed_users`), which catches those an older version kept and an interrupted deletion.
-
-A restore clears everyone's remembered page (`ui.startupRoute`), so each person's next sign-in lands on
-the dashboard (`preferences.forget_startup_routes`). Otherwise the person restoring would return to the
-restore page, and everyone else to the page they had open when the backup was taken.
-
-Ledger-level settings the user chooses, such as the reimbursement reminder default and the sync-log
-retention, sit in a reserved shared scope of `ui_preference` and not in `db_meta`, which backups leave
-out.
+**A restore clears the page each person last had open**, so everyone starts at the dashboard. Otherwise whoever
+restored would return to the restore page.
 
 ## Schema evolution
 

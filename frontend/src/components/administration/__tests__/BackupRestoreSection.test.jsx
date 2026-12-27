@@ -13,6 +13,8 @@
 //     the app with a raw JSON error page; nothing in the section could say anything about it.
 //   * Restoring follows from what the file is: a backup holding both parts offers each, and restoring
 //     accounts that turn sign-in on asks for an administrator of the file once the server says so.
+//   * A restore interrupted before its documents were written says so and offers to finish them, or asks for
+//     the same backup when no copy of it was kept, or gives them up once the lost ones have been named.
 //   * A reason the credentials are left out that this user can clear is cleared on this page, through the
 //     App-level vault gate, and the warning follows the server's new answer.
 
@@ -28,6 +30,8 @@ const restoreCredentialsFile = vi.fn()
 const restoreBackupFile = vi.fn()
 const runBackupPasskeyCeremony = vi.fn()
 const unlockVault = vi.fn()
+const resumeRestoreDocuments = vi.fn()
+const finishRestoreWithoutDocuments = vi.fn()
 const changeVaultPassphrase = vi.fn()
 // Mutable so a test can decide how many recipients exist before rendering: the picker's whole contract is
 // that it appears only when there is more than one, so both sides of that need a different fixture.
@@ -39,6 +43,7 @@ let backupStatus = NOTHING_LEFT_OUT
 const PASSED = { ok: true, databases: {} }
 let databaseCheck = PASSED
 let checksRun = 0
+let restoreState = { phase: null }
 
 vi.mock('../../../lib/api.js', () => ({
   downloadUrl: (...args) => downloadUrl(...args),
@@ -57,6 +62,9 @@ vi.mock('../../../lib/api.js', () => ({
     ),
     trashBackupHistoryEntry: (...args) => trashBackupHistoryEntry(...args),
     inspectBackupFile: async () => inspection,
+    getRestoreState: async () => restoreState,
+    resumeRestoreDocuments: (...args) => resumeRestoreDocuments(...args),
+    finishRestoreWithoutDocuments: (...args) => finishRestoreWithoutDocuments(...args),
     getRestoreTargetStatus: async () => ({ has_data: true }),
     restoreCredentialsFile: (...args) => restoreCredentialsFile(...args),
     restoreBackupFile: (...args) => restoreBackupFile(...args),
@@ -103,6 +111,9 @@ afterEach(() => {
   backupStatus = NOTHING_LEFT_OUT
   databaseCheck = PASSED
   checksRun = 0
+  restoreState = { phase: null }
+  resumeRestoreDocuments.mockReset()
+  finishRestoreWithoutDocuments.mockReset()
 })
 
 const KEYS = [
@@ -589,5 +600,67 @@ describe('restoring a backup that holds both parts', () => {
         leavePasskeysElsewhere: true,
       },
     ))
+  })
+})
+
+describe('a restore interrupted before its documents were written', () => {
+  const PENDING = { phase: 'documents_pending', running: false, artifact_available: true,
+    missing_documents: [
+      { id: 'd1', filename: 'receipt.pdf', txn_date: '2026-03-04', txn_name: 'Corner Shop', txn_amount: -12 },
+      { id: 'd2', filename: 'invoice.pdf', txn_date: null, txn_name: null, txn_amount: null },
+    ],
+  }
+
+  it('finishes the documents from the copy that was kept', async () => {
+    const user = userEvent.setup()
+    restoreState = PENDING
+    resumeRestoreDocuments.mockImplementation(async () => {
+      restoreState = { phase: null }
+      return { ok: true, documents: { restored: 2, retained: 0, missing: 0, corrupt: 0, swept: 0 } }
+    })
+    renderSection()
+    await user.click(await screen.findByRole('button', { name: 'Restore documents' }))
+    expect(await screen.findByText(/The restore is finished/)).toBeTruthy()
+    expect(screen.queryByText(/A restore was interrupted/)).toBeNull()
+  })
+
+  it('asks for the same backup when no copy was kept', async () => {
+    restoreState = { ...PENDING, artifact_available: false }
+    renderSection()
+    expect(await screen.findByText(/Restoring the same backup again finishes/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Restore documents' })).toBeNull()
+  })
+
+  it('gives up the documents only once they have been named', async () => {
+    const user = userEvent.setup()
+    restoreState = { ...PENDING, artifact_available: false }
+    finishRestoreWithoutDocuments.mockImplementation(async () => { restoreState = { phase: null }; return { ok: true } })
+    renderSection()
+    await user.click(await screen.findByRole('button', { name: 'Finish without the documents' }))
+    expect(screen.getByText(/receipt\.pdf — Corner Shop/)).toBeTruthy()
+    expect(screen.getByText(/invoice\.pdf — not attached/)).toBeTruthy()
+    expect(finishRestoreWithoutDocuments).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Finish' }))
+    expect(await screen.findByText(/The restore is finished/)).toBeTruthy()
+    expect(screen.queryByText(/A restore was interrupted/)).toBeNull()
+  })
+
+  it('offers to give up the documents when the kept copy cannot be used', async () => {
+    const user = userEvent.setup()
+    restoreState = PENDING
+    resumeRestoreDocuments.mockRejectedValue(new Error('unreadable'))
+    renderSection()
+    const resume = await screen.findByRole('button', { name: 'Restore documents' })
+    expect(screen.queryByRole('button', { name: 'Finish without the documents' })).toBeNull()
+    await user.click(resume)
+    expect(await screen.findByRole('button', { name: 'Finish without the documents' })).toBeTruthy()
+  })
+
+  it('is not reported while the restore is still running', async () => {
+    restoreState = { ...PENDING, running: true }
+    renderSection()
+    await screen.findByText('Restore from backup')
+    await act(async () => { })
+    expect(screen.queryByText(/A restore was interrupted/)).toBeNull()
   })
 })

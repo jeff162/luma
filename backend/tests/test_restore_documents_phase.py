@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import uuid
 import zipfile
 from pathlib import Path
@@ -25,13 +26,16 @@ from backend.routers.import_export.backup import (
     RESTORE_PHASE_DOCUMENTS,
     RESTORE_PHASE_STAGING,
     resume_restore_documents,
+    finish_restore_without_documents,
     restore_backup_file,
     restore_from_archive,
     restore_state_status,
     write_backup_archive,
 )
+from backend.services import backup_history
 from backend.services.documents import document_file_path, write_document_file
 from backend.services.restore_state import (
+    clear_uncommitted_restore,
     get_restore_state,
     require_no_pending_restore,
     set_restore_state,
@@ -136,7 +140,7 @@ class RestoreDocumentsPhaseTests(BackupFixtureTestCase):
             status = restore_state_status()
         self.assertEqual(status["phase"], RESTORE_PHASE_DOCUMENTS)
         # Both documents are outstanding: the ledger names them, the store has neither.
-        self.assertEqual(status["documents_pending"], 2)
+        self.assertEqual(len(status["missing_documents"]), 2)
         self.assertTrue(status["artifact_available"])
 
     def test_resuming_writes_the_documents_and_clears_the_marker(self):
@@ -245,12 +249,129 @@ class RestoreDocumentsPhaseTests(BackupFixtureTestCase):
             # Half-written, as an interrupted phase would leave it.
             write_document_file(self.present_document, self.document_bytes[:5])
             with get_db():
-                pending_before = restore_state_status()["documents_pending"]
+                pending_before = len(restore_state_status()["missing_documents"])
 
             resume_restore_documents()
 
             self.assertEqual(document_file_path(self.present_document).read_bytes(), self.document_bytes)
         self.assertEqual(pending_before, 2)
+
+    def _interrupt_a_restore(self, archive: bytes, *, keep_artifact: bool = True) -> str:
+        staged = self._staged_archive(archive)
+        with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+            self._restore_without_documents(zf, staged if keep_artifact else None)
+        return staged
+
+    def test_restoring_the_same_backup_finishes_an_interrupted_restore(self):
+        # The only way to finish one when no copy was kept, which is always so for an encrypted backup.
+        self._seed_complete()
+        archive = self._write_archive()
+        with self._use_db_path():
+            document_file_path(self.present_document).unlink()
+            self._interrupt_a_restore(archive, keep_artifact=False)
+            with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+                restore_from_archive(zf, force=True)
+            self.assertEqual(document_file_path(self.present_document).read_bytes(), self.document_bytes)
+        self.assertIsNone(self._state())
+
+    def test_a_different_backup_is_refused_until_the_interrupted_restore_is_finished(self):
+        self._seed_complete()
+        archive = self._write_archive()
+        meta = json.loads(zipfile.ZipFile(io.BytesIO(archive)).read("meta.json"))
+        other = self._rewrite_member(
+            archive, "meta.json", json.dumps({**meta, "exported_at": "2001-01-01T00:00:00Z"}).encode())
+        with self._use_db_path():
+            self._interrupt_a_restore(archive)
+            with self.assertRaises(HTTPException) as ctx:
+                with zipfile.ZipFile(io.BytesIO(other)) as zf:
+                    restore_from_archive(zf, force=True)
+        self.assertEqual(ctx.exception.detail["code"], "restore_documents_pending")
+
+    def test_a_repeat_that_fails_leaves_the_interrupted_restore_recorded(self):
+        # The ledger the first run committed is still live and still short of its files.
+        self._seed_complete()
+        archive = self._write_archive()
+        with self._use_db_path():
+            first_copy = self._interrupt_a_restore(archive)
+            second_copy = self._staged_archive(archive)
+            with mock.patch("backend.routers.import_export.backup._apply_referential_rules",
+                            side_effect=RuntimeError("disk full")):
+                with self.assertRaises(RuntimeError), zipfile.ZipFile(second_copy) as zf:
+                    restore_from_archive(zf, force=True, artifact_path=second_copy)
+            self.assertFalse(Path(first_copy).exists())
+            resume_restore_documents()
+            self.assertEqual(document_file_path(self.present_document).read_bytes(), self.document_bytes)
+        self.assertIsNone(self._state())
+
+    def test_repeating_a_restore_keeps_the_history_of_backups_made_since(self):
+        self._seed_complete()
+        archive = self._write_archive()
+        with self._use_db_path():
+            with get_db() as conn:
+                backup_history.record(conn, made_at="2026-01-02T00:00:00Z", filename="made-since.zip")
+            self._interrupt_a_restore(archive)
+            with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+                restore_from_archive(zf, force=True)
+            with get_db() as conn:
+                names = [row["filename"] for row in conn.execute("SELECT filename FROM backup_history")]
+        self.assertIn("made-since.zip", names)
+
+    def test_a_restore_running_in_another_request_refuses_a_resume(self):
+        # The marker reads the same as an interrupted restore's while the documents are being written.
+        self._seed_complete()
+        archive = self._write_archive()
+        seen = {}
+
+        def look_from_outside(_zf):
+            seen["running"] = restore_state_status()["running"]
+            with self.assertRaises(HTTPException) as ctx:
+                resume_restore_documents()
+            seen["code"] = ctx.exception.detail["code"]
+            return {}
+
+        with self._use_db_path(), \
+                mock.patch("backend.routers.import_export.backup._restore_documents", look_from_outside), \
+                zipfile.ZipFile(io.BytesIO(archive)) as zf:
+            restore_from_archive(zf, force=True)
+        self.assertEqual(seen, {"running": True, "code": "restore_in_progress"})
+
+    def test_finishing_without_the_backup_keeps_what_is_intact_and_lists_the_rest(self):
+        self._seed_complete()
+        archive = self._write_archive()
+        with self._use_db_path():
+            self._interrupt_a_restore(archive, keep_artifact=False)
+            lost = [row["id"] for row in restore_state_status()["missing_documents"]]
+            result = finish_restore_without_documents()
+            self.assertEqual(document_file_path(self.present_document).read_bytes(), self.document_bytes)
+            with get_db() as conn:
+                require_no_pending_restore(conn, "importing")
+                rows = {row["id"] for row in conn.execute("SELECT id FROM document")}
+        self.assertEqual((result["documents"]["retained"], result["documents"]["missing"]), (2, 1))
+        self.assertNotIn(self.present_document, lost)
+        self.assertLessEqual(set(lost), rows)
+
+    def test_a_start_releases_a_restore_that_never_committed(self):
+        with self._use_db_path():
+            upload = Path(self.tempdir.name) / ".restore-staging-cut-off.zip"
+            upload.write_bytes(b"x")
+            with get_db() as conn:
+                set_restore_state(conn, RESTORE_PHASE_STAGING, str(upload), "id@when")
+            clear_uncommitted_restore()
+        self.assertIsNone(self._state())
+        self.assertFalse(upload.exists())
+
+    def test_a_start_keeps_the_copy_an_interrupted_restore_resumes_from(self):
+        with self._use_db_path():
+            kept = Path(self.tempdir.name) / ".restore-staging-kept.zip"
+            stray = Path(self.tempdir.name) / ".restore-staging-stray.zip"
+            for path in (kept, stray):
+                path.write_bytes(b"x")
+            with get_db() as conn:
+                set_restore_state(conn, RESTORE_PHASE_DOCUMENTS, str(kept), "id@when")
+            clear_uncommitted_restore()
+        self.assertEqual(self._state()["phase"], RESTORE_PHASE_DOCUMENTS)
+        self.assertTrue(kept.exists())
+        self.assertFalse(stray.exists())
 
     def _restore_without_documents(self, zf, staged):
         """A restore that commits its ledger and then stops — the crash the marker exists for.

@@ -35,7 +35,12 @@ from backend.db.control_database import auth_required
 from backend.time_utils import utcnow_iso
 from backend.db.database import SHARED_OWNER_ID, _seed_default_categories, get_db, get_db_instance_id, init_db, reset_current_db_path, set_current_db_path
 from backend.db.migrations import CURRENT_VERSION
+from backend.routers.import_export import backup as backup_module
 from backend.routers.import_export.backup import (
+    BACKUP_SECTIONS,
+    _RESTORE_DROP_LINK,
+    _RESTORE_NULLIFY,
+    _RESTORE_REQUIRE,
     BACKUP_PAYLOAD_VERSION,
     CredentialsRestoreRequest,
     BackupKeypairRequest,
@@ -1850,6 +1855,74 @@ class RestoreReferentialRepairTests(BackupFixtureTestCase):
 
         self._restore_with(orphan_the_funding_account)
         self.assertEqual(self._counts({"amazon_funding_map"})["amazon_funding_map"], 0)
+
+    def test_a_rule_whose_account_is_gone_is_dropped_rather_than_widened(self):
+        # A rule with no account applies to every one.
+        self._seed_complete()
+        rules = {}
+
+        def orphan_a_rule(payload):
+            rules["broken"] = payload["category_rules"][0]["id"]
+            payload["category_rules"][0]["account_id"] = "gone-" + str(uuid.uuid4())
+
+        self._restore_with(orphan_a_rule)
+        self.assertNotIn(rules["broken"], self._table_ids("category_rule"))
+
+    def test_a_document_whose_transaction_is_gone_is_kept_as_a_stored_one(self):
+        self._seed_complete()
+        before = self._table_ids("document")
+
+        def orphan_the_documents(payload):
+            for row in payload["documents"]:
+                row["txn_id"] = "gone-" + str(uuid.uuid4())
+
+        self._restore_with(orphan_the_documents)
+        self.assertEqual(self._table_ids("document"), before)
+
+    # Foreign keys a restore resolves while it inserts, against the connections this system ends up with.
+    RESOLVED_ON_INSERT = {
+        ("account", "connection_id"),               # _reconcile_restored_account_links
+        ("connection_account", "account_id"),       # _reconcile_restored_connection_accounts
+        ("connection_account", "target_account_id"),
+        ("connection_account", "connection_id"),
+    }
+
+    def test_every_foreign_key_of_a_backed_up_table_has_a_repair(self):
+        # One without fails the whole restore when a backup holds a row that breaks it.
+        repaired = {*_RESTORE_NULLIFY, *_RESTORE_REQUIRE, *_RESTORE_DROP_LINK}
+        with self._use_db_path():
+            with get_db() as conn:
+                missing = [
+                    (table, fk["from"], fk["table"])
+                    for _section, table, _query in BACKUP_SECTIONS
+                    for fk in conn.execute(f"PRAGMA foreign_key_list({table})")
+                    if (table, fk["from"], fk["table"]) not in repaired
+                    and (table, fk["from"]) not in self.RESOLVED_ON_INSERT
+                ]
+        self.assertEqual(missing, [])
+
+
+class BackupSnapshotTests(BackupFixtureTestCase):
+    def test_a_backup_holds_the_ledger_as_it_was_when_it_began(self):
+        # A split written after the transactions were read would otherwise go in without its transaction.
+        self._seed_complete()
+        before = self._counts({"txn", "txn_split"})
+        real_write = backup_module._write_ndjson_member
+
+        def write_during_the_backup(zf, name, rows):
+            written = real_write(zf, name, rows)
+            if name == "sections/transactions.ndjson":
+                with get_db() as other:
+                    account = other.execute("SELECT id FROM account LIMIT 1").fetchone()["id"]
+                    other.execute("INSERT INTO txn (id, account_id, date, amount, raw_name) "
+                                  "VALUES ('late', ?, '2026-01-02', 5, 'Late')", (account,))
+                    other.execute("INSERT INTO txn_split (id, txn_id, amount) VALUES ('late-split', 'late', 5)")
+            return written
+
+        with mock.patch.object(backup_module, "_write_ndjson_member", write_during_the_backup):
+            payload = self._export_payload()
+        self.assertEqual(self._counts({"txn"})["txn"], before["txn"] + 1, "the other request was not blocked")
+        self.assertEqual({"txn": len(payload["transactions"]), "txn_split": len(payload["txn_splits"])}, before)
 
 
 # --- The keypair generator -------------------------------------------------------------------------

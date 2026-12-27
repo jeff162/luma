@@ -353,7 +353,7 @@ a second installation wants a second directory rather than a path per file.
 | `luma-control.db` | users, sessions, and the credential vault | — |
 | `documents/` | attached documents, one file per attachment (`services/documents.py`) | yes |
 | `imports/` | the folder a data source may always watch (*Watched folders on a server*) | yes |
-| `.restore-staging-*.zip` | an uploaded backup, kept until its restore has written every document; deleting it strands a restore that has not finished | yes |
+| `.restore-staging-*.zip` | an uploaded backup, kept until its restore has written every document; without it, an interrupted restore can be finished only by restoring the same backup again | yes |
 | `luma.log`, `luma.log.1` | the server's own log, read by Settings → **Error log** | yes |
 | `luma-desktop.log` | startup output where there is no terminal | no |
 | `luma-desktop.lock` | the port of an instance the launcher (`backend/desktop.py`) started | no |
@@ -440,9 +440,10 @@ from its record therefore starts refused, and the log names the ledger it had be
 
 ## Restore is a destructive operation
 
-**Verification precedes destruction.** The staged artifact is verified in a pass of its own before
-anything is wiped; on the encrypted path the authentication tag is checked before the inner archive is
-opened, because nothing may act on unverified plaintext.
+**Verification precedes destruction.** The ledger and accounts parts are verified in a pass of their own
+before anything is wiped; on the encrypted path the authentication tag is checked before the inner archive is
+opened, because nothing may act on unverified plaintext. The document files are not in that pass: each is
+checked as it is written, so a damaged one costs that file and not the restore.
 
 **The table phase is one transaction**, so a *failed* restore leaves the target completely untouched. A
 half-restored ledger is not a valid state and has no defined recovery. The accounts part is in the other
@@ -460,6 +461,12 @@ same reason.
 leave the database cleanly rolled back and the documents directory half-rewritten. A marker in the data
 database carries the operation across that gap, and an import, a sync or adding a document refuses while
 it is set, since the sweep that ends the phase would remove a file whose row it has not seen.
+Settings → **Backup / Restore** shows an interrupted restore. The documents can be finished from the copy
+that was kept, but the accounts part comes after them and is not applied by that; restoring the same backup
+again does both, and is the only way when no copy was kept. None is kept of an encrypted backup, since it
+would have to be the decrypted one. Any other backup is refused until then. When the backup itself is gone, an
+administrator can finish without the documents, which leaves the missing ones listed with no file. A restore cut off before its
+ledger committed changed nothing, and the next start clears it.
 
 **Restoring requires admin**, as does creating a backup (`security-model.md` → *Identity and the network
 perimeter*). With sign-in protection off there is no role to check, and any session may.

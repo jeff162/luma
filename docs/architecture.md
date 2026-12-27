@@ -519,6 +519,11 @@ part of a data backup and can be created fresh beside existing data.
 **Data-connection secrets sit in the data database**, encrypted, while the key that opens them stays in
 the control database. Both files are needed to reach a live credential.
 
+**Two control tables describe the installation itself**, and neither is a user's data. `tenant` holds the workspace,
+one row whose id is the workspace id, and every user belongs to it. `app_setting` holds the operator's settings and
+the app's own secrets, as keys and values. A setting of the ledger goes in the data database instead
+(`data-model.md` → *Preferences*). A backup carries neither, apart from the settings that control sign-in.
+
 **The two files carry the same workspace id, and a startup checks it before opening the data
 database** (`control_database.pairing_problem`). A mismatched pair would run one installation's sign-ins
 and vault against another's ledger, and a path naming nothing would have SQLite create an empty ledger

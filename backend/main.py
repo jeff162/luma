@@ -63,6 +63,7 @@ from backend.db.database import init_db
 from backend.session_signing import ClockSkewTolerantSessionMiddleware, ClockSkewTolerantSigner
 from backend.services import crypto_service, sign_in_sessions
 from backend.services.preferences import forget_departed_users
+from backend.services.restore_state import clear_uncommitted_restore
 from backend.routers.import_export import watch as import_watch
 from backend.routers import accounts, app_control, connections, auth, categories, currency, data_problems, diagnostics, documents, import_export, owners, plaid, providers, purchases, recurring, reimbursements, rules, sync, tags, tasks, transaction_summaries, transactions, vault
 
@@ -296,6 +297,7 @@ async def lifespan(app: FastAPI):
         # The control DB is already initialized (configuration was resolved from it below); this readies
         # the financial database so no request handling starts against partial state.
         init_db()
+        clear_uncommitted_restore()
         # Beside the database just readied, so the folder a source may always watch is there to find.
         import_watch.ensure_imports_dir()
         forget_departed_users()

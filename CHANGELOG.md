@@ -149,6 +149,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Tasks and the import history no longer pause for a couple of seconds after categorizing a transaction,
   and recompute their reconciliation counts faster after other edits, most of all with wallet accounts.
 - Restoring a backup over a ledger with merged wallet accounts no longer fails.
+- A restore that was interrupted no longer blocks every later one. If it stopped before changing anything, it is
+  cleared at the next start. If only its documents were left, Backup / Restore says so, and it is finished there or
+  by restoring the same backup again. If the backup is gone, it can be finished without the missing documents.
+- A backup made while something else was being saved could hold a row without the one it belongs to, and could not
+  be restored. A backup now holds everything as it was when it began, and a restore repairs such a file.
 - Amazon imports keep to the Amazon account's owner. Orders match charges, and unaccounted charges are
   reported, only on that owner's cards, shared or unowned cards, and a card the order names; another
   person's charge could match an order or be reported on the wrong import.

@@ -4805,6 +4805,14 @@ export const HELP_TOPICS = [
           syncpoint recorded in the backup. Passkeys added under a host name this system is not opened at
           are left out (see <HelpLink to="/help/passkey-host-names">passkeys and host names</HelpLink>).
         </p>
+        <p>*needs review*</p>
+        <p>
+          If a restore is interrupted after the ledger is restored but before its documents are, imports and
+          syncs are refused until it is finished. Restoring the same backup again finishes it. When the
+          backup was not encrypted, <strong>Restore documents</strong> restores just the documents.
+          If the backup can no longer be found, <strong>Finish without the documents</strong> ends the restore
+          and lists the documents left without a file.
+        </p>
         <HelpHeading anchor="partial-restore">Restoring part of a backup</HelpHeading>
         <p>
           <strong>Ledger</strong> only replaces the accounts, transactions, categories, rules, documents

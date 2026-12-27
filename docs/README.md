@@ -59,6 +59,7 @@ index in [`backlog/README.md`](backlog/README.md).
 - [Watched import folders](data-model.md#watched-import-folders)
 - [Transaction links and Amazon order import](data-model.md#transaction-links-and-amazon-order-import)
 - [Backups](data-model.md#backups)
+- [Preferences](data-model.md#preferences)
 - [Schema evolution](data-model.md#schema-evolution)
 - [Reporting assumptions](data-model.md#reporting-assumptions)
 - [Transaction splits](data-model.md#transaction-splits)
