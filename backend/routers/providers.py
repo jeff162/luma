@@ -345,6 +345,8 @@ def list_providers(request: Request):
             "has_optional_capture_fields": any(not f.get("locked") for f in adapter.capture_fields()),
             # A choice the same dialog offers, so it also earns the "settings" name.
             "offers_realtime_balances": adapter.offers_realtime_balances,
+            # Whether the card's menu offers Fetch more history.
+            "can_deepen_history": adapter.can_deepen_history,
         })
     return {"providers": out}
 

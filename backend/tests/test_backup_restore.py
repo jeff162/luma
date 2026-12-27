@@ -134,6 +134,7 @@ TABLE_TO_SECTION = {
     "import_batch_account": "import_batch_accounts",
     "import_batch_duplicate": "import_batch_duplicates",
     "import_batch_rejected_row": "import_batch_rejected_rows",
+    "import_batch_sync_skip": "import_batch_sync_skips",
     "import_workflow_state": "import_workflow_states",
     "txn": "transactions",
     "tag": "tags",
@@ -359,6 +360,8 @@ class BackupFixtureTestCase(unittest.TestCase):
                     "VALUES (?, 2, 'validation_error', \"Invalid date: 'n/a'\", '{\"Date\": \"n/a\"}', 'n/a', 'Annual fee', 35.0)",
                     (batch,),
                 )
+                conn.execute("INSERT INTO import_batch_sync_skip (batch_id, external_transaction_id) "
+                             "VALUES (?, 'plaid:skipped-1')", (batch,))
                 unassigned = conn.execute("SELECT id FROM category WHERE system_key = 'unassigned'").fetchone()["id"]
                 conn.execute(
                     "INSERT INTO category (id, parent_id, name, sort_order, exclude_from_totals, import_source_batch_id, is_active) VALUES (?, ?, 'Imported Cat', 0, 0, ?, 1)",

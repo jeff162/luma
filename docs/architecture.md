@@ -387,7 +387,7 @@ writing one.
 **One sync writes to three stores, chosen by who may lose the fact:** durable connection status on
 `connection` / `connection_account`; a disposable diagnostic history in `connection_sync_log`, which
 nothing user-facing derives from; and the transactions received, on import batches that behave like a
-CSV import card (`data-model.md` → *Sync import cards*).
+CSV import card (`data-model.md` → *Three stores describe a sync*).
 
 - **A `connection` row is the credential boundary**: the provider, the provider's handle for it, and its
   credential encrypted under the vault. Accounts link to it and keep their rows when it is removed.
@@ -405,7 +405,8 @@ CSV import card (`data-model.md` → *Sync import cards*).
   provider call (*Database concurrency*).
 - **The caller owns history state, per account.** The sync decides which accounts want older data and
   the adapter reports how far it reached, so a first backfill, a deepening pull and a late-arriving
-  account differ only in which accounts are asked for.
+  account differ only in which accounts are asked for. A provider with only a change feed cannot be asked
+  for one account's history (`data-model.md` → *History and coverage*).
 - **The ledger's currency is a setting adapters are told** (`services/ledger_currency.py`); the adapter
   drops rows in another currency and reports them.
 - **Data problems are checked after the sync's rows have committed** (`services/connection_checks.py`),

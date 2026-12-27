@@ -2602,7 +2602,10 @@ export const HELP_TOPICS = [
         </p>
         <ul>
           <li>
-            <strong>Fetch more history</strong> &mdash; pulls older transactions as far back as the bank and provider allow.
+            <strong>Fetch more history</strong> &mdash; pulls older transactions as far back as the bank and provider allow. Not
+            available for Plaid, which fixes the depth when a bank is linked, from <strong>New connections
+            fetch</strong> on the Plaid card. Getting older history later means disconnecting the bank and
+            connecting it again.
           </li>
           <li>
             <strong>Refresh accounts</strong> &mdash; rebuilds the connection's account list from its

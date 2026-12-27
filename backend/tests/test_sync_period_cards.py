@@ -727,6 +727,54 @@ class SyncPeriodCardTests(unittest.TestCase):
 
     # ---- what the card says about accounts that received nothing ---------
 
+    def test_a_skipped_row_received_again_is_counted_once(self):
+        # Neither row is in the ledger, so nothing but the card's own record can recognize it: an overlapping
+        # pull used to count both as new on every sync.
+        self._complete_initial()
+        self._skip_account()
+
+        def sync(extra=()):
+            adapter = _FakeAdapter(pages=[{"added": [self._txn("auth-1", 0.0, "Fuel Stop"),
+                                                     self._txn_for("acct-ext-cd", txn_id="cd1"), *extra]}])
+            adapter.zero_amount_rows = REJECT_ZERO_AMOUNT
+            with self._driven_sync(adapter=adapter) as res:
+                return res["skipped"]
+
+        self.assertEqual([sync(), sync(), sync()], [2, 2, 2], "each sync still reports what it skipped")
+        (card,) = self._cards()
+        self._assert_card_adds_up(card, imported=0, skipped=2)
+        summary = json.loads(card["config_snapshot"])["import_summary"]
+        self.assertEqual((summary["zero_amount_count"], summary["account_skipped_count"]), (1, 1))
+        self.assertEqual(self._card_accounts()[(card["filename"], "Example CD ···2222")]["row_count"], 1)
+
+        sync([self._txn_for("acct-ext-cd", txn_id="cd2")])
+        self._assert_card_adds_up(self._cards()[0], imported=0, skipped=3)
+
+    def test_a_pull_stopped_by_the_page_cap_leaves_removals_and_completion_for_the_next(self):
+        # The page after the cap holds the posted row the removed pending one became. Removed first, the
+        # pending row takes the user's edits with it.
+        with self._driven_sync([self._txn("p1", -10.0, "Coffee", pending=True)]):
+            pass
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE txn SET display_name = 'My Coffee', display_name_source = 'manual'")
+            conn.execute("UPDATE connection SET initial_sync_complete = 0")
+        posted = {**self._txn("t1", -10.0, "Coffee"), "pending_external_transaction_id": "p1"}
+        with mock.patch.object(sync_module, "_MAX_PAGES_PER_CALL", 1), \
+                self._driven_sync(pages=[{"removed": ["p1"], "has_more": True}]) as res:
+            self.assertEqual(res["removed"], 0)
+            self.assertFalse(res["historical_complete"], "the client must ask for the pages that are left")
+        self.assertEqual(json.loads(self._deferred_removals()), ["p1"])
+        self.assertEqual(self._connection()["initial_sync_complete"], 0)
+
+        with self._driven_sync([posted]):
+            pass
+        with self._use_db_path(), get_db() as conn:
+            rows = [tuple(r) for r in conn.execute(
+                "SELECT external_transaction_id, display_name, trashed_at FROM txn")]
+        self.assertEqual(rows, [("t1", "My Coffee", None)])
+        self.assertIsNone(self._deferred_removals())
+        self.assertEqual(self._connection()["initial_sync_complete"], 1)
+
     def _card_accounts(self):
         """Every card's per-source-account row, as (card filename, csv_value) -> row."""
         with self._use_db_path(), get_db() as conn:

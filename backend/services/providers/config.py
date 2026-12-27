@@ -253,10 +253,8 @@ def list_connections(provider: str) -> list[dict]:
     "everything arrived", and the gap between those two is where an account quietly receiving none of its
     transactions lived.
 
-    It is read from the **connection**, not from the sync log. The log is a diagnostic ring buffer: capped,
-    pruned on every write, and emptied outright by `DELETE /sync/diagnostics` — so a card that derived from
-    it lost its entire "Last sync" block, on a perfectly healthy connection, the moment a user cleared a
-    debugging view. The two cannot drift apart despite living in different tables, because both are written
+    It is read from the **connection**, not from the sync log. The log is pruned by age and
+    can be cleared, which would take a healthy connection's "Last sync" with it. The two cannot drift apart despite living in different tables, because both are written
     from the same recorded facts in the same call (`_record_connection_last_sync` in `routers/sync.py`).
     """
     from backend.services.providers import get_adapter

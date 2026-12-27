@@ -1541,203 +1541,142 @@ importer*.
 
 ### external_transaction_id
 
-`txn.external_transaction_id` is the provider's id for a synced row; NULL for file and hand-entered
-rows. A sync that re-fetches a row it holds finds it here, which makes an overlapping pull harmless.
+`txn.external_transaction_id` is the provider's id for a synced row, NULL for any other. A sync that receives
+a row again finds it here, so an overlapping pull is harmless.
 
-A row a sync rejected as a duplicate is not in the ledger to be found, so its record in the duplicate
-report carries the id (`services/held_sync_rows.py`), and **a connection holds one record per
-transaction**. A sync that receives the row again still judges it, since what it was rejected against may
-have gone. Rejected again, it updates that record wherever it is filed, keeps `reviewed_at`, and counts as
-already held; accepted, it comes in and the record goes. Import anyway removes every other record of the
-transaction it brings in.
-
-The column is `UNIQUE` and the sync lookups query it unscoped, so an id must be unique across the
-ledger. Each adapter stores ids under a prefix: `plaid:<id>`, and `simplefin:<account>:<bank id>`
-because SimpleFIN ids are unique only within an account. A new adapter namespaces by account if its
-provider's guarantee is per account. A regression shows as `added == skipped` with one account empty
-(`test_two_accounts_issuing_the_same_transaction_ids_both_import`).
+- **An id is unique across the ledger.** Each adapter stores ids under its own prefix, and under the account's
+  too where the provider's ids are unique only within an account, as SimpleFIN's are. Without that, a second
+  account's rows look already held and none of them arrive
+  (`test_two_accounts_issuing_the_same_transaction_ids_both_import`).
+- **A connection holds one record per refused transaction.** A refused row is not in the ledger, so its record
+  in the duplicate report carries the id (`services/held_sync_rows.py`). A sync that receives the row again
+  judges it again, since what it was refused against may be gone. Refused, it updates that record and keeps
+  `reviewed_at`; accepted, it comes in and the record goes. *Import anyway* removes every other record of the
+  transaction.
 
 ### History and coverage
 
-- A range pull (initial backfill, *Fetch more history*) sets or extends `coverage_start_date`; a delta
-  advances `coverage_through_date`; a failed sync advances nothing; a cursor reset clears both.
-- **The trailing edge moves only to a date that was fetched.** A walking adapter reports how far it
-  fetched (`covered_through`, and an account's own `through`), and `coverage_through_date` moves forward
-  to that and never back. A sync that paused before fetching the recent window leaves it where it was.
-- **A range pull claims what it reached, per account.** The adapter reports `account_coverage`. The
-  caller falls back to the requested depth only for an adapter that keeps no per-account coverage (a
-  cursor provider). A walking adapter that reports an empty set reached nothing new.
-- **A mapped account with no `coverage_start_date` joined after the history was fetched**, and the next
-  history pull picks it up. `skip` accounts are excluded.
-- **`history_complete`** means the account's history ran out, which coverage cannot say, and only it may
-  stop a deeper request. `history_empty_streak` persists the two-empty-windows count across a paused
-  walk. Both are per account. A new row starts at `0`.
-- **A walking adapter's windows abut**, and only the window holding the pull's newest bound closes at
-  the end of the day, since nothing else covers the rest of today.
+A connection's coverage is kept on `connection_account`, for each provider account. Duplicate detection refuses
+other sources' rows on the strength of it, so claiming too much loses genuine transactions, and claiming too
+little only leaves a duplicate for review.
+
+- **Coverage extends only over what a pull received.** A failed pull claims nothing past its last committed
+  page, and the trailing edge never moves back.
+- **A walking provider** reports how far it fetched for each account. Reporting no account means nothing new was
+  reached, which is not the same as being unable to report.
+- **A provider with only a change feed** cannot report that, and the depth requested is a limit the bank may not
+  have met. An account's claim starts at the oldest transaction received for it, and is made when the
+  connection's history is complete. An account that received nothing claims nothing.
+- **`history_complete`** means the provider has nothing older for the account, which a coverage date cannot
+  show. Only this may stop a request for older history.
+- **`history_empty_streak`** counts the empty stretches a walk has met in a row, kept so that a paused walk can
+  still conclude the history has ended.
+- **Removing a connection's rows clears everything claimed about its accounts' history.** A claim left behind
+  would keep the same rows from coming back.
 
 ### Sync state on a connection
 
-- **`transactions_cursor`** is an opaque resume token. A provider with no change feed stores its own
-  checkpoint there (SimpleFIN keeps a JSON walk position).
-- **`provider_request_budget`** holds what a metered provider has spent, and `provider_request_budget_at`
-  when the sync layer last wrote it. It is kept apart from the resume token because the two persist under
-  opposite rules: a resume token rolls back with a failed pull, and spending cannot. It is passed to the
-  adapter as a mutable record and written back in a `finally`. A "N per day, replenished"
-  limit is a refilling bucket, and separate allowances per request shape are metered separately.
-- **Each page is applied and committed before the next is fetched**, so no write transaction is held
-  across a provider call. **A pull that fails discards everything since its last commit**, in the
-  database and in the run's tallies, so a page is applied whole or not at all and its cursor is not
-  written. **Removals accumulate and are applied after the drain**, because a
-  pending-to-posted pair can straddle a page boundary and every `added` must be applied before any
-  `removed`. The provider does not report a removal again once the cursor is past it, so
-  **`deferred_removals`** holds the ones received but not yet applied, written with the cursor on each
-  page and carried into the next pull if this one fails. **`paging_start_cursor`** is where an unfinished
-  run of pages began (`''` for one that began with no cursor), and a run can span syncs. When the
-  provider's data changes mid-run (`ProviderFeedChanged`, Plaid's
-  `TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION`), the run is fetched again from there, up to
-  `_MAX_PAGING_RESTARTS` times, because asking again from the cursor that failed fails again. Pages
-  already applied come back as rows already held. Both columns are kept, reset and backed up with the
-  cursor.
-- **`sync_progress`** is the per-page checkpoint, cleared when the run ends.
-- **A pending row converts in place** when it posts, matched on the provider's
-  `pending_transaction_id`, so the user's category, name and tags stay. The CSV path does the same on
-  account, date and source text, and depends on `ColumnMap` carrying the `pending` column to
-  `parse_pending_flag`. A provider with no such pointer and no removals (SimpleFIN) has a pending row
-  that vanishes from a complete listing paired with its unambiguous replacement, or else removed
-  (`building-a-connector.md` → *Pending rows a source stops sending*).
-- **`initial_sync_complete`** records that the historical pull finished. "Nothing more right now" and
-  "history is complete" are separate adapter signals (`resume_later`, `backfill_complete`): a metered
-  provider can stop mid-backfill, and marking it complete would strand the unfetched history.
-- **`full_history`** on a pull, not the depth requested, distinguishes a deepening pull from a routine
-  top-up. Only a full-history pull may widen coverage backward or re-walk history.
-- **Sync health.** `last_synced_at` is the last successful pull. `last_sync_error` /
-  `last_sync_error_at` hold the latest failure and are cleared by a success.
-  `consecutive_sync_failures` resets on success. `last_sync_warnings` holds problems reported by a pull
-  that succeeded (one bank of several needing re-authentication) and is replaced each pull.
-- **`last_sync_outcome` / `last_sync_summary`** are computed at sync time by `sync_outcome` and written
-  with the log row from the same facts (`_record_connection_last_sync`). A walk that stopped on the
-  request budget is `incomplete`.
-- **`last_sync_summary.row_ids`** lists the rows the last pull added or revised, and `cards` the cards
-  they landed on. Past `_SCOPED_SYNC_ROW_CAP` the list is dropped whole, since a partial list would
-  misstate its extent. `list_connections` publishes a count (`scoped_rows`) and not the ids, because
-  that endpoint is polled during a sync. The transactions filter `sync_connection_id` expands the list
-  in SQL. A missing summary, list or connection yields zero rows. The set is replaced every pull, and
-  cleared with the outcome by anything that removes the connection's synced rows (`forget_synced_state`).
+- **`transactions_cursor`** is an opaque resume token, or an adapter's own checkpoint where the provider has no
+  change feed.
+- **What a metered provider has spent is stored apart from the cursor** (`provider_request_budget`), because a
+  failed pull takes back its cursor and cannot take back its requests (`building-a-connector.md` →
+  *Request budgets and pausing*).
+- **A page is applied whole or not at all**, together with the cursor and coverage that describe it. No write
+  transaction is held across a request to the provider.
+- **Removals wait until every page is in.** A posted row and the removal of its pending version can be on
+  different pages, and removing first would lose the user's edits. The provider does not repeat a removal, so
+  `deferred_removals` keeps those not yet applied, for the next pull if need be.
+- **`paging_start_cursor`** is where an unfinished run of pages began, `''` for one that began with no cursor. If
+  the provider's data changes during a run, the run is fetched again from there. This column and
+  `deferred_removals` are kept, reset and backed up with the cursor.
+- **A pending row converts in place when it posts**, from a sync or a file, so the user's edits stay. Where the
+  provider does not link the two: `building-a-connector.md` → *Pending rows a source stops sending*.
+- **`initial_sync_complete`** is set when the history is complete, not when the provider has nothing more to send
+  for now. Setting it early would leave the rest unfetched.
+- **Only a history pull may extend coverage backward.** A routine pull can carry the same depth, so the caller
+  states which it is (`full_history`).
+- **`last_synced_at` is the last success**, so a failing connection reads as stale. `last_sync_warnings` describes
+  the latest successful pull.
+- **`reauth_required`** means retrying cannot help. A successful pull clears it, or a reconnect that has fetched
+  from the provider.
+- **`sync_started_at`** marks a running sync and is ignored once stale, so a sync that died does not block the
+  next.
+- **`last_sync_summary`** is what the last pull did, including the rows it added or revised (`row_ids`). A list
+  over the cap is dropped whole, since a partial one would misstate its extent.
+- **`captured_fields`** lists the optional details to keep. NULL means the adapter's defaults.
 
 ### Three stores describe a sync
 
-Which store a fact belongs in is decided by who may lose it.
+A fact's store depends on what may remove it.
 
-- **Connection status**: `connection` and `connection_account`. Durable, and shaped by the provider.
-- **Diagnostic history**: `connection_sync_log`. Pruned by age on every write
-  (`connections.log_retention_days`, a shared preference) and clearable from the UI, so nothing
-  user-facing may derive from it. It rides the data backup and is restored only when the connections
-  are replaced (see *A connection is split across the two parts*).
-- **The transactions received**: `import_batch`, `import_batch_account`, `import_batch_duplicate` and
-  `config_snapshot.import_summary`. These behave like a CSV import card.
+- **Connection status**, on `connection` and `connection_account`, is durable.
+- **The sync log**, `connection_sync_log`, is pruned by age and can be cleared, so nothing the user relies on may
+  come from it. A row is one operation at the provider, and keeps a copy of whatever the next sync overwrites.
+  `connection_id` has no foreign key, since the record of a disconnect outlives the connection. An action Luma
+  refuses before reaching the provider is not logged, except a sync, whose refusal is a failure of the
+  connection. The log is in the data backup, and restored only when the connections are replaced
+  (*A connection is split across the two parts*).
+- **The transactions received** are on import cards, like a file's.
 
-The log (`services/connection_log.py`) holds one row per provider operation, named by `event`: `sync`,
-`connect`, `reconnect`, `refresh_accounts`, `disconnect`, `reissue`, `revoke`. It records the
-provider's answer, not the app's own pre-flight refusals.
+**Skipped rows are counted by reason**, never as one total alone, because most reasons are routine. Only rows held
+by another existing connection raise `attention`, since that is how colliding ids look. A reason that is counted
+and not shown would be in the total and nowhere else (`test_every_skip_counted_is_shown`).
 
-- `connection_id` is nullable with no foreign key, because a failed connect has no connection and a
-  disconnect's row must outlive the connection it removed.
-- A row records what the call did, snapshotting anything the next sync overwrites (the `pool` each
-  requested window was charged to, each account's `reached` / `history_complete`), since the live
-  columns no longer hold it. What a metered provider has left is not a fact about one call: the
-  connection listing reports it (`request_allowance`), read from `provider_request_budget` as of the read.
-  The log's `request_allowance` column, which older rows filled, is vestigial.
-- `days_requested` is the depth a pull fetched to, so it is null on a cursor provider's routine top-up:
-  that pull asks for what changed since the cursor, and the depth it sends sets the window the provider
-  maintains. It is also null on a routine pull that reports its `requested_windows`, which say what was
-  fetched; SimpleFIN's top-up starts from its last one, not from the depth it is given.
-- `update_status` distinguishes `BUDGET_PAUSED` (this client declined to ask) from `RATE_LIMITED` (the
-  server refused).
-- `warnings` are problems the user can act on and mirror the connection card; `advisories`
-  (`{message, count, context}`) are remarks nobody can act on. The message is the aggregation key.
-- The cursor is stored as a fingerprint, never whole: a length, a prefix and a short digest for an opaque
-  token (the digest because Plaid's tokens share a long prefix), the short scalars for a JSON checkpoint.
-- The columns `skipped_no_account` / `skipped_already_held` are vestigial; the buckets live in
-  `account_counts` and are summed on read (`_skipped_breakdown`).
-
-**`skipped` on a sync is five separate events**, counted per provider account in `account_counts`:
-`skipped_by_choice` (mapped `skip`), `skipped_unknown_account` (no mapping yet), `skipped_already_held`
-(the top-up's overlap), `skipped_zero_amount` and `skipped_bad_copy` (*Data problems*). `attention` is raised only for
-`skipped_held_by_other_connection`: rows whose card belongs to a different, still-existing connection,
-which is what a transaction-id collision looks like. An unmapped account is already reported by the
-"N to map" badge. The log names the provider accounts behind a no-destination count, by their current
-label where the connection still exists (`account_labels`).
+`warnings` are problems the user can act on, and are also on the connection's card. `advisories` are not, and are
+only in the log.
 
 ### Sync import cards
 
-A connection's batches have `source_kind = 'connection_sync'`, carry `connection_id`, and store the
-connection's `provider` key so a card still names its provider after the connection is removed.
-
-- **A card's title is written once**, as `"<institution> · <Month Year>"` (or `· Initial import`), from
-  the connection's institution, else its provider. While the connection has a nickname, the title is
-  shown with the nickname in that prefix's place (`card_title`, and `card_title_sql` for queries that
-  select it); a title written under an institution the connection no longer has is shown as stored.
-- **The first backfill lands on one card** (`resolve_initial_sync_batch`,
-  `config_snapshot.initial_backfill`), reused across the polling calls of that pull.
-- **After `initial_sync_complete`, rows land on monthly cards** (`resolve_sync_period_batch`,
-  `sync_period = 'YYYY-MM'`) keyed on each row's own transaction date, so one fetch may write to
-  several cards.
-- **A card's date span is not a coverage claim.** Coverage lives on `connection_account`.
-- **A row is filed once.** A later revision that moves its date does not move it between cards, so a
-  reviewed card's contents do not change underneath the review.
-- **A card is created on the first row the pull has something to report**: an inserted row, a
-  zero-amount refusal, or a row dropped for lack of a local account. An already-held row creates none.
-- **There is no per-card Undo.** The cursor has moved past the rows, so a re-sync would not bring them
-  back. `DELETE /connections/{id}/synced-transactions` removes a connection's synced data, deletes its
-  cards, and resets `transactions_cursor`, `initial_sync_complete` and coverage. The cards are deleted
-  and not left `undone`, because both resolvers key on (connection, period) regardless of status and
-  would reuse a tombstone the history filters out.
-- **A sync card emptied by another route is deleted** when it recomputes to nothing and holds no
-  duplicate report (`refresh_batch_totals`). A CSV card in that state is kept, since it records a file
-  the user supplied.
-
-**`import_batch_account` on a sync card:**
-
-- `csv_value` is the provider account label, `"{provider_name} ···{mask}"` (`provider_account_label`),
-  not the provider id. The per-account breakdown, the ladder's source-scoped rules, and the
-  terminal-window matcher (through `import_evidence_json.account.value`) all key on it.
-- A source account whose rows had no local destination gets a row with `was_skipped = 1` and its count,
-  the shape CSV writes for an unmapped value. `row_count` is rows seen for the pair.
-- On update, `account_id` is COALESCEd, so a later sync's dropped rows cannot erase a recorded
-  destination, and `was_skipped` is MINed, so one landed row clears it for good.
-- No coverage columns are written.
-- A mapped account that received nothing has no row.
+- **The first backfill is one card.** After it, a row goes on the card for its own month.
+- **A row is filed once.** A later change of its date does not move it, so a reviewed card does not change.
+- **A card is created only when it has something to report**: a row added, refused, or skipped for lack of an
+  account. A row already held is not reported.
+- **A skipped row is counted once, however often it is received.** It is in no ledger to be found in, so
+  `import_batch_sync_skip` holds the provider ids of the skipped rows a card already counts. It is backed up,
+  since the counts are.
+- **A card's dates are not a coverage claim.** It holds whatever a pull happened to bring.
+- **A card's title keeps the name it was written with.** A nickname replaces that name where the title is shown.
+- **`provider` is kept on the card**, so its provider can be named after the connection is removed.
+- **There is no Undo for one card**, because the cursor is past its rows and a later sync would not bring them
+  back. *Remove synced transactions* removes all of a connection's rows, deletes the cards and resets the cursor.
+- **An emptied sync card is deleted** unless it holds a duplicate report. A file's card stays, since it records a
+  file the user supplied.
+- **`import_batch_account.csv_value`** is the provider account's label, not its id, because duplicate detection
+  matches on it. An account that was skipped and later mapped stops being marked skipped once a row lands.
 
 ## Data problems
 
 A source sometimes sends wrong data: an extra copy of a deposit with a garbled amount, a charge dated the
 wrong day. A **data problem** tracks such rows until the source is right
 (`services/data_problems.py`). `data_problem` is the problem, `data_problem_txn` its transactions, and
-`data_problem_mark` what outlives it.
+`data_problem_mark` what outlives it. All three are backed up.
 
 - **Flag, never block or correct.** A garbled copy can look like a genuine charge, so the row stays in the
   ledger and its totals until the user removes it.
 - **The source saying it is fixed is not the fix.** Only a check against its data marks a problem fixed.
 - **Evidence is the source's own record**, the provider's response or the file's line, never Luma's stored
-  row, which could be wrong through a fault of Luma's.
+  row, which could be wrong through a fault of Luma's. On `data_problem_txn`, `record_json` is that record as
+  first received and `latest_json` as last received, each with Luma's reading of it (`{"row", "record"}`; a
+  file's has only `record`). `statement_json` holds the chosen statement lines.
 
 **What is recognized.** A live, posted row is a suspect when another row of the same source, on the same
 account and posting date with the same description, has an amount the suspect's whole-number amount could be
 a garbling of: the same amount without its cents, or one at least `FAR_TOO_LARGE` times smaller.
-Descriptions compare by their words, without month names, numbers and short words, because a copy can carry
-its date in front. The row beside it may be in the trash, since the real copy may have been set aside as a
-duplicate. A row is checked when it first enters the ledger, which for one held back as a duplicate is when it
-is let in. *Import anyway* is the exception, because the user has looked at the row and chosen it. Rows already
-held when the feature arrived are checked once, and only a connection's: a file's look-alikes are nearly all
-genuine, and years of them at once would bury the real ones.
+Descriptions are compared without their dates and numbers, because a copy can carry its date in front. The
+row beside it may be in the trash, since the real copy may have been set aside as a duplicate. A row is
+checked when it first enters the ledger, which for one held back as a duplicate is when it is let in.
+*Import anyway* is the exception, because the user has looked at the row and chosen it. Rows already held
+when the feature arrived are checked once, and only a connection's: a file's look-alikes are nearly all
+genuine, and years of them at once would bury the real ones. A file imported without a saved source is never
+checked, and its rows cannot be reported, since there is no source to report them to.
 
 **Wrong dates and amounts** are added by hand, with the right value. An extra copy the check misses is added
-the same way. A connection's rows can also be named by the provider's id, several at once or none, which
-reaches one set aside as a duplicate, in no list to click.
+the same way. A connection's rows can also be named by the provider's id, one or several at once, which
+reaches a row set aside as a duplicate and so in no list to click.
 
 **Status** is `found`, `reported`, `claimed_fixed` (the source says so) or `fixed` (a check says so).
 
-- New suspects join their source's open `found` problem, so several make one report.
+- New suspects join their source's open `found` problem of the same kind, so several make one report.
 - **A report on some of a problem's suspects splits them off** into a problem of their own, with the statement
   lines that state their amounts, because each report has its own ticket, answer and fix. The rest keep the
   original problem. `ticket` is what the source calls the report. `reported_at` is a day alone when the user
@@ -1748,14 +1687,14 @@ reaches one set aside as a duplicate, in no list to click.
 
 **A mark is all that remains.** `settled` (called fine, or closed while still in the ledger) stops a row from
 being listed again. `keep_out` is set when a suspect is removed: a sync that receives that row again skips it
-(`skipped_bad_copy`) while its amount, posting date and description are unchanged, so emptying the Trash does
-not let it back, and a corrected version does come in. Restoring the row from the Trash clears its mark, and
-the next check asks again.
+(`skipped_bad_copy`) while its amount, dates and description are unchanged, so emptying the Trash does not let
+it back, and a corrected version does come in. Restoring the row from the Trash clears its mark. It can then be
+listed again, but only when another row arrives for that account and day.
 
 **Checking a connection** asks the provider for one account's records over the dates involved, including the
 expected ones, through `ProviderAdapter.fetch_records`. It does not depend on the sync's position and changes
 nothing in the ledger. The first check stores the original record. It runs after a sync, while the vault is
-open, at most once per `CHECK_INTERVAL_HOURS` for a problem, and on request.
+open, at a limited rate for each problem, and on request.
 
 | The provider's answer | Result |
 | --- | --- |
@@ -1763,6 +1702,7 @@ open, at most once per `CHECK_INTERVAL_HOURS` for a problem, and on request.
 | sent, with the expected value | `fixed` |
 | sent, with other values | `changed` |
 | not sent, but an identical record has an id the ledger does not hold | `unchanged`, under the new id |
+| not sent, but a record the ledger does not hold has the expected value and is otherwise the same | `fixed`, under the new id |
 | not sent, though the listing is whole and another row of that day is | an extra copy is `fixed`; another kind is `gone` |
 | anything else | `unknown` |
 
@@ -1781,7 +1721,8 @@ card company, or a payment service such as PayPal. Its text is read in memory, t
 the problem are offered, and only the lines chosen are kept, never the file.
 
 A problem names transactions by id with no foreign key, because it outlives the row it is about. A `found`
-suspect whose row left the ledger without being removed here (an undone import) is dropped.
+suspect is dropped once its row is permanently deleted without being removed here (an undone import). One in the
+Trash stays.
 
 ## Watched import folders
 

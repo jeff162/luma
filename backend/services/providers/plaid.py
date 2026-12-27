@@ -85,6 +85,8 @@ class PlaidAdapter(ProviderAdapter):
     # Link authorizes exactly one institution per connect, so the button can name what it adds.
     connect_noun = "Institution"
     max_history_days = 730
+    # The Item's history depth is set as Link creates it, and Plaid ignores a later request for more.
+    can_deepen_history = False
     has_cursor = True
     can_refetch = True
     # Kept: a charge can settle as a `modified` revision of the pending row it names, and a revision naming a
@@ -104,8 +106,8 @@ class PlaidAdapter(ProviderAdapter):
     _OWED_TYPES = frozenset({"credit", "loan"})
 
     def create_link_token(self, app_config: dict, user_id: str = "local-user",
-                          access_token: str | None = None) -> str:
-        return plaid_service.create_link_token(app_config, user_id, access_token)
+                          access_token: str | None = None, days_requested: int | None = None) -> str:
+        return plaid_service.create_link_token(app_config, user_id, access_token, days_requested)
 
     def connect(self, app_config: dict, payload: dict) -> dict:
         # Link hands back a short-lived public_token; the institution name comes from Link's metadata on
@@ -226,8 +228,7 @@ class PlaidAdapter(ProviderAdapter):
         # `pending_since` is ignored: the change feed reports settled and cancelled pending rows itself.
         #
         # `account_targets` is ignored: a cursor is a checkpoint in a change feed, not a date range, so
-        # there is no way to ask this API for one account's history. Plaid reaches it by raising
-        # `days_requested`, which backfills every account on the item through the same cursor.
+        # there is no way to ask this API for one account's history.
         with _reconnect_signal(), _paging_restart_signal():
             result = plaid_service.fetch_transactions_sync(
                 app_config, credential, cursor=cursor, days_requested=days_requested,
@@ -273,9 +274,8 @@ class PlaidAdapter(ProviderAdapter):
             "backfill_complete": status in _TERMINAL_UPDATE_STATUSES,
             # Plaid streams its backfill: an unfinished one is finished by polling, never by waiting a day.
             "resume_later": False,
-            # Omitted: Plaid maintains exactly the window `days_requested` asked for, and does so for every
-            # account on the item alike, so the caller's own requested depth is the accurate claim and there
-            # is nothing per-account to correct.
+            # Plaid does not say how far back it went: the depth asked for is a limit, and a bank may supply
+            # less. The caller claims what each account received instead.
             "account_coverage": None,
             # A Plaid item is one institution, so there is no "some of it worked" state to report: an
             # item needing re-authentication fails the call outright rather than returning partial data.

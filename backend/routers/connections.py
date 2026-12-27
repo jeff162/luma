@@ -119,11 +119,11 @@ def _get_connection(conn, connection_id: str):
 def _accounts_awaiting_history(conn, connection_id: str) -> list[str]:
     """Mapped accounts on this connection that hold no history yet.
 
-    Read from coverage rather than tracked separately: every account present during a history pull came
-    away with a `coverage_start_date`, so a mapped account that still has none either joined the connection
-    later or has never been backfilled. Both want the same thing — the next history pull — and the sync
-    builds its own targets from the same fact, so nothing has to be scheduled or remembered here. This is
-    purely so the caller knows a pull is worth running now rather than leaving the account visibly empty.
+    Read from coverage rather than tracked separately: a mapped account with no `coverage_start_date` joined
+    the connection later, has never been backfilled, or received nothing from a provider whose claim is read
+    from its rows. The sync builds its own targets from the same fact, so nothing has to be scheduled or
+    remembered here. This is purely so the caller knows a pull is worth running now rather than leaving the
+    account visibly empty; for an account with nothing to fetch, the pull finds nothing.
     """
     return [r["external_account_id"] for r in conn.execute(
         """
@@ -280,10 +280,10 @@ def remove_synced_transactions(connection_id: str, force: bool = Query(False)):
     Resetting `transactions_cursor` + `initial_sync_complete` is what makes this recoverable rather than
     destructive, and is the reason the action is connection-level in the first place: a routine sync only
     pulls changes *since* the cursor, so deleting synced rows while leaving the cursor advanced past them
-    would put them beyond the reach of any later sync. The paired clear of the connection's
-    `coverage_start_date` / `coverage_through_date` is the same invariant seen from the dedupe side — a
-    coverage claim outliving the rows that backed it would blanket-reject the very transactions the
-    re-backfill pulls back (`docs/data-model.md` → "coverage has two shapes").
+    would put them beyond the reach of any later sync. Everything claimed about each account's history is
+    cleared with it, for the same reason (`docs/data-model.md` → *History and coverage*): coverage that
+    outlived its rows would reject the same transactions when another source brings them, and
+    `history_complete` would keep the next history pull from asking for them.
 
     Manual edits are guarded exactly as a file Undo guards them: 409 with the edited rows unless
     `force`. No provider call and no credential are involved, so this works with the vault locked.
@@ -316,7 +316,8 @@ def remove_synced_transactions(connection_id: str, force: bool = Query(False)):
         conn.execute(
             """
             UPDATE connection_account
-            SET    coverage_start_date = NULL, coverage_through_date = NULL
+            SET    coverage_start_date = NULL, coverage_through_date = NULL,
+                   history_complete = 0, history_empty_streak = 0
             WHERE  connection_id = ?
             """,
             (connection_id,),

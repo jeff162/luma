@@ -27,6 +27,7 @@ from unittest import mock
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
 from backend.routers import sync as sync_module
+from backend.routers.connections import remove_synced_transactions
 from backend.services import crypto_service, duplicate_detection
 from backend.services.ledger_currency import set_ledger_currency
 from backend.services.providers.simplefin import (
@@ -565,11 +566,9 @@ class ConnectionScenarioTests(unittest.TestCase):
 
     def test_a_history_pull_with_nothing_left_to_walk_claims_nothing_new(self):
         # Once every account's history is complete, "Fetch more history" has no account left to walk — and
-        # a pull that walked nothing must not record having reached anywhere. The tempting reading is that
-        # a pull reporting no per-account coverage is a pull that keeps no per-account coverage, so the
-        # depth *requested* applies; that is right for a cursor provider and badly wrong for a walking one,
-        # which reports exactly that when it has nothing left to do. The connection then claims a decade it
-        # never fetched, and duplicate detection hard-rejects genuine rows anywhere inside it.
+        # a pull that walked nothing must not record having reached anywhere. Claiming the depth requested
+        # would assert a decade it never fetched, and duplicate detection would hard-reject genuine rows
+        # anywhere inside it.
         shallow = [Txn(txn_id="only-1", account="Demo Checking", posted="2026-07-20", amount="-12.00",
                        description="Grocery store", memo="LOCAL GROCER STORE #1133", payee="Grocery store")]
         self.sim = SimpleFinSim(transactions=shallow, accounts=["Demo Checking"], today="2026-08-08")
@@ -586,6 +585,28 @@ class ConnectionScenarioTests(unittest.TestCase):
                          "a pull with nothing to walk must not deepen the claim")
         # The trailing edge is the half that *should* move: the top-up did fetch today's activity for it.
         self.assertEqual(after["coverage_through_date"], self.sim.today.isoformat())
+
+    def test_history_removed_after_it_completed_is_fetched_again(self):
+        # `history_complete` stops a deeper request, so one that outlived the rows it described kept them
+        # from ever coming back.
+        shallow = [Txn(txn_id="only-1", account="Demo Checking", posted="2026-05-20", amount="-12.00",
+                       description="Grocery store", memo="LOCAL GROCER STORE #1133", payee="Grocery store")]
+        self.sim = SimpleFinSim(transactions=shallow, accounts=["Demo Checking"], today="2026-08-08")
+        self._offer(CHECKING)
+        self._sync(days=0, full_history=True)
+        self.assertTrue(self._coverage()[CHECKING]["history_complete"])
+        self.assertEqual(self._row_count(), 1)
+
+        token = set_current_db_path(str(self.db_path))
+        try:
+            remove_synced_transactions(CONNECTION_ID, force=False)
+        finally:
+            reset_current_db_path(token)
+        self.assertEqual(self._row_count(), 0)
+
+        self.sim.advance_days(1)
+        self._sync(days=0, full_history=True)
+        self.assertEqual(self._row_count(), 1)
 
     def test_no_write_transaction_is_held_across_a_provider_call(self):
         """The rule the whole per-page commit restructure exists to enforce.

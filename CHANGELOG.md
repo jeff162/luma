@@ -33,6 +33,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A sync that fails partway no longer leaves behind transactions the provider had removed, or part of a page of
   new ones. If Plaid's data changes while it is being read, the sync starts that read again instead of failing.
   The checks for duplicates and matching Amazon orders that follow a sync or import are run again if they fail.
+- After **Remove synced transactions**, a connection whose full history had already been fetched brings that
+  history back on the next sync. The older transactions used to stay missing.
+- A Plaid connection receives as much history as was chosen when it was connected, where Plaid had sent only its
+  default of 90 days. Plaid sets this when the bank is linked, so a bank connected before this needs to be
+  disconnected and connected again to get more, and **Fetch more history** is no longer offered for Plaid.
+- Transactions from a file are no longer refused as duplicates for dates a Plaid connection never received.
+- A sync's import card counts a transaction it left out once, not again on every sync.
 - A change that could not be saved now says so and gives the reason, throughout the app. Many failed with
   nothing on screen, and some messages appeared where they were scrolled out of view.
 - A list that could not be loaded says so and offers Retry, instead of showing as empty or loading forever.

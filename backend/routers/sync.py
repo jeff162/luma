@@ -118,9 +118,8 @@ def _resolve_fetch_depth(adapter, *, days: int, is_range_pull: bool) -> int:
 
     A routine sync on a provider with **no** cursor has to name a look-back window, because "everything"
     would re-walk the entire history on every sync — which for a metered provider is how a token gets
-    disabled. A cursor provider is deliberately left alone: its `days_requested` defines the window the
-    provider *maintains*, so substituting a small routine number there would discard history instead of
-    fetching less of it.
+    disabled. A cursor provider is deliberately left alone: its feed says what is new, and `days_requested`
+    there is the depth of the whole history, not a look-back.
     """
     cap = adapter.max_history_days or ALL_HISTORY_DAYS
     if not adapter.has_cursor and not is_range_pull:
@@ -785,46 +784,35 @@ def _build_account_targets(conn, connection, *, target_start: date, ledger_curre
     return targets
 
 
-def _record_sync_coverage(conn, connection, *, is_range_pull: bool, requested_start: date | None,
-                          synced_accounts: dict, account_coverage: dict | None = None,
-                          covered_through: str | None = None) -> None:
-    """Advance the connection's coverage claim after a successful pull.
+def _record_sync_coverage(conn, connection, *, synced_accounts: dict, account_coverage: dict | None = None,
+                          covered_through: str | None = None, drained: bool = True,
+                          history_received: bool = False) -> None:
+    """Advance the connection's coverage claim after a page of a pull.
 
-    The claim belongs to the *chain*, not to any card: `transactions_cursor` + `initial_sync_complete`
-    together assert "every change the provider has reported, back to the backfill window, is in the
-    ledger". A **range pull** (the initial backfill, or Fetch more history) establishes or extends
-    `coverage_start_date` backward; a **delta** only advances `coverage_through_date`. A failed sync calls
-    none of this, so its coverage simply stops advancing — self-correcting, with no staleness flag.
+    The claim covers what was received, for each account, and nothing else: coverage that overstates itself
+    makes duplicate detection hard-reject genuine transactions, such as a later CSV import of a period
+    nothing ever fetched. A failed sync never reaches here, so its coverage stops advancing.
 
-    `account_coverage` is what the adapter reports **per account**, and where it is present it governs:
-    each account records the date that account actually reached, and only accounts the pull touched are
-    written at all. Both halves matter. A single figure spread across every account over-claims the moment
-    a pull covers some and not others, and coverage that overstates itself makes duplicate detection
-    hard-reject genuine transactions — a later CSV import of that period discarded as duplicates of rows
-    nothing ever fetched. Absent (a cursor provider), the requested depth applies to everything synced,
-    which for that provider is accurate: it maintains one window across the whole item.
+    An adapter that reports `account_coverage` governs its own claims: each account records the date it
+    reached, and only accounts the pull touched are written. It also reports how far forward it fetched:
+    `covered_through` for every account it holds, and a `through` on an account's own entry when a window for
+    that account alone reached further. The edge moves to the later of the two and never back, and not at all
+    when neither is given: a pull that paused before the recent window leaves it where it was.
 
-    The trailing edge follows the same rule. An adapter that reports `account_coverage` also reports how
-    far it fetched: `covered_through` for every account it holds, and a `through` on an account's own entry
-    when a window for that account alone reached further. The edge moves to the later of the two and never
-    back, and not at all when neither is given — a pull that paused before fetching the recent window
-    leaves it where it was, rather than claiming today.
+    One that reports none (a cursor provider) cannot say how far back it went, and the depth it was asked for
+    is not evidence. `history_received` marks the page that finished its history, and each account's claim
+    then starts at the oldest transaction received for it. Its trailing edge moves to today once every page
+    is in (`drained`).
     """
-    today = date.today().isoformat()
     if account_coverage is not None:
         for external_account_id, reported in account_coverage.items():
+            _extend_coverage_start(conn, connection["id"], external_account_id, reported["reached"])
             conn.execute(
                 """
-                UPDATE connection_account
-                SET    coverage_start_date = CASE
-                           WHEN coverage_start_date IS NULL OR coverage_start_date > ?
-                           THEN ? ELSE coverage_start_date END,
-                       history_complete = ?,
-                       history_empty_streak = ?
+                UPDATE connection_account SET history_complete = ?, history_empty_streak = ?
                 WHERE  connection_id = ? AND external_account_id = ?
                 """,
-                (reported["reached"], reported["reached"],
-                 1 if reported.get("complete") else 0, reported.get("empty_streak", 0),
+                (1 if reported.get("complete") else 0, reported.get("empty_streak", 0),
                  connection["id"], external_account_id),
             )
             through = max(filter(None, (reported.get("through"), covered_through)), default=None)
@@ -839,32 +827,48 @@ def _record_sync_coverage(conn, connection, *, is_range_pull: bool, requested_st
             _advance_coverage_through(conn, connection["id"], external_account_id, covered_through,
                                       require_start=True)
         return
+    if not drained:
+        return
     for external_account_id in synced_accounts:
-        if is_range_pull and requested_start:
-            conn.execute(
-                """
-                UPDATE connection_account
-                SET    coverage_start_date = CASE
-                           WHEN coverage_start_date IS NULL OR coverage_start_date > ?
-                           THEN ? ELSE coverage_start_date END,
-                       coverage_through_date = ?
-                WHERE  connection_id = ? AND external_account_id = ?
-                """,
-                (requested_start.isoformat(), requested_start.isoformat(), today,
-                 connection["id"], external_account_id),
-            )
-        else:
-            # A delta extends the trailing edge only where a range pull already established a start;
-            # without one there is no claim to extend.
-            conn.execute(
-                """
-                UPDATE connection_account
-                SET    coverage_through_date = ?
-                WHERE  connection_id = ? AND external_account_id = ?
-                  AND  coverage_start_date IS NOT NULL
-                """,
-                (today, connection["id"], external_account_id),
-            )
+        if history_received:
+            _extend_coverage_start(conn, connection["id"], external_account_id,
+                                   _oldest_received(conn, connection["id"], external_account_id))
+        _advance_coverage_through(conn, connection["id"], external_account_id, date.today().isoformat(),
+                                  require_start=True)
+
+
+def _oldest_received(conn, connection_id: str, external_account_id: str) -> str | None:
+    """The date of the oldest transaction the connection has received for a provider account: a row in the
+    ledger or its Trash, or one held in a duplicate report. None when it has received nothing."""
+    return conn.execute(
+        """
+        SELECT MIN(received.date) FROM (
+            SELECT t.account_id, t.date
+            FROM   txn t JOIN import_batch b ON b.id = t.import_batch_id
+            WHERE  b.connection_id = :connection_id
+            UNION ALL
+            SELECT json_extract(d.txn_payload_json, '$.account_id'), json_extract(d.txn_payload_json, '$.date')
+            FROM   import_batch_duplicate d JOIN import_batch b ON b.id = d.batch_id
+            WHERE  b.connection_id = :connection_id AND json_valid(d.txn_payload_json)
+        ) received
+        JOIN connection_account ca ON ca.account_id = received.account_id
+        WHERE ca.connection_id = :connection_id AND ca.external_account_id = :external_account_id
+        """,
+        {"connection_id": connection_id, "external_account_id": external_account_id},
+    ).fetchone()[0]
+
+
+def _extend_coverage_start(conn, connection_id: str, external_account_id: str, start: str | None) -> None:
+    if not start:
+        return
+    conn.execute(
+        """
+        UPDATE connection_account SET coverage_start_date = ?
+        WHERE  connection_id = ? AND external_account_id = ?
+          AND  (coverage_start_date IS NULL OR coverage_start_date > ?)
+        """,
+        (start, connection_id, external_account_id, start),
+    )
 
 
 def _advance_coverage_through(conn, connection_id: str, external_account_id: str, through: str | None, *,
@@ -1252,6 +1256,8 @@ class _ConnectionPull:
     connection_advisories: dict[str, dict] = field(default_factory=dict)
     # {provider account id: Counter(added/updated/skipped_*)} for this call — see `_bump`.
     account_tally: dict[str, Counter] = field(default_factory=dict)
+    # Provider ids of the skipped rows this connection's cards already count (`import_batch_sync_skip`).
+    counted_skips: set[str] = field(default_factory=set)
     # How far back each account actually reached on THIS call, accumulated across pages. The same figures
     # go to `connection_account`, but that row holds only the current position: it is overwritten every
     # sync, so it can answer "where is this account now" and never "what did that pull achieve". A
@@ -1362,9 +1368,23 @@ class _IncomingRow(NamedTuple):
     held: Any  # the record an earlier sync's refusal left for this transaction, if any
 
 
-def _skip_unmapped(run: _SyncRun, pull: _ConnectionPull, t: dict) -> None:
+def _counted_skips(conn, connection_id: str) -> set[str]:
+    return {r["external_transaction_id"] for r in conn.execute(
+        "SELECT s.external_transaction_id FROM import_batch_sync_skip s JOIN import_batch b ON b.id = s.batch_id "
+        "WHERE b.connection_id = ?", (connection_id,))}
+
+
+def _count_skip(conn, pull: _ConnectionPull, card_id: str, t: dict) -> None:
+    """Record that a card counts this skipped row. The provider sends it again on every overlapping pull, and
+    it is in no ledger to be found in, so without the record each pull would count it as another row."""
+    pull.counted_skips.add(t["external_transaction_id"])
+    conn.execute("INSERT OR IGNORE INTO import_batch_sync_skip (batch_id, external_transaction_id) VALUES (?, ?)",
+                 (card_id, t["external_transaction_id"]))
+
+
+def _skip_unmapped(conn, run: _SyncRun, pull: _ConnectionPull, t: dict) -> None:
     """A row whose provider account has no local account: counted, noted for discovery, and recorded on
-    the card as a skipped source account."""
+    the card as a skipped source account, once however often it is received."""
     run.skipped += 1
     known = pull.provider_accounts.get(t["external_account_id"]) or {}
     # Split where it is counted, because the two carry opposite meanings and only one is worth
@@ -1380,6 +1400,8 @@ def _skip_unmapped(run: _SyncRun, pull: _ConnectionPull, t: dict) -> None:
     # user skipped or one the provider has added since — and only the second is worth acting
     # on. `_discover_new_provider_accounts` tells them apart after the page is applied.
     pull.seen_unknown.add(t["external_account_id"])
+    if t["external_transaction_id"] in pull.counted_skips:
+        return
     # Recorded on the card as a skipped source account, in exactly the shape a CSV import
     # writes for a source value the user chose not to map (`was_skipped = 1` plus the row
     # count it dropped). Without this the card lists only the accounts that contributed rows,
@@ -1395,6 +1417,7 @@ def _skip_unmapped(run: _SyncRun, pull: _ConnectionPull, t: dict) -> None:
     # recorded — a provider-side addition, discovered only after the page is applied. That is
     # the honest name: at the moment these rows were dropped, nothing here knew any other.
     card_id = pull.cards.card_for(t["date"])
+    _count_skip(conn, pull, card_id, t)
     entry = run.card_accounts.setdefault(
         (card_id, known.get("label") or t["external_account_id"]),
         {"account_id": None, "count": 0, "skipped": 0},
@@ -1418,7 +1441,10 @@ def _refuse_zero_amount(conn, run: _SyncRun, pull: _ConnectionPull, t: dict) -> 
     # Its own bucket, never folded into the no-destination ones: those are about an account
     # with nowhere to put rows, and a refusal we chose is routine. Rides in `account_counts`.
     _bump(pull.account_tally, t["external_account_id"], "skipped_zero_amount")
+    if t["external_transaction_id"] in pull.counted_skips:
+        return
     card_id = pull.cards.card_for(t["date"])
+    _count_skip(conn, pull, card_id, t)
     record_sync_zero_amount_rejection(
         conn, batch_id=card_id, txn=t,
         source_label=pull.dedupe.label_by_external.get(
@@ -1673,7 +1699,7 @@ def _insert_added(conn, run: _SyncRun, rules: _SyncRules, pull: _ConnectionPull,
     lets the card distinguish the one skip that means data was lost from the two that are routine."""
     acc = _account_for(conn, t["external_account_id"])
     if not acc:
-        _skip_unmapped(run, pull, t)
+        _skip_unmapped(conn, run, pull, t)
         return False
     # Refused before any lookup or write, so a $0 row from a rejecting provider never touches
     # ledger state. See the zero-amount invariant in this module's docstring for why the answer
@@ -1771,6 +1797,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             if not isinstance(request_budget, dict):
                 request_budget = {}
             backfill_complete = True
+            drained = False
             resume_later = False
             account_coverage: dict | None = None
             days_requested = ALL_HISTORY_DAYS
@@ -1784,9 +1811,8 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 # connections against the currency the ledger had when the run started.
                 ledger_currency = get_ledger_currency(conn)
                 days_requested = _resolve_fetch_depth(pull.adapter, days=days, is_range_pull=pull.is_range_pull)
-                # A cursor provider's routine top-up asks for what changed since the cursor; the depth it
-                # sends sets the window the provider maintains, not how far this pull looked, so the log
-                # leaves it out rather than state a depth nothing was fetched to.
+                # A cursor provider's routine top-up asks for what changed since the cursor, so the log
+                # leaves the depth out rather than state one nothing was fetched to.
                 if pull.is_range_pull or not pull.adapter.has_cursor:
                     pull.logged_depth = days_requested
                 pull.dedupe = build_connection_dedupe(conn, connection, pull.adapter)
@@ -1796,6 +1822,7 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                 # have a destination, reporting needs the ones that do not.
                 pull.provider_accounts = provider_account_index(conn, connection["id"])
                 pull.held_rows = held_rows_by_provider_id(conn, connection["id"])
+                pull.counted_skips = _counted_skips(conn, connection["id"])
                 pull.kept_out = data_problems.kept_out_rows(conn)
                 # A provider with no app-level credential resolves to an empty config rather than a missing
                 # one — "unconfigured" is its permanent normal state, not a setup step left undone.
@@ -1908,11 +1935,9 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     backfill_complete = page.get("backfill_complete", True)
                     resume_later = page.get("resume_later", False)
                     # `None` and `{}` mean different things and must not be collapsed. `None` is "this
-                    # provider does not report per-account coverage", which licenses recording the depth
-                    # that was *requested*; `{}` is a provider that does report it saying this pull reached
-                    # nothing new — which licenses recording nothing. Reading them as one claimed the full
-                    # requested depth for a walking provider whenever its accounts had all finished, since
-                    # a pull with no history left to fetch reports exactly `{}`.
+                    # provider does not report per-account coverage", so the claim is read from the rows
+                    # received; `{}` is a provider that does report it saying this pull reached nothing
+                    # new, which licenses recording nothing.
                     account_coverage = page.get("account_coverage")
                     # Merged rather than replaced, because coverage describes only the accounts the page in
                     # hand touched — a walk that spends its last page on one account would otherwise erase
@@ -1971,22 +1996,27 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     )
                     _record_sync_coverage(
                         conn, connection,
-                        is_range_pull=pull.is_range_pull,
-                        requested_start=(date.today() - timedelta(days=days_requested)
-                                         if pull.is_range_pull else None),
                         synced_accounts=pull.dedupe.label_by_external,
                         account_coverage=(
                             {a: c for a, c in account_coverage.items() if a not in unsupported_accounts}
                             if account_coverage is not None else None
                         ),
                         covered_through=page.get("covered_through"),
+                        drained=not page["has_more"],
+                        history_received=pull.initial and backfill_complete and not page["has_more"],
                     )
                     if not page["has_more"]:
+                        drained = True
                         break
 
-                for ext_id in dict.fromkeys(page_removed):
-                    _apply_removed(conn, run, ext_id)
-                conn.execute("UPDATE connection SET deferred_removals = NULL WHERE id = ?", (connection["id"],))
+                # A pull that stopped at the page cap has pages still to come, and one of them may hold the
+                # posted row a removal's pending version belongs to. The provider's own removals stay
+                # deferred on the connection; one read from a listing is found again by the next pull.
+                if drained:
+                    for ext_id in dict.fromkeys(page_removed):
+                        _apply_removed(conn, run, ext_id)
+                    conn.execute("UPDATE connection SET deferred_removals = NULL WHERE id = ?",
+                                 (connection["id"],))
                 # Account discovery talks to the provider, so the drain's last page has to be committed
                 # before it — same rule as the fetch above.
                 committed = _commit_point(conn, run, sync_rules, pull)
@@ -2086,7 +2116,8 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
             # Unlike the cursor and the coverage claims, this is a conclusion about the *whole* pull rather
             # than about a page, so it is the one piece of connection state still written here. A pull that
             # dies partway leaves it un-flipped, which is correct: its history is not finished.
-            became_complete = pull.initial and backfill_complete
+            history_fetched = backfill_complete and drained
+            became_complete = pull.initial and history_fetched
             conn.execute(
                 "UPDATE connection SET initial_sync_complete = ? WHERE id = ?",
                 (1 if (connection["initial_sync_complete"] or became_complete) else 0, connection["id"]),
@@ -2102,9 +2133,9 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
                     "warnings": pull.connection_warnings,
                 })
             synced_statuses.append(pull.final_status)
-            # More polling helps only where the backfill is unfinished *and* the adapter did not ask to be
-            # resumed later instead.
-            more_to_poll.append(not backfill_complete and not resume_later)
+            # More polling helps only where the backfill is unfinished, or pages are left past the cap, *and*
+            # the adapter did not ask to be resumed later instead.
+            more_to_poll.append(not history_fetched and not resume_later)
             if resume_later:
                 paused.append({
                     "connection_id": connection["id"],
@@ -2267,11 +2298,12 @@ def _run_sync(days: int = 0, connection_id: str = None, provider: str = None,
 
 
 # The buckets a reader is owed, named rather than positional, summed from the per-account tally at read
-# time. Naming them here is the point: the four are unrelated events, and the two the user can act on read
+# time. Naming them here is the point: they are unrelated events, and the two the user can act on read
 # as opposite advice — a `skip` account is working as configured, an unmapped one is waiting on a decision.
 # Folding those two together is what made a correctly-configured connection report a problem forever.
+# `skipped_held_by_other_connection` is left out: it is a part of `skipped_already_held`, not another bucket.
 _SKIP_BUCKETS = ("skipped_by_choice", "skipped_unknown_account", "skipped_already_held",
-                 "skipped_zero_amount", "skipped_bad_copy")
+                 "skipped_zero_amount", "skipped_bad_copy", "skipped_not_held")
 
 
 def _skipped_breakdown(account_counts: dict | None, row: dict) -> dict | None:

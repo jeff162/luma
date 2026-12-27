@@ -549,11 +549,9 @@ def init_db(db_path: str | None = None):
                 -- services/providers/config.py) plus a JSON summary of its counts and the per-account
                 -- breakdown the card's chips render.
                 --
-                -- Here rather than derived from `connection_sync_log` on read, because that table is a
-                -- diagnostic ring buffer: capped, pruned on every write, and emptied outright by
-                -- `DELETE /sync/diagnostics`. A card reading it lost its whole "Last sync" block — on a
-                -- perfectly healthy connection — the moment anyone cleared a debugging view. This is the
-                -- durable record; the log keeps the diagnostic detail (cursor fingerprints, request
+                -- Here rather than derived from `connection_sync_log` on read, because that table is pruned
+                -- by age and can be cleared, which would take a healthy connection's "Last sync" with it.
+                -- This is the durable record; the log keeps the diagnostic detail (cursor fingerprints, request
                 -- windows, allowance, status sequence) that no card renders. Both are written from the
                 -- same assembled facts in one call, so they cannot describe one pull two ways.
                 --
@@ -654,14 +652,14 @@ def init_db(db_path: str | None = None):
             CREATE INDEX IF NOT EXISTS idx_connection_account_account
                 ON connection_account(account_id);
 
-            -- Diagnostic log of provider sync calls (one row per connection per /sync call), captured only
-            -- when developer options are enabled. Provider-agnostic by construction: it records the neutral
+            -- Diagnostic log of provider sync calls (one row per connection per /sync call), written on every
+            -- sync and pruned by age. Provider-agnostic by construction: it records the neutral
             -- fields every adapter speaks (see services/providers/base.py), so it serves Plaid today and any
             -- future aggregator unchanged. Its purpose is to explain *why* a sync fetched what it did —
             -- chiefly the historical-backfill readiness: `status_sequence` is the JSON list of the adapter's
             -- update_status signal (Plaid's transactions_update_status today) seen across the drained pages,
             -- and `became_complete` records the call that flipped the connection out of its initial pull.
-            -- Cursors are stored only as a short fingerprint (length + prefix), never the full opaque token.
+            -- Cursors are stored only as a short fingerprint (`_cursor_fingerprint`), never the whole token.
             -- Despite the name it is the log of every data-connection operation, not only syncs: `event`
             -- says which, and a non-sync row fills only the columns that describe it plus `detail`. See
             -- services/connection_log.py. connection_id is NULL only for a connect that failed before the
@@ -1442,6 +1440,15 @@ def init_db(db_path: str | None = None):
                 description TEXT,
                 amount      REAL,
                 PRIMARY KEY (batch_id, row_number)
+            );
+
+            -- The provider's id of each row a sync card counts as skipped (an account with no destination,
+            -- a refused $0 row). The row is in no ledger and later pulls send it again, so this is what
+            -- keeps the card from counting it again.
+            CREATE TABLE IF NOT EXISTS import_batch_sync_skip (
+                batch_id                TEXT NOT NULL REFERENCES import_batch(id) ON DELETE CASCADE,
+                external_transaction_id TEXT NOT NULL,
+                PRIMARY KEY (batch_id, external_transaction_id)
             );
 
             CREATE TABLE IF NOT EXISTS backup_recipient (

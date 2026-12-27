@@ -58,8 +58,7 @@ class FakeCursorAdapter(ProviderAdapter):
             "update_status": status,
             "backfill_complete": page.get("backfill_complete", status == DONE),
             "resume_later":  page.get("resume_later", False),
-            # None, as a cursor provider reports: it maintains one window across the whole item, so the
-            # caller's requested depth is the accurate claim and there is nothing per-account to correct.
+            # None, as a cursor provider reports: it cannot say how far back it went for any account.
             "account_coverage": page.get("account_coverage"),
             **({"covered_through": page["covered_through"]} if "covered_through" in page else {}),
             "warnings":      page.get("warnings", []),

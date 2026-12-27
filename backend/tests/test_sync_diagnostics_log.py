@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -553,7 +554,19 @@ class SyncDiagnosticsLogTests(unittest.TestCase):
         self.assertEqual(self._breakdown(), {
             "skipped_by_choice": 1, "skipped_unknown_account": 1,
             "skipped_already_held": 0, "skipped_zero_amount": 0, "skipped_bad_copy": 0,
+            "skipped_not_held": 0,
         })
+
+    def test_every_skip_counted_is_shown(self):
+        # A bucket left out of either list is in the total and nowhere else.
+        root = Path(__file__).resolve().parents[2]
+        counted = set(re.findall(r'(?:external_account_id"\], |else )"(skipped_\w+)"\)', (root / "backend/routers/sync.py").read_text()))
+        # The first is one side of a condition, which the search does not read; the second is part of another.
+        counted = (counted | {"skipped_by_choice"}) - {"skipped_held_by_other_connection"}
+        self.assertIn("skipped_not_held", counted, "the search no longer finds the counting calls")
+        self.assertEqual(counted, set(sync_module._SKIP_BUCKETS))
+        shown = set(re.findall(r"key: '(skipped_\w+)'", (root / "frontend/src/lib/syncLogSummary.js").read_text()))
+        self.assertLessEqual(counted, shown)
 
     def test_a_re_fetched_row_counts_as_already_held_not_as_lost(self):
         # The routine case: sync the same transaction twice. Nothing is wrong, and nothing should read as

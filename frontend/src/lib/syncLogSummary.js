@@ -207,6 +207,10 @@ const SKIP_BUCKETS = [
     key: 'skipped_bad_copy', label: 'Removed copy', tone: 'muted',
     title: 'Extra copies removed in Data problems, which the provider is still sending.',
   },
+  {
+    key: 'skipped_not_held', label: 'Not in the ledger', tone: 'muted',
+    title: 'Changes to transactions the ledger does not have, such as ones refused as duplicates. There was nothing to update.',
+  },
 ]
 
 export function skippedBreakdown(entry) {

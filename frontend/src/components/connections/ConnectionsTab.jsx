@@ -206,7 +206,11 @@ const HISTORY_DEPTH_OPTIONS = [
   { value: '30', label: 'Last 30 days' },
 ]
 
-const HISTORY_DEPTH_TITLE = "How far back this connection pulls on its first sync. Saved as your default for future connections. To pull older history for an existing connection, use Fetch more history in its ⋯ menu."
+// `can_deepen_history` is false for a provider that fixes a connection's depth as the bank is linked.
+const historyDepthTitle = provider => 'How far back a new connection pulls on its first sync. Saved as the default for future connections. '
+  + (provider?.can_deepen_history === false
+    ? 'The provider fixes this when the bank is linked: getting older history later means disconnecting the bank and connecting it again.'
+    : 'To pull older history for an existing connection, use Fetch more history in its ⋯ menu.')
 
 // Connect a provider whose authorization is a value the user pastes rather than a widget that opens.
 // Everything shown is driven by the provider's `connect_spec` — label, help link, placeholder — so adding
@@ -215,7 +219,7 @@ const HISTORY_DEPTH_TITLE = "How far back this connection pulls on its first syn
 // The history depth is asked for HERE rather than on the provider's card, because for a provider with no
 // app-level credential the card does not exist until a connection does — so a setting living there could
 // not be reached at the one moment it applies, and every first connection silently took the default.
-function TokenConnectDialog({ provider, spec, historyDays, onConnect, onClose,
+function TokenConnectDialog({ provider, spec, historyDays, depthTitle, onConnect, onClose,
   relinkCandidates = [], describeConnection }) {
   const [token, setToken] = useState('')
   // '' = a new connection. Asked here, and answered *before* the token is submitted, because the
@@ -325,7 +329,7 @@ function TokenConnectDialog({ provider, spec, historyDays, onConnect, onClose,
             value={String(days)}
             onChange={v => setDays(Number(v))}
             options={HISTORY_DEPTH_OPTIONS}
-            title={HISTORY_DEPTH_TITLE}
+            title={depthTitle}
           />
         </div>
       </div>
@@ -790,7 +794,7 @@ export default function ConnectionsTab({ onShowHistory }) {
   // shared-account list) rather than a connect.
   async function startPlaidLink(repairConnection = null) {
     try {
-      const { link_token } = await api.getLinkToken(repairConnection?.id || null)
+      const { link_token } = await api.getLinkToken({ connectionId: repairConnection?.id || null, days: historyDays })
       await loadPlaidScript()  // loaded once and reused — not re-appended per attempt (would stack handlers)
       const handler = window.Plaid.create({
         token: link_token,
@@ -1004,11 +1008,9 @@ export default function ConnectionsTab({ onShowHistory }) {
   // history. The one-click recovery after a restore rolled back the accounts but kept the connection.
 
   // Deepen one connection's history: request all available history and poll to completion. `fullHistory`
-  // is what separates this from a routine top-up, which sends the same `days` — for Plaid it raises
-  // days_requested and the provider backfills older transactions through the same cursor, while a provider
-  // with no cursor reads it as "walk further back" rather than "fetch the recent window again". It is also
-  // the only kind of pull permitted to widen the connection's coverage claim backward. A bank/plan may cap
-  // how far back it goes.
+  // is what separates this from a routine top-up, which sends the same `days`: the provider reads it as "walk
+  // further back" rather than "fetch the recent window again". Offered only where the provider can
+  // (`can_deepen_history`). A bank/plan may cap how far back it goes.
 
   // Remove everything a connection has synced. The cursor reset that comes with it is why this is a
   // connection-level action rather than a per-card Undo: a routine sync only pulls changes since the
@@ -1339,7 +1341,7 @@ export default function ConnectionsTab({ onShowHistory }) {
                       value={String(historyDays)}
                       onChange={v => setHistoryDays(Number(v))}
                       options={HISTORY_DEPTH_OPTIONS}
-                      title={HISTORY_DEPTH_TITLE}
+                      title={historyDepthTitle(p)}
                       style={{ fontSize: 12, padding: '4px 8px', minWidth: 0, width: 'auto' }}
                     />
                   </span>
@@ -1657,6 +1659,7 @@ export default function ConnectionsTab({ onShowHistory }) {
               accountsForConnectionId(c.id).map(a => a.display_name || a.name),
             )}
             historyDays={historyDays}
+            depthTitle={historyDepthTitle(connectTarget)}
             onConnect={(token, days, adopt) => connectWithToken(connectTarget.provider, token, days, adopt)}
             onClose={() => setConnectTarget(null)}
           />
@@ -1784,7 +1787,7 @@ export default function ConnectionsTab({ onShowHistory }) {
                   title: 'Choose what each account from this connection maps to — an existing account, a new one, or skipped. The mapping is also how Luma recognizes transactions already imported from a file.',
                   onClick: () => openAccountMap(cardMenu.connection),
                 },
-              {
+              providerById[cardMenu.provider]?.can_deepen_history !== false && {
                 label: '↻ Fetch more history',
                 separatorBefore: true,
                 title: 'Pull older transactions for this connection — requests all available history from the provider and imports anything earlier than what’s already here. A bank or plan may cap how far back it will return.',
@@ -1792,7 +1795,8 @@ export default function ConnectionsTab({ onShowHistory }) {
               },
               {
                 label: '↻ Refresh accounts',
-                title: 'Rebuild this connection’s accounts from its saved credential (no re-linking), then sync. Use this if the accounts are missing — e.g. after restoring a backup. To pull older transactions, use Fetch more history.',
+                separatorBefore: providerById[cardMenu.provider]?.can_deepen_history === false,
+                title: 'Rebuild this connection’s accounts from its saved credential (no re-linking), then sync. Use this if the accounts are missing — e.g. after restoring a backup.',
                 onClick: () => refreshConnectionAccounts(cardMenu.provider, cardMenu.connection),
               },
               {

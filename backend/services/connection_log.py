@@ -13,7 +13,8 @@ leave each half unreadable without the other.
 
 **What is recorded is the provider's answer, not the app's own refusals.** A connect refused before the
 provider is called (a locked vault, demo data loaded, no credentials configured) already tells the user
-why, in place, and involves no provider; logging it would bury the rows that do.
+why, in place, and involves no provider; logging it would bury the rows that do. A sync is the exception: one
+stopped by missing app settings or a missing credential is a failure of the connection, and is recorded.
 
 **Rows describe connections that may no longer exist.** A disconnect deletes the connection's other rows and
 leaves its own, under the same `connection_id`, so the log can still say when a connection was removed and

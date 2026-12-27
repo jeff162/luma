@@ -68,6 +68,13 @@ class _Adapter(FakeCursorAdapter):
                 "account_coverage": self.account_coverage}
 
 
+class _UnfinishedAdapter(_Adapter):
+    """A cursor provider still preparing its history."""
+
+    def fetch_transactions_sync(self, *args, **kwargs):
+        return {**super().fetch_transactions_sync(*args, **kwargs), "backfill_complete": False}
+
+
 class _FailingAdapter(_Adapter):
     """A provider call that raises. `run_sync` catches it per connection and moves on, which is the
     whole mechanism behind "a failed sync advances nothing"."""
@@ -413,15 +420,25 @@ class SyncDedupeTests(unittest.TestCase):
             self.assertIsNone(r["coverage_end_date"])
             self.assertIsNone(r["terminal_date"])
 
-    def test_a_range_pull_establishes_connection_coverage(self):
+    def test_a_cursor_providers_claim_starts_at_the_oldest_row_received(self):
+        # The depth asked for is a limit, not evidence: a bank may supply less, and a claim over the missing
+        # part refuses a file's genuine rows from it. A refused duplicate was received too.
         self._map("new")
-        self._sync([self._synced("p1", "2026-07-30", -5.0, "A", "A")], days=0)
         with self._db() as conn:
-            row = conn.execute(
-                "SELECT coverage_start_date, coverage_through_date FROM connection_account"
-            ).fetchone()
-        self.assertIsNotNone(row["coverage_start_date"])
-        self.assertEqual(row["coverage_through_date"], "2026-08-10")
+            conn.execute("INSERT INTO connection_account (connection_id, external_account_id, account_id, "
+                         "mapping_mode, provider_name) VALUES ('conn-1', 'ext-quiet', ?, 'new', 'QUIET')",
+                         (self.CSV_ACCOUNT,))
+        refused = mock.Mock(hard_reject=True, reason="Duplicate", matched=None)
+        with mock.patch.object(sync_module, "evaluate_duplicate", return_value=refused):
+            self._sync([], days=0, adapter=_UnfinishedAdapter(
+                [self._synced("p0", "2026-06-20", -5.0, "A", "A")]))
+        self.assertIsNone(self._coverage()["coverage_start_date"], "nothing is claimed until the history is in")
+
+        self._sync([self._synced("p1", "2026-07-30", -5.0, "B", "B")], days=0)
+        with self._db() as conn:
+            rows = {r["external_account_id"]: (r["coverage_start_date"], r["coverage_through_date"])
+                    for r in conn.execute("SELECT * FROM connection_account")}
+        self.assertEqual(rows, {self.EXTERNAL: ("2026-06-20", "2026-08-10"), "ext-quiet": (None, None)})
 
     def _complete_connection_with_coverage(self):
         with self._db() as conn:
@@ -432,18 +449,6 @@ class SyncDedupeTests(unittest.TestCase):
                 "UPDATE connection_account SET coverage_start_date = '2026-06-01',"
                 " coverage_through_date = '2026-08-01'"
             )
-
-    def test_fetch_more_history_on_a_complete_connection_extends_coverage_backward(self):
-        # The bug this fixes: `initial` is derived from initial_sync_complete, so a genuine 24-month
-        # backfill requested AFTER the first sync was treated as a routine delta and never widened the
-        # connection's coverage.
-        self._map("new")
-        self._complete_connection_with_coverage()
-        self._sync([self._synced("p1", "2025-01-05", -5.0, "Old", "OLD")], days=0, full_history=True)
-        with self._db() as conn:
-            row = conn.execute("SELECT coverage_start_date FROM connection_account").fetchone()
-        self.assertLess(row["coverage_start_date"], "2026-06-01",
-                        "a range pull must widen coverage backward, not leave it where a delta put it")
 
     def test_a_pull_records_only_the_depth_each_account_actually_reached(self):
         # The over-claim this model exists to prevent, asserted end to end: when the adapter reports per

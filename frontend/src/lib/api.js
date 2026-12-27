@@ -636,8 +636,9 @@ export const api = {
   // Passing a connection id asks for an **update-mode** token: Link re-authorizes the Item that
   // connection already holds instead of creating a new one. Without it, "reconnect" mints a second
   // connection and strands the first with its coverage, cursor and a badge that can never clear.
-  getLinkToken: (connectionId = null) => request(
-    connectionId ? `/plaid/link-token?connection_id=${encodeURIComponent(connectionId)}` : '/plaid/link-token',
+  // `days` is the history a new connection receives (0 = all): Plaid fixes it as Link opens.
+  getLinkToken: ({ connectionId = null, days = 0 } = {}) => request(
+    connectionId ? `/plaid/link-token?connection_id=${encodeURIComponent(connectionId)}` : `/plaid/link-token?days=${days}`,
   ),
   // Finishes an update-mode session. Deliberately not an exchange — update mode issues no new credential,
   // and Plaid's guidance is not to exchange the public token it returns. The server proves the Item is

@@ -30,10 +30,9 @@ method below: rewritten, with what they moved now in code comments and the citat
 *Owners*, *Accounts*, *Transactions*, *Categories*, *Tags*, *Filtering transactions*, *Rules*, *Recurring
 series*, *Reimbursable expenses*, *Multi-payment purchases*, *Transaction splits*, *Reporting assumptions*,
 *Attached documents*, *Watched import folders*, *Schema evolution*, *Import batches and data sources*,
-*Rule suggestions* and *Duplicate detection* are done.
+*Rule suggestions*, *Duplicate detection*, *Syncs* and *Data problems* are done.
 
-Next are *Syncs* and *Data problems* together, whose text was only moved out of the old *Import batches and
-profiles*, not reviewed. *Syncs* → *History and coverage* was moved there from *Duplicate detection* the same way.
+Left are *Transaction links and Amazon order import*, *Backups* and *Open*.
 
 ## Scope
 
@@ -133,8 +132,6 @@ Noticed while working on earlier sections. Check each against the code when its 
 - **Tables not described:** `restore_state` (written in the same transaction as the restored ledger, and never
   backed up), `sign_in_session`, `vault_slot`, `app_setting`, `tenant`.
   The login and vault tables may belong in `security-model.md`, with a pointer.
-- **Columns to judge in their sections,** because the name may not be enough:
-  `connection.captured_fields`, `connection.realtime_balances`.
 - **JSON columns** (`column_map`, `config_snapshot` and the rest) have not been checked for described contents.
 - ***Backups*:** its bullet on replaying data steps after a restore repeats *Schema evolution*; cut it to a citation.
   `restore_state` is described there.

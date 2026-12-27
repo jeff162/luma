@@ -45,6 +45,9 @@ class LinkTokenModeTests(unittest.TestCase):
     def test_a_first_connect_asks_for_the_transactions_product(self):
         request = self._request_for()
         self.assertEqual([str(p) for p in request.products], ["transactions"])
+        # Naming the product initializes it, and Plaid ignores a depth sent after that.
+        self.assertEqual(request.transactions.days_requested, 730)
+        self.assertEqual(self._request_for(days_requested=365).transactions.days_requested, 365)
         self.assertFalse(hasattr(request, "access_token"))
 
     def test_update_mode_sends_the_access_token_and_no_products(self):
@@ -54,6 +57,7 @@ class LinkTokenModeTests(unittest.TestCase):
         request = self._request_for(access_token="access-1")
         self.assertEqual(request.access_token, "access-1")
         self.assertFalse(hasattr(request, "products"))
+        self.assertFalse(hasattr(request, "transactions"))
 
     def test_the_adapter_passes_the_token_through(self):
         with mock.patch.object(plaid_service, "create_link_token", return_value="link-1") as create:
@@ -105,9 +109,9 @@ class RepairEndpointTests(unittest.TestCase):
         with api_client() as (client, _):
             self._connected(client)
             with mock.patch.object(plaid_service, "create_link_token", return_value="link-1") as create:
-                r = client.get("/api/plaid/link-token")
+                r = client.get("/api/plaid/link-token?days=365")
             self.assertEqual(r.json().get("mode"), "create", r.text)
-            self.assertIsNone(create.call_args[0][2])
+            self.assertEqual(create.call_args[0][2:], (None, 365))
 
     def test_a_repair_keeps_the_same_connection_and_clears_the_badge(self):
         # The whole point: the handle does not move, so nothing keyed to this connection is stranded and

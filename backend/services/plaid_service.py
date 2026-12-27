@@ -19,6 +19,7 @@ import urllib3
 from plaid.api import plaid_api
 from plaid.model.link_token_create_request import LinkTokenCreateRequest
 from plaid.model.link_token_create_request_user import LinkTokenCreateRequestUser
+from plaid.model.link_token_transactions import LinkTokenTransactions
 from plaid.model.item_public_token_exchange_request import ItemPublicTokenExchangeRequest
 from plaid.model.item_remove_request import ItemRemoveRequest
 from plaid.model.item_access_token_invalidate_request import ItemAccessTokenInvalidateRequest
@@ -138,7 +139,13 @@ def _get_client(app_config: dict):
     return plaid_api.PlaidApi(plaid.ApiClient(configuration))
 
 
-def create_link_token(app_config: dict, user_id: str = "local-user", access_token: str | None = None) -> str:
+def _history_days(days: int | None) -> int:
+    """A history depth inside Plaid's limits, its maximum when none is given."""
+    return max(1, min(int(days or 730), 730))
+
+
+def create_link_token(app_config: dict, user_id: str = "local-user", access_token: str | None = None,
+                      days_requested: int | None = None) -> str:
     """Mint the short-lived token Link opens with.
 
     **`access_token` selects update mode**, which re-authorizes an *existing* Item rather than creating a
@@ -148,7 +155,8 @@ def create_link_token(app_config: dict, user_id: str = "local-user", access_toke
     the Item, so the credential Luma already holds simply starts working again.
 
     `products` is omitted in update mode — Plaid rejects the pair, because the Item's products were fixed
-    when it was created and this call is not creating one.
+    when it was created and this call is not creating one. The history depth goes with the product for the same
+    reason: naming the product here initializes it, and a depth sent afterwards has no effect.
     """
     client = _get_client(app_config)
     fields = {
@@ -161,6 +169,7 @@ def create_link_token(app_config: dict, user_id: str = "local-user", access_toke
         fields["access_token"] = access_token
     else:
         fields["products"] = [Products("transactions")]
+        fields["transactions"] = LinkTokenTransactions(days_requested=_history_days(days_requested))
     with _plaid_errors():
         response = client.link_token_create(LinkTokenCreateRequest(**fields))
     return response.to_dict()["link_token"]
@@ -382,13 +391,14 @@ def fetch_transactions_sync(
     `update_status` is Plaid's `transactions_update_status` — the same signal the transactions webhook
     carries (NOT_READY / INITIAL_UPDATE_COMPLETE / HISTORICAL_UPDATE_COMPLETE), so a caller can tell when
     the historical backfill is done **without** a webhook endpoint. `cursor=None` starts an initial pull;
-    `days_requested` (1–730) bounds how far back Plaid fetches — the user's history-window choice.
+    `days_requested` applies only where the Item's transactions were not already initialized, which Link does
+    (`create_link_token`).
     """
     client = _get_client(app_config)
     kwargs = dict(
         access_token=access_token,
         count=500,
-        options=TransactionsSyncRequestOptions(days_requested=max(1, min(int(days_requested or 730), 730))),
+        options=TransactionsSyncRequestOptions(days_requested=_history_days(days_requested)),
     )
     if cursor:
         kwargs["cursor"] = cursor

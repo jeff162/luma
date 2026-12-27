@@ -102,7 +102,7 @@ def _record_link_failure(connection: dict | None, error: str, *, institution: st
 
 
 @router.get("/link-token")
-def get_link_token(request: Request, connection_id: str | None = None):
+def get_link_token(request: Request, connection_id: str | None = None, days: int = 0):
     """Mint the token Link opens with — in **update mode** when `connection_id` names a connection.
 
     The distinction matters more than it looks. Without update mode, "reconnect this bank" opens a plain
@@ -110,6 +110,9 @@ def get_link_token(request: Request, connection_id: str | None = None):
     lands on a second connection row, the original is stranded with its coverage and cursor, and its
     `reauth_required` badge can never clear because nothing will ever sync it again. Update mode
     re-authorizes the Item Luma already holds, so the repair lands on the row that needed it.
+
+    `days` is the history a new connection receives, 0 for all the provider offers. Plaid fixes it here, so
+    it cannot be left to the sync that follows.
     """
     # Refused here rather than at the exchange: by then the user has signed in at their bank, and the
     # connect this token opens could not be finished.
@@ -118,7 +121,8 @@ def get_link_token(request: Request, connection_id: str | None = None):
     connection = _connection(connection_id) if connection_id else None
     access_token = _credential(request, connection) if connection else None
     try:
-        token = get_adapter(PROVIDER).create_link_token(app_config, access_token=access_token)
+        token = get_adapter(PROVIDER).create_link_token(
+            app_config, access_token=access_token, days_requested=days if days > 0 else None)
     except Exception as e:
         # Logged as the connect (or reconnect) it is the first step of: the user pressed the button, and a
         # Link session that never opened is that action failing. 502 rather than 500 for the reason

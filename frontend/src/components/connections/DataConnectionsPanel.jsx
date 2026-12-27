@@ -240,14 +240,14 @@ export function DataConnectionsPanel({ style, batches, onShowHistory, onShowConn
           onClose={() => setCardMenu(null)}
           minWidth={220}
           items={[
-            {
+            providerByKey[cardMenu.connection.provider]?.can_deepen_history !== false && {
               label: '↻ Fetch more history',
               title: 'Pull older transactions for this connection — requests all available history from the provider and imports anything earlier than what’s already here. A bank or plan may cap how far back it will return.',
               onClick: () => fetchMoreHistory(cardMenu.connection.provider, cardMenu.connection),
             },
             {
               label: '↻ Refresh accounts',
-              title: 'Rebuild this connection’s accounts from its saved credential (no re-linking), then sync. Use this if the accounts are missing — e.g. after restoring a backup. To pull older transactions, use Fetch more history.',
+              title: 'Rebuild this connection’s accounts from its saved credential (no re-linking), then sync. Use this if the accounts are missing — e.g. after restoring a backup.',
               onClick: () => refreshConnectionAccounts(cardMenu.connection.provider, cardMenu.connection),
             },
             {

@@ -141,10 +141,9 @@ export function useConnectionOperations({ onChanged } = {}) {
   }, [resyncConfirm, runAll])
 
   // Deepen one connection's history. `fullHistory` is what separates this from a routine top-up, which
-  // sends the same `days`: for a cursor provider it raises `days_requested` and the provider backfills
-  // older transactions through the same cursor, while a provider with no cursor reads it as "walk further
-  // back" rather than "fetch the recent window again". It is also the only pull permitted to widen the
-  // connection's coverage claim backward. A bank or plan may cap how far back it goes.
+  // sends the same `days`: the provider reads it as "walk further back" rather than "fetch the recent window
+  // again". Offered only where the provider can (`can_deepen_history`). A bank or plan may cap how far back
+  // it goes.
   const fetchMoreHistory = useCallback(async (provider, connection) => {
     if (fetchingHistoryConnId || refreshingConnId) return
     if (!(await ensureVault())) return

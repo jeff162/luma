@@ -120,13 +120,15 @@ from backend.db.epochs import RULE_REACH_EPOCH_KEY, bump_epoch
 # began, which a provider whose data changed mid-run is read again from. v119 adds `ingest_followup_owed`, the
 # checks an ingest owes the rows it brought, so one that fails is run again. v120 adds
 # `category_rule.trashed_series_json`, a trashed recurring rule's series, kept for restore. v121 moves deleted
-# categories that lost their group under Unassigned, and aligns leaf types with their groups' again.
+# categories that lost their group under Unassigned, and aligns leaf types with their groups' again. v122
+# adds `import_batch_sync_skip`, the skipped rows a sync card already counts, and cuts Plaid coverage back to
+# what each account received.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 121
+CURRENT_VERSION = 122
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports `db.database`
 # and so this module. It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the
@@ -3104,6 +3106,59 @@ def _repair_category_tree(conn):
     _normalize_leaf_category_type(conn)
 
 
+def _claim_only_received_history(conn):
+    """Cut a Plaid account's coverage back to the oldest transaction received for it. It recorded the depth
+    asked for, which a bank may not have supplied, and a file's rows from the unsupplied part were refused as
+    duplicates. An account that received nothing, or whose first import is unfinished, claims nothing: a later
+    sync makes the second one's claim."""
+    needed = {
+        "connection": {"provider", "initial_sync_complete"},
+        "connection_account": {"account_id", "coverage_start_date", "coverage_through_date"},
+        "import_batch": {"connection_id"},
+        "import_batch_duplicate": {"txn_payload_json"},
+        "txn": {"account_id", "date", "import_batch_id"},
+    }
+    for table, columns in needed.items():
+        if not columns <= {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            return
+    for row in conn.execute(
+        """
+        SELECT ca.rowid AS id, ca.coverage_start_date AS claimed, c.initial_sync_complete AS complete,
+               (SELECT MIN(received.date) FROM (
+                    SELECT t.date FROM txn t JOIN import_batch b ON b.id = t.import_batch_id
+                    WHERE  b.connection_id = c.id AND t.account_id = ca.account_id
+                    UNION ALL
+                    SELECT json_extract(d.txn_payload_json, '$.date')
+                    FROM   import_batch_duplicate d JOIN import_batch b ON b.id = d.batch_id
+                    WHERE  b.connection_id = c.id AND json_valid(d.txn_payload_json)
+                      AND  json_extract(d.txn_payload_json, '$.account_id') = ca.account_id
+               ) received) AS oldest
+        FROM   connection_account ca JOIN connection c ON c.id = ca.connection_id
+        WHERE  c.provider = 'plaid' AND ca.coverage_start_date IS NOT NULL
+        """
+    ).fetchall():
+        if not row["complete"] or not row["oldest"]:
+            conn.execute("UPDATE connection_account SET coverage_start_date = NULL, coverage_through_date = NULL "
+                         "WHERE rowid = ?", (row["id"],))
+        elif row["oldest"] > row["claimed"]:
+            conn.execute("UPDATE connection_account SET coverage_start_date = ? WHERE rowid = ?",
+                         (row["oldest"], row["id"]))
+
+
+@migration(122)
+def _add_sync_skips_and_cut_back_plaid_coverage(conn):
+    # Nothing to backfill in the table: the cards kept counts and not ids, so a row skipped before this is
+    # counted once more if a sync receives it again, and never after that.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS import_batch_sync_skip (
+            batch_id                TEXT NOT NULL REFERENCES import_batch(id) ON DELETE CASCADE,
+            external_transaction_id TEXT NOT NULL,
+            PRIMARY KEY (batch_id, external_transaction_id)
+        )
+    """)
+    _claim_only_received_history(conn)
+
+
 def get_db_version(conn) -> int:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS db_meta (
@@ -3161,6 +3216,7 @@ POST_RESTORE_DATA_INIT = {
     111: _classify_series_names,
     115: _list_garbled_copies,
     121: _repair_category_tree,
+    122: _claim_only_received_history,
 }
 
 # Every other migration that changes rows, with why a restored older backup does not need the change made to

@@ -77,6 +77,7 @@ otherwise learn by branching on `provider`:
 | `connect_spec` | How the frontend collects the connect payload — `None` for a Link-style widget, otherwise a generic token form, so the UI never branches on provider name. |
 | `connect_noun` | What one connect action adds, as a noun for the connect button (Plaid: `"Institution"` → "+ Connect Institution"). `None` where a single connect covers a set no noun describes — a SimpleFIN token claims a bridge that may span several banks — and the button reads "+ Connect". Never `"Account"`: that means a ledger account everywhere else in the app. |
 | `max_history_days` | The provider's own cap on history depth, where it publishes one. |
+| `can_deepen_history` | Whether an existing connection can be asked for older history than it was created with. `False` where the depth is fixed as the user links the bank: *Fetch more history* is not offered, and the depth chosen goes into `create_link_token`. |
 | `has_cursor` | Whether there is a change feed. `False` means every pull is a date range and a routine sync must choose a look-back window. |
 | `revokes_on_disconnect` | Whether `remove()` actually invalidates the credential upstream. `False` changes what the disconnect confirmation must tell the user. |
 | `credential_needs_app_secret` | Whether a connection's credential is usable only together with the app-level secret. `True` means deleting the old app secret at the provider stops a copied database from reaching it, while each credential stays valid with the new secret, so a vault reset after an exposure leaves those connections connected instead of revoking them. Decide it from the provider's documentation on what each request must carry. |
@@ -663,11 +664,11 @@ Note that a **card's** date span is not a coverage claim: a delta card can span 
 three rows that happened to arrive. Coverage lives on `connection_account`.
 
 **"Reports no per-account coverage" and "reports none this time" are different claims**, and collapsing
-them over-claims. An adapter that does not track coverage per account (a cursor provider) licenses the sync
-layer to record the depth it *requested*; an adapter that does track it, reporting an empty set, is saying
-this pull reached nothing new — which licenses recording nothing. A walking provider reports exactly the
-empty set once every account's history is complete, so reading the two as one makes "Fetch more history" on
-a finished connection claim the full requested depth for accounts nothing fetched. The signal is therefore
+them loses a claim or makes a false one. For an adapter that does not track coverage per account (a cursor
+provider), the sync layer reads the claim from the rows each account received, once the history is complete.
+The depth requested is never the claim, because a bank may supply less. An adapter that does track it, reporting
+an empty set, means this pull reached nothing new, so nothing is recorded. A walking provider reports exactly the
+empty set once every account's history is complete. The signal is therefore
 the *presence* of `account_coverage`, never its truthiness.
 
 ## Reporting what was refused

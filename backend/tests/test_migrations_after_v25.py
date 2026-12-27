@@ -311,6 +311,46 @@ class ParentlessDeletedCategoryTests(MigrationCase):
         })
 
 
+class PlaidCoverageCutBackTests(MigrationCase):
+    """v122 cuts a Plaid claim, which recorded the depth asked for, back to what each account received."""
+
+    def test_each_claim_starts_at_the_oldest_row_received(self):
+        self._database_at(121, """
+            CREATE TABLE connection (id TEXT PRIMARY KEY, provider TEXT, initial_sync_complete INTEGER);
+            CREATE TABLE connection_account (connection_id TEXT, external_account_id TEXT, account_id TEXT,
+                coverage_start_date TEXT, coverage_through_date TEXT,
+                PRIMARY KEY (connection_id, external_account_id));
+            CREATE TABLE import_batch (id TEXT PRIMARY KEY, connection_id TEXT);
+            CREATE TABLE import_batch_duplicate (batch_id TEXT, row_number INTEGER, txn_payload_json TEXT);
+            CREATE TABLE txn (id TEXT PRIMARY KEY, account_id TEXT, date TEXT, import_batch_id TEXT);
+            INSERT INTO connection VALUES ('p', 'plaid', 1), ('q', 'plaid', 0), ('s', 'simplefin', 1);
+            INSERT INTO connection_account VALUES
+                ('p', 'short',    'a1', '2024-01-01', '2026-01-01'),
+                ('p', 'refused',  'a2', '2024-01-01', '2026-01-01'),
+                ('p', 'narrower', 'a3', '2025-12-01', '2026-01-01'),
+                ('p', 'empty',    'a4', '2024-01-01', '2026-01-01'),
+                ('q', 'partial',  'a5', '2024-01-01', '2026-01-01'),
+                ('s', 'walked',   'a6', '2024-01-01', '2026-01-01');
+            INSERT INTO import_batch VALUES ('bp', 'p'), ('bq', 'q'), ('bs', 's'), ('file', NULL);
+            INSERT INTO txn VALUES
+                ('1', 'a1', '2025-10-05', 'bp'), ('2', 'a1', '2024-02-01', 'file'),
+                ('3', 'a2', '2025-11-01', 'bp'), ('4', 'a3', '2025-10-01', 'bp'),
+                ('5', 'a5', '2025-12-01', 'bq'), ('6', 'a6', '2025-12-01', 'bs');
+            INSERT INTO import_batch_duplicate VALUES
+                ('bp', 1, '{"account_id": "a2", "date": "2025-09-01"}');
+        """)
+        self._upgrade()
+        self.assertEqual({r["external_account_id"]: (r["coverage_start_date"], r["coverage_through_date"])
+                          for r in self.conn.execute("SELECT * FROM connection_account")}, {
+            "short": ("2025-10-05", "2026-01-01"),  # the file's older row is not the connection's
+            "refused": ("2025-09-01", "2026-01-01"),
+            "narrower": ("2025-12-01", "2026-01-01"),
+            "empty": (None, None),
+            "partial": (None, None),
+            "walked": ("2024-01-01", "2026-01-01"),
+        })
+
+
 class RestoredWatchFolderMarkTests(MigrationCase):
     """v95 marks the folders an earlier restore from another system switched off, whose only record was
     the notice beside them, so they get the decision a restore now asks for."""

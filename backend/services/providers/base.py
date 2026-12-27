@@ -139,6 +139,11 @@ class ProviderAdapter(ABC):
     # None means unbounded as far as the API is concerned — the adapter's own fetch decides where to stop.
     max_history_days: int | None = None
 
+    # Whether an existing connection can be asked for older history than it was created with. False where the
+    # depth is fixed when the user links the bank: *Fetch more history* is not offered, and the chosen depth
+    # goes into `create_link_token`.
+    can_deepen_history: bool = True
+
     # Whether the provider has a change feed. False means every pull is a date range, so a routine sync has
     # to choose a look-back window instead of asking "what changed since the checkpoint".
     has_cursor: bool = False
@@ -204,17 +209,18 @@ class ProviderAdapter(ABC):
 
     # How far back a *routine* (non-backfill) sync reaches on a provider with no cursor that rides the default
     # range pull below. An adapter that keeps its own watermark (SimpleFIN) decides its own reach and ignores
-    # it. Deliberately not applied to a cursor provider: for Plaid `days_requested` sets the window the item
-    # *maintains*, so sending a small number on a routine sync would discard history rather than merely
-    # fetch less of it.
+    # it. Not applied to a cursor provider, whose feed says what is new.
     routine_lookback_days: int = 30
 
     @abstractmethod
     def connect(self, app_config: dict, payload: dict) -> dict: ...
 
     def create_link_token(self, app_config: dict, user_id: str = "local-user",
-                          access_token: str | None = None) -> str:
+                          access_token: str | None = None, days_requested: int | None = None) -> str:
         """Link-style providers only — see the module docstring.
+
+        `days_requested` is how much history the new connection should receive, for a provider that fixes it
+        here (`can_deepen_history = False`). It has no meaning in update mode.
 
         `access_token` asks for an **update-mode** token: re-authorize the Item this credential already
         names, rather than authorizing a new one. That is what `stable_external_id = True` depends on —
@@ -392,7 +398,7 @@ class ProviderAdapter(ABC):
         Reporting per account rather than per connection is not tidiness. One figure applied to every
         account over-claims the moment a pull covers some of them and not others, and an overstated coverage
         claim makes duplicate detection **reject genuine transactions** that fall in a range nothing ever
-        fetched (`docs/data-model.md` → "coverage has two shapes"). The dangerous direction is always the
+        fetched (`docs/data-model.md` → *History and coverage*). The dangerous direction is always the
         optimistic one.
 
         The default below is the **range pull** every non-cursor provider rides: fetch a window and present it
