@@ -53,12 +53,13 @@ Not urgent: nothing is wrong in the data, and the withholding already stops the 
 
 A scan follows every write that changes what detection reads (`owe_recurring_rescan`;
 `data-model.md` → *When a scan runs*), in the request after the write commits, so its cost grows with the
-ledger rather than with the edit. A scoped scan (`payee_keys`) still reads and normalizes every
+activity in the window rather than with the edit. A scoped scan (`payee_keys`) still reads and normalizes every
 money-movement row in the window: transfer pairing needs all of them, and a payee's rows cannot be
 selected in SQL because the key is derived in Python from the row's names.
 
-On a copy of a real ledger (about 19,000 transactions, 6,400 in the window), a scoped scan for one payee
-takes about 62 ms and a full scan about 130 ms. Reading and normalizing the window is roughly half the
+On a copy of a real ledger (about 22,000 transactions, 6,600 in the window), a scoped scan for one payee
+takes about 70 ms and a full scan about 180 ms. With ten times the history and the same window, they take
+80 ms and 190 ms. Reading and normalizing the window is roughly half the
 scoped cost; re-pairing the money movements once per transfer series is most of the rest.
 
 **The fix is storing the key.** `payee_key` on `txn`, with an index, turns the payee read into a lookup.

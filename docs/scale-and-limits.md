@@ -113,8 +113,8 @@ a copy of a real ledger of about 20,000 transactions, and for a copy with ten ti
 | Dashboard trends and category usage | 35 ms each | 230 ms each | The answer changes with most edits. | Revisit at a few hundred milliseconds on a real ledger. |
 | Reconciliation counts, on the first Tasks read after an amount edit | 0.9 s | 3.8 s | Cached until a write changes something the reports read, which categorizing, notes and marking reviewed do not. | Start with the Amazon reports, the largest part. |
 | Balance history (`services/balance_totals.py`) | 40 ms | 250–400 ms | Cached, so it is read once per change to a balance or an amount. | Store a checkpoint for the history flag, or roll up closed months. |
-| Full recurring scan | 250 ms | 370–550 ms | It runs about once a day and reads only recent activity. | |
-| Recurring rescan of one payee, after an edit | 62 ms | not measured | It reads all recent activity, because a payee's rows cannot be selected in SQL. Not noticeable yet. | Store the payee key on `txn`, with an index. |
+| Full recurring scan | 180 ms | 190 ms | It runs about once a day and reads only recent activity. | |
+| Recurring rescan of one payee, after an edit | 70 ms | 80 ms | It reads all recent activity, because a payee's rows cannot be selected in SQL. Not noticeable yet. | Store the payee key on `txn`, with an index. |
 | Filling every derived cache after a start | 1.5 s | 13 s | It runs in the background, and nothing waits for it unless it needs the same cache. | |
 | Whole-ledger duplicate scan | 0.8 s | 6 s | It runs only after a release changes the matcher. A merge or an account mapping runs it over one group. | |
 | Wallet pairing, after an import or a sync | 50 ms | 0.6 s | It follows the wallets' rows and the rows that name a wallet. | |
@@ -123,7 +123,8 @@ a copy of a real ledger of about 20,000 transactions, and for a copy with ten ti
 
 What runs most often stays cheap at any size: asking whether the background catch-up has anything to do
 takes about a millisecond, and the duplicate sweep looks only at the rows that arrived. The recurring rescan
-is the exception.
+reads all recent activity whatever was touched, so its cost follows how busy the ledger is and not how long its
+history is.
 
 ## The Tasks list is recomputed on every mutation
 
