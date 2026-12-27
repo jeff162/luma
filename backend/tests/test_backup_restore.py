@@ -1666,6 +1666,33 @@ class BackupArchiveTests(BackupFixtureTestCase):
             ))
         self.assertEqual(self._counts(tables), before)
 
+    def test_a_legacy_backup_is_refused_when_the_ledger_was_not_chosen(self):
+        self._seed_complete()
+        with self._use_db_path():
+            with get_db() as conn:
+                payload = build_backup_data(conn)
+        payload["version"] = 9
+        payload.pop(CONTENT_HASH_FIELD, None)
+        bare = json.dumps(_stamp_content_hash(payload)).encode()
+        zipped = _zip_json_bytes("luma_backup.json", _stamp_content_hash(payload))
+        with self._use_db_path():
+            with get_db() as conn:
+                conn.execute("DELETE FROM txn")
+        tables = self._user_data_tables()
+        before = self._counts(tables)
+
+        for name, content in (("luma_backup.json", bare), ("luma_backup.zip", zipped)):
+            with self.subTest(name), self._use_db_path():
+                with self.assertRaises(HTTPException) as caught:
+                    asyncio.new_event_loop().run_until_complete(restore_backup_file(
+                        request=UPLOAD_REQUEST, file=self._upload(content, name),
+                        private_key_file=None, private_key_passphrase=None, force=True,
+                        include_data=False,
+                    ))
+                self.assertEqual(caught.exception.status_code, 400)
+                self.assertIn("Nothing was chosen", caught.exception.detail)
+            self.assertEqual(self._counts(tables), before)
+
     def test_inspect_reports_the_archive_version_and_encryption(self):
         self._seed_complete()
         with self._use_db_path():

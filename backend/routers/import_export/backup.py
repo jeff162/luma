@@ -8,22 +8,13 @@ This module covers the "data leaves the app" / "data comes back in" concerns tha
 independent of the import-run workflow:
 
 - **CSV export** (`/transactions.csv`) — a filtered, flattened dump of the ledger for spreadsheets.
-- **Backup/restore** (`/backup?scope=`, `/restore`, `/restore-file`) — three backups named by what they
-  protect: the financial data, the accounts (`services/accounts_backup.py`: identities, the perimeter,
-  backup keys, and the data-source credentials as ciphertext with the vault that opens them), and both in
-  one file. The financial data is everything in the data DB except credentials, and round-trips it: owners,
-  accounts, categories, rules, import profiles/batches/history, transactions,
-  the whole tag system (`tag` + every attachment: `txn_tag`/`category_tag`/`account_tag`/`rule_tag`),
-  the account-pair distinct assertions, recurring series (`recurring_series` + the `txn` membership
-  link), and UI/layout preferences (`ui_preference`). Restore wipes and rebuilds inside one
-  transaction with foreign-key checks deferred, repairing dangling references at the end. The payload
-  is stamped with the source `instance_id` + `access_mode`; restore's compatibility guard uses these
-  to refuse a silent cross-system/cross-mode wipe (409 unless `force`) while still allowing an empty
-  target or a same-instance self-restore. Every restore of the financial data gives the target a new
-  `instance_id`, so a backup made before it reads as another system's. (Payload is version 10; versions 7-9 are still accepted,
-  with their pre-rename columns translated on restore — v7's account columns
-  `plaid_account_id`/`plaid_item_id` to the 6b-3 shape, and pre-v9's `plaid_transaction_id` to
-  `external_transaction_id`. Older versions are no longer accepted.)
+- **Backup/restore** (`/backup`, `/restore-file`, and `/restore` for a payload posted as JSON) — a backup is
+  always the whole data database and the accounts part (`services/accounts_backup.py`), and the restore
+  chooses which to put back. The ledger is wiped and rebuilt inside one transaction, with foreign-key
+  checks deferred and broken references repaired at the end; the attached documents follow, outside it. A
+  compatibility guard refuses to replace another system's data without an explicit confirmation. Files in
+  every version of `RESTORABLE_PAYLOAD_VERSIONS` are accepted, with the columns renamed since translated.
+  What a restore promises is in `docs/data-model.md` → *Backups*.
 - **Standalone credentials restore** (`/restore/credentials`, `/restore/credentials-file`) — for files of
   the credentials backup that preceded the accounts part. It is no longer written.
 
@@ -2496,7 +2487,7 @@ def restore_from_archive(zf, force: bool = False, artifact_path: Optional[str] =
     restores_data = include_data
     restores_accounts = include_accounts and kind == BACKUP_KIND_FULL
     if not (restores_data or restores_accounts):
-        raise HTTPException(status_code=400, detail="Nothing was chosen that this backup holds.")
+        raise _nothing_chosen()
     backup_version = meta.get("version")
     if restores_data and backup_version not in RESTORABLE_PAYLOAD_VERSIONS:
         raise HTTPException(status_code=400, detail="Unrecognized or unsupported backup version")
@@ -2826,10 +2817,22 @@ def _restore_from_zip(zf, force: bool, artifact_path: Optional[str] = None, sour
                       **accounts_options) -> dict:
     """Restore an opened backup zip, whichever generation it is: version 10 streams from its members,
     older versions are a single JSON object that has to be read whole. `accounts_options` are
-    `restore_from_archive`'s, and mean nothing to the older versions, which never carried accounts."""
+    `restore_from_archive`'s; the older versions hold only the ledger, so all that applies to them is
+    whether it was chosen."""
     if META_MEMBER in set(zf.namelist()):
         return restore_from_archive(zf, force, artifact_path=artifact_path, source=source, **accounts_options)
+    _require_ledger_chosen(accounts_options)
     return restore_payload(_read_single_json_member(zf), force, source)
+
+
+def _require_ledger_chosen(accounts_options: dict) -> None:
+    """Refuse a single-JSON backup when the ledger, which is all it holds, was not chosen."""
+    if not accounts_options.get("include_data", True):
+        raise _nothing_chosen()
+
+
+def _nothing_chosen() -> HTTPException:
+    return HTTPException(status_code=400, detail="Nothing was chosen that this backup holds.")
 
 
 def _single_json_member_name(zf) -> str:
@@ -3308,6 +3311,7 @@ def _restore_staged_file(staged, staged_path, filename: str | None, force: bool,
     }
     staged.seek(0)
     if not zipfile.is_zipfile(staged):
+        _require_ledger_chosen(accounts_options)
         staged.seek(0)
         return restore_payload(_read_bare_json(staged), force, source)
     staged.seek(0)

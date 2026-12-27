@@ -396,10 +396,11 @@ def init_control_db():
 
             -- The workspace keys that stopped being this vault's, one row per slot seal that held one
             -- (`crypto_service.seal_digest`), and why: a reset after a `lost` or a `compromised`
-            -- passphrase, or a key `replaced` by rotation. A backup's credentials sealed under a key
-            -- retired for any reason but `lost` are not restored: they are exposed, or under a key someone
-            -- who should no longer read them knew. Kept in the control DB, outside what an accounts
-            -- restore replaces, since restoring an old file is exactly what this has to outlive.
+            -- passphrase, or a rotation, `replaced` to end someone's access or `routine`. A backup's
+            -- credentials under a key retired as untrusted (`crypto_service.UNTRUSTED_RETIREMENTS`) go back
+            -- only when the restorer confirms it: they are exposed, or someone who should no longer read them
+            -- knew the key. Kept in the control DB, outside what an accounts restore replaces, since restoring
+            -- an old file is exactly what this has to outlive.
             CREATE TABLE IF NOT EXISTS retired_vault_key (
                 seal_digest TEXT PRIMARY KEY,
                 reason      TEXT NOT NULL,

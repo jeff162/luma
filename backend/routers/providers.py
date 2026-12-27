@@ -550,12 +550,11 @@ def _revoke_for_disconnect(request: Request, provider: str, row, user) -> tuple:
 @router.post("/{provider}/refresh-accounts")
 def refresh_accounts(provider: str, body: RefreshAccountsRequest, request: Request):
     # Rebuild the local account rows for an existing connection from its still-valid credential — no
-    # re-linking, no token churn. The recovery path when a backup restore rolls back the ledger (account
-    # rows included) but leaves the live connection intact (connections are credential data the restore
-    # never carries — see import_export/backup.py), leaving a connection whose accounts are gone and whose
-    # sync therefore skips every fetched transaction for lack of a matching account. Needs the vault
-    # unlocked to decrypt the credential; not admin-gated (symmetric with connect/sync/disconnect). Never
-    # revokes anything. The caller then backfills history via POST /sync?connection_id=…&days=0.
+    # re-linking, no token churn. The recovery path when a restore of the ledger alone leaves a connection
+    # the backup does not name: it keeps its credential, but its accounts went with the old ledger
+    # (`_restore_connections` in import_export/backup.py), so a sync would skip every fetched transaction
+    # for lack of a matching account. Needs the vault unlocked to decrypt the credential; not admin-gated
+    # (symmetric with connect/sync/disconnect). Never revokes anything. The caller then backfills history via POST /sync?connection_id=…&days=0.
     _validate_provider(provider)
     user = request.state.user
     with get_db() as conn:
