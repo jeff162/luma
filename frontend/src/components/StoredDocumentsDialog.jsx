@@ -3,11 +3,17 @@
 
 import { useState } from 'react'
 import { api } from '../lib/api.js'
+import { useUserPreference } from '../lib/UserPreferencesContext.jsx'
 import FeatureExplainer from '../help/FeatureExplainer.jsx'
 import DocumentAttachTarget from './DocumentAttachTarget.jsx'
 import DocumentList from './DocumentList.jsx'
-import { Button } from './ui.jsx'
+import { Button, SegmentedToggle } from './ui.jsx'
 import FloatingDialog from './FloatingDialog.jsx'
+
+const SORT_OPTIONS = [
+  { value: 'newest', label: 'Newest first' },
+  { value: 'oldest', label: 'Oldest first' },
+]
 
 /*
  * The stored documents: paperwork kept before the transaction it belongs to has arrived.
@@ -24,6 +30,9 @@ import FloatingDialog from './FloatingDialog.jsx'
  */
 export default function StoredDocumentsDialog({ documents, reload, onClose }) {
   const [renameId, setRenameId] = useState(null)
+  const [sortOrder, setSortOrder] = useUserPreference('ui.storedDocuments.sort', 'newest')
+  // The store lists them newest first.
+  const listed = sortOrder === 'oldest' ? [...(documents || [])].reverse() : (documents || [])
 
   return (
     // Floating, so a document can be compared with the ledger while it waits for its transaction.
@@ -36,7 +45,12 @@ export default function StoredDocumentsDialog({ documents, reload, onClose }) {
       width={640}
       actions={<Button onClick={onClose}>Close</Button>}
     >
-      <DocumentList documents={documents || []} onChange={reload} renameId={renameId} showAdded />
+      {listed.length > 1 ? (
+        <div>
+          <SegmentedToggle size="compact" ariaLabel="Sort order" value={sortOrder} onChange={setSortOrder} options={SORT_OPTIONS} />
+        </div>
+      ) : null}
+      <DocumentList documents={listed} onChange={reload} renameId={renameId} showAdded />
       {documents?.length === 0 ? (
         <div style={{ fontSize: 13, color: 'var(--muted)' }}>No stored documents.</div>
       ) : null}

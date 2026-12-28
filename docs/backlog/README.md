@@ -108,11 +108,9 @@ one file, not scan a monolith for the paragraph that applies.
 ## Code health
 
 - [Periodic code-health audits](code-health-audits.md) — duplicated code (two passes on each side), docs
-  checked against code (every topic doc once; next, a second pass on
-  `scale-and-limits.md`), and work recomputed on every request at a cost that grows with the ledger (page loads,
+  checked against code (every topic doc once and the four reference docs twice; next, whichever doc's
+  subject has changed most), and work recomputed on every request at a cost that grows with the ledger (page loads,
   `/tasks`, the background catch-up and the passes after an import or a sync done; next scope not chosen).
-- [Small UI cleanups to batch](cleanup-pass.md) — the import card's rejected count, button labels that
-  flash for an instant, and dates in the Stored documents dialog.
 - [Screens that refresh themselves when the data they show changes](query-cache-invalidation.md) —
   replaces a hand-written refresh list. Maybe never needed.
 - [Lint on ESLint 10](eslint-10.md) — parked until eslint-plugin-react and eslint-plugin-jsx-a11y release
