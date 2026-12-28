@@ -166,6 +166,8 @@ The docs record the intended system, so they may lead the code: an accepted desi
 
 A reference doc describes the system as designed and the reason for each design choice. It says what matters beyond the code that carries it out: a goal, a decision, a contract or invariant, or how several systems are organized. What one module does and why belongs in that module's comments. **It does not record what was considered and rejected** — not inline, and not in a section of its own — because such an entry is rarely in front of anyone when it would help, the few useful ones are buried by the rest, and git history keeps them all. **The exception is a policy choice that reasonable people would make differently**, where the options and the case for each are what a later reversal starts from (`docs/collaboration-notes.md` → *Working on the Code*; *Rules and hand edits* in `data-model.md` is the model). Otherwise, state the reason beside the design ("the epochs are moved by triggers because the writes that move them are scattered"), and where code would look wrong without the explanation, put a comment at that site.
 
+Before reviewing or cleaning up a reference doc, read `docs/reviewing-a-reference-doc.md`: the questions that decide what stays, and the steps, each of which waits for a go.
+
 Two kinds of fact still need a home, and where they go depends on which of two shapes the doc is.
 
 **A topic doc answers one question** (`security-model.md`, `operations.md`, `releasing.md`, `building-a-connector.md`, `scale-and-limits.md`). It ends with both sections below.

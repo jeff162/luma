@@ -16,7 +16,7 @@ Three passes to repeat every so often. None changes what users see:
 | Audit | Next scope |
 | --- | --- |
 | [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | each side has had two passes; next, whichever has changed more since |
-| [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on each reference doc once it has had its [documentation review](documentation-review.md), so no claim is checked that the review would cut; `architecture.md` is ready for it, scoped under [The second pass on `architecture.md`](#the-second-pass-on-architecturemd), and so is `scale-and-limits.md` |
+| [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on the four reference docs, whose [documentation review](../reviewing-a-reference-doc.md) is done, so no claim is checked that the review would cut; the one on `architecture.md` is scoped under [The second pass on `architecture.md`](#the-second-pass-on-architecturemd) |
 | [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | the page-load reads, `/tasks`, the background catch-up and the passes after an import or a sync are done, and so is the Balances frame, whose history is cached; their verdicts are in `scale-and-limits.md`, and the next scope is not chosen yet |
 
 Verify each change with `cd frontend && npm run lint` and `npm run build`, plus
@@ -114,7 +114,7 @@ nothing to notice it.
 
 **Only a statement of intent is checked.** A doc earns its text with the goal, a concern, a decision about
 behavior, a contract or invariant, or a design pattern and why it helps
-([`documentation-review.md`](documentation-review.md)).
+([`reviewing-a-reference-doc.md`](../reviewing-a-reference-doc.md)).
 A passage that only retells the code (names walked through in order, column lists, counts, thresholds,
 which stage does a step) is not checked: it is cut, or moved to a comment at the code site once the code
 and its callers are confirmed to agree with it.

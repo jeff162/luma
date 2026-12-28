@@ -27,6 +27,14 @@ index in [`backlog/README.md`](backlog/README.md).
 - [Naming And Brand Hygiene](collaboration-notes.md#naming-and-brand-hygiene)
 - [What belongs here](collaboration-notes.md#what-belongs-here)
 
+### [Reviewing a Reference Doc](reviewing-a-reference-doc.md)
+
+- [What a reference doc is for](reviewing-a-reference-doc.md#what-a-reference-doc-is-for)
+- [The questions](reviewing-a-reference-doc.md#the-questions)
+- [Coverage](reviewing-a-reference-doc.md#coverage)
+- [Wording](reviewing-a-reference-doc.md#wording)
+- [Method](reviewing-a-reference-doc.md#method)
+
 ## Changing the code
 
 ### [Architecture](architecture.md)

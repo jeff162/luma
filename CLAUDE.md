@@ -51,6 +51,7 @@ branch state from the injected snapshot.
 - `docs/agent-profile.md` — distilled cross-session agent habits & operational footguns
   (the shared replacement for private agent memory: collaboration defaults, investigation,
   verification)
+- `docs/reviewing-a-reference-doc.md` — the questions and steps for reviewing or cleaning up a reference doc
 - `docs/transient-failures.md` — the register of intermittent test failures that are instrumented but
   not yet understood; **check it before concluding anything about a red run**, since these fire in
   several different specs and the failing test's name does not identify which one it is
