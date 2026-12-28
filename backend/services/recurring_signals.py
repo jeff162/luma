@@ -250,7 +250,7 @@ def _load_accepted_amounts(conn: sqlite3.Connection) -> dict[str, list[float]]:
         """
         SELECT t.recurring_series_id AS series_id, t.amount
         FROM   recurring_signal_dismissal d
-        JOIN   txn t ON d.signal_key = 'price_change:' || t.id
+        JOIN   txn t ON t.id = substr(d.signal_key, length('price_change:') + 1)
         WHERE  d.kind = 'price_change'
           AND  d.one_off = 0
           AND  t.recurring_series_id IS NOT NULL
@@ -281,7 +281,7 @@ def _load_one_off_charges(conn: sqlite3.Connection) -> set[str]:
             """
             SELECT t.id
             FROM   recurring_signal_dismissal d
-            JOIN   txn t ON d.signal_key = 'price_change:' || t.id
+            JOIN   txn t ON t.id = substr(d.signal_key, length('price_change:') + 1)
             WHERE  d.kind = 'price_change' AND d.one_off = 1
             """
         ).fetchall()

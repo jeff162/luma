@@ -9,10 +9,14 @@ poll did exactly that, unnoticed, until a stalled browser lane was profiled.
 
 So each request is run against the same ledger at two sizes and must issue the same number of queries at
 both. A failure names the request and both counts: the difference is the part that grows with the data.
+
+One query can grow too, by reading the whole ledger for a few rows of it, and the count cannot show that. So
+the Tasks poll's statements are also checked for a full read of `txn`.
 """
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 import unittest
@@ -35,14 +39,16 @@ _REQUESTS = ("/api/tasks", "/api/transactions?limit=200&offset=0", "/api/recurri
 
 @contextmanager
 def _counting_queries(data_path):
-    """Counts every statement run against the data database, on whichever thread runs it."""
-    counted = [0]
+    """Counts every statement run against the data database, on whichever thread runs it, and keeps each
+    with its values filled in."""
+    counted = [0, []]
     lock = threading.Lock()
     connect = sqlite3.connect
 
-    def count(_statement):
+    def count(statement):
         with lock:
             counted[0] += 1
+            counted[1].append(statement)
 
     def counting_connect(path, *args, **kwargs):
         conn = connect(path, *args, **kwargs)
@@ -132,6 +138,35 @@ class QueryBudgetTests(unittest.TestCase):
                     f"{request} issued {small[request]} queries on the small ledger and {large[request]} on one "
                     "ten times larger — something in it runs a query per item",
                 )
+
+    def test_the_tasks_poll_never_reads_the_whole_ledger(self):
+        with api_client() as (client, data_path):
+            _seed(data_path, 20)
+            database.refresh_planner_statistics(data_path, reason="test")
+            client.get("/api/tasks")  # fills the caches, which may read everything
+            with _counting_queries(data_path) as counted:
+                self.assertEqual(client.get("/api/tasks").status_code, 200)
+            conn = sqlite3.connect(data_path)
+            try:
+                partial = {name for name, sql in conn.execute(
+                    "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'txn'")
+                    if sql and " WHERE " in sql.upper()}
+                full_reads = []
+                for statement in dict.fromkeys(counted[1]):
+                    # `txn` under each alias this statement gives it; a plan line names the alias.
+                    names = {alias or "txn" for alias in re.findall(
+                        r"\b(?:FROM|JOIN)\s+txn\b(?:\s+(?!WHERE\b|ON\b|JOIN\b|LEFT\b|ORDER\b|GROUP\b)(\w+))?",
+                        statement, re.I)}
+                    if not names:
+                        continue
+                    for step in conn.execute("EXPLAIN QUERY PLAN " + statement):
+                        scan = re.match(r"SCAN (\w+)(?: USING (?:COVERING )?INDEX (\w+))?", step[3])
+                        # A partial index holds only the rows its condition admits.
+                        if scan and scan[1] in names and scan[2] not in partial:
+                            full_reads.append(f"{step[3]}: {' '.join(statement.split())[:160]}")
+            finally:
+                conn.close()
+        self.assertEqual(full_reads, [], "these Tasks statements read every transaction")
 
 
 if __name__ == "__main__":

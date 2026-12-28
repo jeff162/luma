@@ -6,6 +6,7 @@ matching, plus the bare-year addition.
 
 from __future__ import annotations
 
+import sqlite3
 import unittest
 
 from backend.routers.transactions import (
@@ -107,17 +108,30 @@ class QuickFilterParsingTests(unittest.TestCase):
 
     def test_bare_year_builds_date_year_clause(self):
         clause, params = _build_quick_filter_clause("2023")
-        self.assertIn("t.date LIKE ?", clause)
-        self.assertIn("2023-%", params)   # year jump
+        self.assertIn("t.date >= ?", clause)
+        self.assertIn("2023-", params)    # year jump
         self.assertIn(202300, params)      # also ORs the amount match ($2,023.00–$2,023.99)
         self.assertIn(202399, params)
 
     def test_field_prefix_restricts(self):
         # date:2023 restricts to the date-year clause only — no merchant/amount OR.
         clause, params = _build_quick_filter_clause("date:2023")
-        self.assertIn("t.date LIKE ?", clause)
-        self.assertIn("2023-%", params)
         self.assertNotIn("display_name", clause)
+        self.assertEqual(self._dates_matching(clause, params), ["2023-01-01", "2023-12-01", "2023-12-31"])
+
+    def test_a_year_and_month_match_that_month_alone(self):
+        self.assertEqual(self._dates_matching(*_build_quick_filter_clause("date:2023-12")),
+                         ["2023-12-01", "2023-12-31"])
+
+    def _dates_matching(self, clause, params):
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute("CREATE TABLE txn (date TEXT)")
+            conn.executemany("INSERT INTO txn VALUES (?)", [(d,) for d in (
+                "2022-12-31", "2023-01-01", "2023-12-01", "2023-12-31", "2024-01-01")])
+            return [r[0] for r in conn.execute(f"SELECT t.date FROM txn t WHERE {clause} ORDER BY t.date", params)]
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

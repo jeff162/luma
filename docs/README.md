@@ -177,7 +177,7 @@ index in [`backlog/README.md`](backlog/README.md).
 
 - [Three independent bounds, and the rule they share](scale-and-limits.md#three-independent-bounds-and-the-rule-they-share)
 - [Fetch limits, and the caps that remain on purpose](scale-and-limits.md#fetch-limits-and-the-caps-that-remain-on-purpose)
-- [Render windowing: the one list left unwindowed](scale-and-limits.md#render-windowing-the-one-list-left-unwindowed)
+- [Render windowing: the lists left unwindowed](scale-and-limits.md#render-windowing-the-lists-left-unwindowed)
 - [Import history: retention](scale-and-limits.md#import-history-retention)
 - [A watched folder is listed often and read rarely](scale-and-limits.md#a-watched-folder-is-listed-often-and-read-rarely)
 - [Bulk operations must not accumulate](scale-and-limits.md#bulk-operations-must-not-accumulate)

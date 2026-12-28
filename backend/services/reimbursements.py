@@ -1279,6 +1279,8 @@ def outstanding(conn: sqlite3.Connection) -> dict:
         return {"total": 0.0, "reimbursements": [], "loose": [], "reminder_days": days}
 
     leaf_places = ",".join("?" for _ in leaves)
+    # The two kinds of holder are looked up apart: as one OR over `txn` no index serves it, and the Tasks
+    # poll that runs this would read the whole ledger.
     holder_ids = [
         row["txn_id"]
         for row in conn.execute(
@@ -1286,11 +1288,10 @@ def outstanding(conn: sqlite3.Connection) -> dict:
             SELECT t.id AS txn_id
             FROM   txn t
             WHERE  t.trashed_at IS NULL
-              AND  (
-                     EXISTS (SELECT 1 FROM txn_split s
-                              WHERE s.txn_id = t.id AND s.category_id IN ({leaf_places}))
-                     OR (t.is_split = 0 AND t.category_id IN ({leaf_places}))
-                   )
+              AND  t.id IN (SELECT s.txn_id FROM txn_split s WHERE s.category_id IN ({leaf_places})
+                            UNION
+                            SELECT r.id FROM txn r WHERE r.is_split = 0 AND r.category_id IN ({leaf_places}))
+            ORDER  BY t.rowid
             """,
             [*leaves, *leaves],
         )

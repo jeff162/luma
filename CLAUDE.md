@@ -64,7 +64,7 @@ branch state from the injected snapshot.
   data lives & what is set only from the environment, restore as a destructive operation, diagnosing
   (building is `docs/releasing.md`)
 - `docs/scale-and-limits.md` — what breaks at volume: the caps that exist on purpose & what each
-  costs, the one list left unwindowed, import-history retention, why bulk operations must not
+  costs, the lists left unwindowed, import-history retention, why bulk operations must not
   accumulate
 - `docs/building-a-connector.md` — adding a data source (provider adapter or file importer):
   capability declarations & the traits that turned out to be Plaid-specific

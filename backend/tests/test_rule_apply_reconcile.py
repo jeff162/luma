@@ -16,8 +16,10 @@ import unittest
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
+from backend.routers import rules
 from backend.routers.rules import RulePreview, _apply_rule_to_existing, preview_rule
 from backend.services import txn_links
 from backend.services.excluded_categories import AMAZON_PURCHASE_SYSTEM_KEY, ensure_holding_category
@@ -200,6 +202,18 @@ class RuleApplyReconcileTests(unittest.TestCase):
         self.assertEqual(visible, [changes])
         self.assertEqual(set(affected), {changes, owned_by_hand, trashed})
         self.assertEqual((owner["category_source"], owner["category_overridden"]), ("rule", 0))
+
+    def test_a_broad_preview_counts_every_change_and_returns_the_newest(self):
+        account_id = self._account()
+        category_id = self._expense_leaf("Coffee")
+        txns = [self._txn(account_id=account_id, merchant=f"Blue Bottle {i}") for i in range(5)]
+        with self._use_db_path(), get_db() as conn:
+            for i, txn_id in enumerate(txns):
+                conn.execute("UPDATE txn SET date = ? WHERE id = ?", (f"2026-01-{i + 1:02d}", txn_id))
+        with self._use_db_path(), mock.patch.object(rules, "_RULE_MATCHES_ROW_LIMIT", 2):
+            preview = preview_rule(RulePreview(keyword="blue bottle", category_id=category_id))
+        self.assertEqual(preview["count"], 5)
+        self.assertEqual([t["id"] for t in preview["transactions"]], [txns[4], txns[3]])
 
     def test_no_apply_takes_a_row_a_feature_owns(self):
         # An excluded Amazon charge taken into the rule's category would count the spend twice, and a

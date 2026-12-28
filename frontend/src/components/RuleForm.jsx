@@ -1122,6 +1122,9 @@ const RuleForm = forwardRef(function RuleForm({
         <RulePreviewDialog
           transactions={changeTransactions}
           categories={categories}
+          subtitle={changeCount > changeTransactions.length
+            ? `${changeCount} transactions where applying this rule would make a change · showing the ${changeTransactions.length} most recent`
+            : undefined}
           onClose={() => setPreviewDetailOpen(false)}
           onChanged={() => setPreviewNonce(n => n + 1)}
           offerRules={false}

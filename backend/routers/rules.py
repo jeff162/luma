@@ -477,15 +477,17 @@ _RULE_PREVIEW_ROW_SQL = f"""
     ORDER BY t.date DESC
 """
 
-# Cap the rows a matches report returns (the true count is always reported separately) so a broad rule's
-# hover/report can't pull a multi-thousand-row payload; newest rows win via the query's ORDER BY.
+# Cap the rows a rule's matches report and the editor's preview return (the true count is always reported
+# separately) so a broad rule can't pull a multi-thousand-row payload, which the editor would ask for again
+# after each pause in typing; newest rows win via the query's ORDER BY.
 _RULE_MATCHES_ROW_LIMIT = 500
 
 
 @router.post("/preview")
 def preview_rule(body: RulePreview):
     """Return transactions that would actually change if this rule were applied, as the rule editor's
-    "apply to existing" does: full force (`_apply_rule_to_existing`)."""
+    "apply to existing" does: full force (`_apply_rule_to_existing`). Returns the true total `count` plus up
+    to `_RULE_MATCHES_ROW_LIMIT` of the newest of them."""
     keyword, match_expr = _resolve_matcher(body.clauses, body.alternatives, body.keyword)
     rule = {
         "keyword":     keyword,
@@ -515,13 +517,14 @@ def preview_rule(body: RulePreview):
                 _single_rule_effects(rule, _apply_protection(txn, held, full_force=True)),
                 rule_tag_ids, txn, {tag["id"] for tag in tag_map.get(txn["id"], [])})
         ]
-        if not rule_tag_ids and affected:
-            tag_map = get_visible_transaction_tag_map(conn, [t["id"] for t in affected])
-        for txn in affected:
+        shown = affected[:_RULE_MATCHES_ROW_LIMIT]
+        if not rule_tag_ids and shown:
+            tag_map = get_visible_transaction_tag_map(conn, [t["id"] for t in shown])
+        for txn in shown:
             txn.pop("effective_account_id", None)
             txn["tags"] = tag_map.get(txn["id"], [])
 
-    return {"count": len(affected), "transactions": affected}
+    return {"count": len(affected), "transactions": shown}
 
 
 # The rule checkup's endpoints. Registered ahead of every `/{rule_id}/…` route, because a router

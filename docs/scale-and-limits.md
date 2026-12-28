@@ -17,7 +17,7 @@ The mechanism behind each bound is owned elsewhere:
 
 - [Three independent bounds, and the rule they share](#three-independent-bounds-and-the-rule-they-share)
 - [Fetch limits, and the caps that remain on purpose](#fetch-limits-and-the-caps-that-remain-on-purpose)
-- [Render windowing: the one list left unwindowed](#render-windowing-the-one-list-left-unwindowed)
+- [Render windowing: the lists left unwindowed](#render-windowing-the-lists-left-unwindowed)
 - [Import history: retention](#import-history-retention)
 - [A watched folder is listed often and read rarely](#a-watched-folder-is-listed-often-and-read-rarely)
 - [Bulk operations must not accumulate](#bulk-operations-must-not-accumulate)
@@ -53,15 +53,21 @@ Each cap below truncates something on purpose.
 | --- | --- | --- |
 | Category detail drawer: the trend window `CategoryDetail` requests | With no date filter from the page, the drawer's *All time* range is that many months ending at the category's latest activity, and its footer count and total cover only that window. The transaction list pages the same window. | Someone reads *All time* as lifetime and is misled. Lifetime aggregates cost a full-history scan. |
 | The `months` ceiling on `monthly-by-group` | The Trends view reaches back no further than the ceiling. | A ledger outgrows the ceiling. |
-| The `months` ceiling on `monthly-trend` and `monthly-cash-flow` | It bounds only a trend requested without dates. | A view needs an undated trend longer than the ceiling. |
+| The `months` ceiling on `monthly-cash-flow` | The Cash flow view's trends reach back no further than the ceiling. | A ledger outgrows the ceiling. |
+| The `months` ceiling on `monthly-trend` | It bounds only a trend requested without dates. | A view needs an undated trend longer than the ceiling. |
+| A rule's matching transactions, and the rule editor's preview of what would change (`_RULE_MATCHES_ROW_LIMIT`) | A broad rule lists only its newest rows. The count is of all of them, and the dialog says the list is partial. | Someone needs to go through the older rows. Paginate. |
 | Money-movement Type preview: the limit `MoneyMovementTypeReportPanel` passes | An account with more rows of one type than the limit shows an undercount in the preview. The preview does not perform the recategorization. | It is reported. Paginate, or compute the affected and not-affected split on the server. |
 | Trash: the default `limit` of `list_trashed_transactions`, per section | A larger section lists only its most recently trashed rows. The heading states the whole count and the list says it is partial. | Low stakes. Paginate or add "load more". |
 
-## Render windowing: the one list left unwindowed
+## Render windowing: the lists left unwindowed
 
-Long lists render through `WindowedRows`, and a list that does not is capped or small. The exception is
-`ImportRuleSuggestionReview`, left unwindowed on purpose: it scrolls with the page, and windowing needs a
-bounded viewport to work from. Its header comment has the other reasons.
+Long lists render through `WindowedRows`, and a list that does not is capped or small. Two are left out on
+purpose:
+
+- **`ImportRuleSuggestionReview`** scrolls with the page, and windowing needs a bounded viewport to work
+  from. Its header comment has the other reasons.
+- **`EditedTransactionsWarning`**, the edited transactions an undo would delete, can run to hundreds of rows.
+  Each is three plain cells, shown once while the user confirms.
 
 ## Import history: retention
 
@@ -85,8 +91,9 @@ bounded viewport to work from. Its header comment has the other reasons.
 
 ## A watched folder is listed often and read rarely
 
-A scan opens only the files that changed since the last one (`routers/import_export/watch.py`). Two
-bounds apply beyond that module:
+A scan opens only the files that changed since the last one, and the ones waiting on something outside the
+file, such as a missing account or a permission, since fixing that leaves the file unchanged
+(`routers/import_export/watch.py`). Two bounds apply beyond that module:
 
 - **The nav badge and the Tasks list never touch the filesystem.** Both read the persisted count in
   `import_watch_file`, because a network share is slower and less predictable than the database and
@@ -98,7 +105,8 @@ bounds apply beyond that module:
 
 Backup export and restore stream in both directions, and neither holds rows as a list. The Python
 structure takes more memory than the serialized JSON and the zip together, so streaming only the output
-is not enough. The cost of getting it wrong is an operation that dies on a small machine.
+is not enough. The cost of getting it wrong is an operation that dies on a small machine. The exception is
+restoring a backup from before the archive format, which is one JSON object and is read whole.
 
 ## Work that grows with the ledger
 
@@ -135,9 +143,10 @@ ways, and a new one needs one of them:
 - **Cached against an epoch**, where the work is expensive and most edits do not change the answer, as
   with the reconciliation counts (`architecture.md` → *Data flow*).
 - **Windowed**, so the cost follows recent activity, as with the rule amount checks.
-- **Recomputed whole**, where the cost follows use of a feature and not the size of the ledger. The
-  recurring findings and reimbursement reminders take about 10 ms each. Caching them would gain nothing,
-  because most edits that prompt a check also change the data they read.
+- **Recomputed whole**, where the cost follows the rows the condition is about and not the size of the
+  ledger, as with the recurring findings, the reimbursement reminders and the uncategorized count. Caching
+  them would gain nothing, because most edits that prompt a check also change the data they read. An index has
+  to find those rows: `backend/tests/test_query_budget.py` fails when a check reads every transaction.
 
 Someone who does not use reimbursements pays only a few small lookups for them. Keep that property when
 extending the condition. The reminders also load completed reimbursements and drop them afterwards; if
@@ -223,11 +232,14 @@ another window to attach to it:
   does not.
 - **SQLite can read the whole ledger for a query that needs a few rows of it**, and nothing shows it on a
   small one. The forms that avoid it:
-  - Select an account group's rows by account ids bound as values, never by comparing a joined account's
-    root (`group_account_ids`, `services/account_groups.py`).
+  - Where the account group is what narrows a query, select its rows by account ids bound as values, never by
+    comparing a joined account's root (`group_account_ids`, `services/account_groups.py`). Comparing the root
+    is fine once an amount or a date has narrowed the rows. The transaction filters are the exception: they
+    are built without a connection, so they use a subquery (`group_accounts_sql`, which has what that costs).
   - Select a source's rows through its import batches with the join order fixed by `CROSS JOIN`
     (`oldest_held_pending_date`, `services/pending_supersession.py`).
-  - Select a month as a range of dates, never with `LIKE`, which no index on the column serves.
+  - Select a month or a year as a range of dates, never with `LIKE`, which no index on the column serves. A
+    quick filter for a date with no year ("9/29") matches every year, so it has no range and uses `LIKE`.
   - Keep the planner's statistics current and counted in full, since SQLite never gathers them itself and
     a sampled count misleads it (`refresh_planner_statistics`, `db/database.py`).
 - **A bound is safe only once what falls outside it is reachable.** Paging a list before its archive
@@ -235,9 +247,10 @@ another window to attach to it:
 - **Paging `GET /import-export/batches` breaks the callers that read it as an aggregate over all
   history.** Each would answer from the first page: the Connections tab's per-connection rollup, the
   import-storage dialog's per-source attribution, the rule-suggestions page's lookup of a batch and its
-  source's other batches, and the data-source manager's per-source totals and known template hashes. The
-  hash set guards against re-importing a file, so it would become wrong and not merely stale. Each needs
-  its own endpoint first.
+  source's other batches, the Import page's count of pending rule suggestions, and the data-source manager's
+  per-source totals and known template hashes. The hashes decide whether to warn that a sample file is not
+  one the source has imported, so a partial set would warn about files it has. Each needs its own endpoint
+  first.
 - **A backup saved as an ordinary download is held whole by the browser.** Where the browser has a save
   picker (Chromium, on localhost or HTTPS) the backup streams to disk. Elsewhere `downloadUrl`
   (`lib/api.js`) fetches it into memory first, so that an error stays in the app. That matters only once

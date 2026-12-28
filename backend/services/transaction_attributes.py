@@ -73,11 +73,11 @@ ATTRIBUTES: tuple[Attribute, ...] = (
         sql="t.category_id IS NULL",
         in_filter_bar=False,
         # A split row is categorized by its parts, so it is uncategorized when any part is. Keyed on
-        # whether parts exist, not on `is_split`, as the expansion seam is.
+        # whether parts exist, not on `is_split`, as the expansion seam is. An OR of two indexed lookups
+        # rather than a CASE, which would read the whole ledger for the count the Tasks poll makes.
         unexpanded_sql=(
-            "CASE WHEN EXISTS (SELECT 1 FROM txn_split s WHERE s.txn_id = t.id) "
-            "THEN EXISTS (SELECT 1 FROM txn_split s WHERE s.txn_id = t.id AND s.category_id IS NULL) "
-            "ELSE t.category_id IS NULL END"
+            "((t.category_id IS NULL AND NOT EXISTS (SELECT 1 FROM txn_split s WHERE s.txn_id = t.id)) "
+            "OR t.id IN (SELECT s.txn_id FROM txn_split s WHERE s.category_id IS NULL))"
         ),
     ),
     Attribute(

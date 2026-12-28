@@ -2673,10 +2673,11 @@ def reopen_suspect_pair(conn: sqlite3.Connection, txn_id_a: str, txn_id_b: str) 
     return {"reopened": True, "txn_id": flagged, "matched_txn_id": matched}
 
 
-def list_suspect_pair_distinct(conn: sqlite3.Connection, limit: int = 500) -> list[dict]:
+def list_suspect_pair_distinct(conn: sqlite3.Connection) -> list[dict]:
     """Every judged pair with enough of both rows to recognise it. For the management surface, which
     exists for the same reason the distinct-account one does: this is a durable decision the user cannot
-    otherwise see, and one they can only have made in passing."""
+    otherwise see, and one they can only have made in passing. Unlimited, since each was made by hand and the
+    screen offers no way to one left out."""
     rows = conn.execute(
         """
         SELECT p.txn_id_low, p.txn_id_high, p.flagged_txn_id, p.reason, p.asserted_at,
@@ -2692,9 +2693,7 @@ def list_suspect_pair_distinct(conn: sqlite3.Connection, limit: int = 500) -> li
         LEFT   JOIN account la ON la.id = lo.account_id
         LEFT   JOIN account ha ON ha.id = hi.account_id
         ORDER  BY p.asserted_at DESC
-        LIMIT  ?
-        """,
-        (limit,),
+        """
     ).fetchall()
     return [dict(r) for r in rows]
 

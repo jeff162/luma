@@ -197,6 +197,13 @@ def append_single_account_filter(clauses, params, *, account_id: Optional[str], 
             params.extend(membership[1])
 
 
+def _date_prefix_range(prefix: str) -> list[str]:
+    """The bounds, `>=` the first and `<` the second, of every date beginning with `prefix`: no index serves
+    `LIKE 'YYYY-MM%'` on a column that is not NOCASE, so that form reads the whole ledger unless another index
+    starts the query."""
+    return [prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)]
+
+
 def append_date_window(clauses, params, *, month, date_start, date_end):
     """The period a list or summary covers: an explicit range (either end may be open), else a `YYYY-MM`
     month, else all time."""
@@ -210,10 +217,8 @@ def append_date_window(clauses, params, *, month, date_start, date_end):
         clauses.append("t.date <= ?")
         params.append(date_end)
     elif month:
-        # Every date beginning with the month, as a range: no index serves `LIKE 'YYYY-MM%'` on a column
-        # that is not NOCASE, so that form reads the whole ledger unless another index starts the query.
         clauses.append("t.date >= ? AND t.date < ?")
-        params.extend([month, month[:-1] + chr(ord(month[-1]) + 1)])
+        params.extend(_date_prefix_range(month))
 
 
 # `require_all_tag_ids` is not a facet: it is an *AND* constraint ("has all of these") that applies
@@ -330,12 +335,12 @@ def _build_quick_filter_clause(value: str, *, expanded: bool = False, input_form
             params.append(iso_date)
         year_month = _parse_quick_filter_year_month(search_text)
         if year_month:
-            or_clauses.append("t.date LIKE ?")
-            params.append(f"{year_month}%")
+            or_clauses.append("(t.date >= ? AND t.date < ?)")
+            params.extend(_date_prefix_range(year_month))
         year = _parse_quick_filter_year(search_text)
         if year:
-            or_clauses.append("t.date LIKE ?")
-            params.append(f"{year}-%")
+            or_clauses.append("(t.date >= ? AND t.date < ?)")
+            params.extend(_date_prefix_range(f"{year}-"))
         # Partial dates with no year (a bare month, or month/day) match that calendar slot in every
         # year — e.g. "9/29" finds Sept 29 across all years, "9" finds every September. Stored dates
         # are ISO YYYY-MM-DD, so the leading "-" anchors the match to the month/day fields and keeps

@@ -8,19 +8,19 @@ archive, but the server still sends all of them. This project makes the server s
 opening the Import page costs the same after ten years of imports as after one.
 
 **Where it stands:** not started. Not urgent until the history is long enough to slow the page. Blocked
-on four other screens that use the same request to answer "across all history" questions (below).
+on the other screens that use the same request to answer "across all history" questions (below).
 
 Why the display query is unbounded today, and why the reconcile pass on the same endpoint stays capped,
 is in [`../scale-and-limits.md`](../scale-and-limits.md) → *Import history: retention*.
 
 ## What blocks it
 
-`GET /import-export/batches` returns the whole history. Four callers read it as an aggregate over all
+`GET /import-export/batches` returns the whole history. Several callers read it as an aggregate over all
 history, not as a page of it. Paging under them
 turns a complete answer into a first-page one. They are listed in
-[`../scale-and-limits.md`](../scale-and-limits.md) → *Obstacles*. The data-source manager's set of known
-template hashes is the one that becomes wrong rather than merely stale, since it guards against
-re-importing a file.
+[`../scale-and-limits.md`](../scale-and-limits.md) → *Obstacles*. From a first page, the
+data-source manager's set of known template hashes would warn that a sample file is not one the source has
+imported when it is.
 
 ## The work
 
