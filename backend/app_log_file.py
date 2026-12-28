@@ -28,6 +28,11 @@ signed in could otherwise flood the file and rotate genuine failures away. That 
 uvicorn's warnings about malformed traffic. None of them is a fault in the application, and a failure worth
 diagnosing arrives with a traceback of its own.
 
+**What a client can cause that is worth keeping is limited instead**: a refused request's access line (a 400
+or a 405 also needs no sign-in) and the session check's reason for a 401 (`app_logging.FROM_CLIENT_ATTR`).
+Together they get `CLIENT_LINES_PER_WINDOW` lines, each one printable line of at most `CLIENT_LINE_LIMIT`
+characters, so a flood takes hours rather than a second to rotate the file. The console still gets them all.
+
 **Read back capped.** `recent_errors` cuts each message and traceback it returns, and says so, so one
 enormous record cannot make the Settings view slow. The file itself keeps the full text.
 
@@ -55,11 +60,12 @@ import logging
 import re
 import threading
 import time
+from collections import deque
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from backend import runtime_config
-from backend.app_logging import KEEP_IN_FILE_ATTR
+from backend.app_logging import FROM_CLIENT_ATTR, KEEP_IN_FILE_ATTR, printable_line
 from backend.db import control_database, database
 
 LOG_FILENAME = "luma.log"
@@ -76,6 +82,10 @@ _OPEN_TO_ANYONE = frozenset({401, 404})
 # What uvicorn warns when a client sends traffic it cannot serve, compared against the record's format
 # string (`protocols/http/*_impl.py`). Also reachable without signing in.
 _CLIENT_TRAFFIC_WARNINGS = frozenset({"Invalid HTTP request received.", "Unsupported upgrade request."})
+
+CLIENT_LINES_PER_WINDOW = 10
+CLIENT_WINDOW_SECONDS = 60
+CLIENT_LINE_LIMIT = 600
 
 MESSAGE_LIMIT = 2_000
 DETAIL_LIMIT = 20_000
@@ -115,6 +125,15 @@ class _UtcFormatter(logging.Formatter):
     # UTC with an explicit `Z`, so an entry read back by a browser in another zone means one moment.
     converter = time.gmtime
 
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)
+        if _caused_by_client(record):
+            return printable_line(text, CLIENT_LINE_LIMIT)
+        # An error can quote text from an imported file, so a later line of a record that reads as the start
+        # of another is indented, and `parse_entries` keeps it with the record it came in.
+        first, *rest = text.split("\n")
+        return "\n".join([first, *(f" {line}" if _ENTRY_PATTERN.match(line) else line for line in rest)])
+
 
 class _WorthKeeping(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
@@ -126,6 +145,28 @@ class _WorthKeeping(logging.Filter):
         if record.name == "uvicorn.error" and record.msg in _CLIENT_TRAFFIC_WARNINGS:
             return False
         return record.levelno >= logging.WARNING
+
+
+class _ClientLineLimit(logging.Filter):
+    """Drops client-caused lines past the window's allowance. Added after `_WorthKeeping`, so a line that
+    was never going to be written does not use any of it."""
+
+    def __init__(self):
+        super().__init__()
+        self._written: deque[float] = deque()
+        self._lock = threading.Lock()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not _caused_by_client(record):
+            return True
+        now = time.monotonic()
+        with self._lock:
+            while self._written and now - self._written[0] > CLIENT_WINDOW_SECONDS:
+                self._written.popleft()
+            if len(self._written) >= CLIENT_LINES_PER_WINDOW:
+                return False
+            self._written.append(now)
+            return True
 
 
 class _ErrorCounter(logging.Handler):
@@ -179,6 +220,12 @@ def _access_status(record: logging.LogRecord) -> int:
         return 0
 
 
+def _caused_by_client(record: logging.LogRecord) -> bool:
+    if record.name == _ACCESS_LOGGER:
+        return _access_status(record) < 500
+    return getattr(record, FROM_CLIENT_ATTR, False)
+
+
 def log_path() -> Path:
     """Beside the data database: `DATA_DIR` places the two together, and a per-file `DB_PATH` override
     moves the log with the database rather than leaving it behind."""
@@ -225,6 +272,7 @@ def install() -> Path | None:
         return None
     handler.setFormatter(_UtcFormatter("%(asctime)sZ %(levelname)s %(name)s: %(message)s", "%Y-%m-%dT%H:%M:%S"))
     handler.addFilter(_WorthKeeping())
+    handler.addFilter(_ClientLineLimit())
     counter = _ErrorCounter()
 
     attached: list[logging.Logger] = []
@@ -266,9 +314,13 @@ def uninstall() -> None:
 def parse_entries(text: str) -> list[dict]:
     """The file's records, in file order. A line that does not open a record continues the one before it,
     which is how a traceback arrives. Lines before the first record are the tail of one rotated away
-    part-way through, with nothing left to attach them to."""
+    part-way through, with nothing left to attach them to.
+
+    Split on newlines alone: `splitlines` also breaks at characters such as U+2028, which would let text
+    inside a record open a record of its own."""
     entries: list[dict] = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
+        line = line.removesuffix("\r")  # Windows writes the file with CRLF.
         match = _ENTRY_PATTERN.match(line)
         if match:
             stamp, level, name, message = match.groups()
@@ -289,7 +341,9 @@ def recent_errors(limit: int = 50) -> dict:
     entries: list[dict] = []
     for file in files:
         try:
-            entries.extend(parse_entries(file.read_text(encoding="utf-8", errors="replace")))
+            # `newline=""`: reading would otherwise turn a lone carriage return into a line break.
+            with file.open(encoding="utf-8", errors="replace", newline="") as stream:
+                entries.extend(parse_entries(stream.read()))
         except OSError:
             continue
     errors = [entry for entry in entries if entry["level"] in _ERROR_LEVELS]

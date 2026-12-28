@@ -56,7 +56,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from backend import app_config, app_log_file, http_hardening, pairing_lock, runtime_config, spa, transport
-from backend.app_logging import log_error, log_warning
+from backend.app_logging import log_error, log_warning, printable_line
 from backend.db.control_database import auth_required, get_user_by_id, init_control_db, pairing_problem
 from backend.db import contention_trace
 from backend.db.database import init_db
@@ -138,6 +138,10 @@ def _reverified_here(raw: str | None) -> str:
     return "verifies, user_id present" if payload.get("user_id") else "verifies, no user_id"
 
 
+# The path is the client's own text, and nobody has signed in to send it.
+REJECTED_PATH_LIMIT = 200
+
+
 def _not_authenticated(reason: str, request: Request) -> JSONResponse:
     """Reject a request as unauthenticated, recording *which* check rejected it.
 
@@ -182,8 +186,9 @@ def _not_authenticated(reason: str, request: Request) -> JSONResponse:
     # `.keys()` only: the session is the value, and this line exists to be pasted into a bug report.
     keys = ",".join(sorted(request.session.keys())) or "-"
     log_warning(
-        f"[auth] rejected {request.url.path} ({cookie_state}, session keys: {keys}, "
-        f"re-verified here: {_reverified_here(raw)}): {reason}"
+        f"[auth] rejected {printable_line(request.url.path, REJECTED_PATH_LIMIT)} ({cookie_state}, session keys: {keys}, "
+        f"re-verified here: {_reverified_here(raw)}): {reason}",
+        from_client=True,
     )
     return JSONResponse({"detail": "Not authenticated"}, status_code=401)
 

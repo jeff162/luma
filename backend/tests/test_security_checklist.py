@@ -105,6 +105,14 @@ class SecurityChecklistTests(unittest.TestCase):
         self.assertEqual(item["link"], security_checklist.CONFIGURATION_LINK[0])
         self.assertIn("BACKEND_HOST", item["detail"])
 
+    def test_a_source_checkout_on_the_network_beside_a_proxy_is_a_bypass(self):
+        values = {"backend_host": "0.0.0.0", "frontend_host": "localhost", "proxy_admin_address": ""}
+        self.proxy_running.return_value = True
+        with mock.patch.object(transport.app_config, "value_of", side_effect=values.__getitem__):
+            item = self._items(_req())["https"]
+        self.assertEqual((item["status"], item["severity"]), (security_checklist.NOT_MET, security_checklist.ELEVATED))
+        self.assertIn("BACKEND_HOST", item["detail"])
+
     def test_a_proxy_installed_separately_reports_where_its_admin_api_answers(self):
         """A port lets every program on the machine reconfigure the proxy; whether that matters depends
         on what else runs there, so it is information, and a socket is met."""

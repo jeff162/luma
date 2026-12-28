@@ -285,7 +285,8 @@ export const api = {
   // storage, no endpoint and no ceremony with them. `params` is public: the sign-in screen has to decide
   // whether to offer the button before there is a session.
   signInPasskeyParams: () => request('/auth/passkey/params'),
-  beginSignInPasskeyRegistration: () => request('/auth/passkey/register/begin', { method: 'POST' }),
+  beginSignInPasskeyRegistration: current_password =>
+    request('/auth/passkey/register/begin', { method: 'POST', body: JSON.stringify({ current_password }) }),
   completeSignInPasskeyRegistration: (credential, label) =>
     request('/auth/passkey/register/complete', { method: 'POST', body: JSON.stringify({ credential, label }) }),
   beginPasskeySignIn: () => request('/auth/passkey/login/begin', { method: 'POST' }),

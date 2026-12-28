@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from backend import transport
-from backend.db.database import get_db
+from backend.db.database import IRREPLACEABLE_WRITE_WAIT_SECONDS, get_db
 from backend.services.demo_gate import require_no_demo_data
 from backend.routers.accounts import resolve_default_owner_id, upsert_connection_accounts
 from backend.authorization import require_admin_or_local
@@ -172,6 +172,16 @@ def establish_connection(request: Request, provider: str, payload: dict,
         })
 
     app_config = require_app_config(request, provider)
+    # Held from the claim to the store: the authorization is single-use, so a vault closed while the provider
+    # answers must not take away the key its credential is about to be sealed with.
+    with crypto_service.unlock_held(user["id"]):
+        return _connect_and_store(provider, adapter, app_config, payload, user, adopt_connection_id)
+
+
+def _connect_and_store(provider: str, adapter, app_config: dict, payload: dict, user: dict,
+                       adopt_connection_id: str | None) -> dict:
+    """Spend the authorization and store what it bought: the half of `establish_connection` after every
+    refusal that can come first."""
     try:
         result      = adapter.connect(app_config, payload)
         credential  = result["credential"]
@@ -204,7 +214,7 @@ def establish_connection(request: Request, provider: str, payload: dict,
             "message": str(e) or f"Could not connect to {provider}.",
         })
 
-    with get_db() as conn:
+    with get_db(busy_timeout=IRREPLACEABLE_WRITE_WAIT_SECONDS) as conn:
         default_owner_id = resolve_default_owner_id(conn, None)
         # Store the credential on the connection even if account rows are edited later; sync needs a
         # stable credential lookup keyed by the connection's provider handle, not the local account rows.
@@ -471,8 +481,8 @@ def remove_config(provider: str, request: Request, revoke: bool = True):
 
 @router.post("/{provider}/disconnect")
 def disconnect(provider: str, body: DisconnectRequest, request: Request):
-    # Revoke a linked connection *at the provider* (so any leaked copy of the token dies too — the
-    # mitigation the threat model relies on), then drop the local connection row; or, on request, drop the
+    # Revoke a linked connection *at the provider*, so nothing stays linked there that is no longer used
+    # (`docs/security-model.md` -> *Revocation*), then drop the local connection row; or, on request, drop the
     # row alone. Revoking needs the vault unlocked to decrypt the credential; not admin-gated (symmetric
     # with connect/sync). Accounts + their transactions are preserved — they simply stop being backed by a
     # live connection.

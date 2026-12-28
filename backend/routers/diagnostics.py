@@ -13,9 +13,8 @@ Reading the errors is also what clears the Tasks reminder about them: the page a
 was shown, for the whole install.
 
 One route writes rather than reads: a browser reporting that a view's load failed (`/log/client`). Any
-signed-in user may send it, since it is their own browser's failure; it is the one place a user's input
-reaches the log, so what it writes is cleaned, capped, marked as client-reported and rate-limited
-(`docs/security-model.md`).
+signed-in user may send it, since it is their own browser's failure. What it writes is cleaned, capped,
+marked as client-reported and rate-limited (`docs/security-model.md` -> *A client's text in the server log*).
 """
 
 import threading
@@ -27,7 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from backend import app_log_file
-from backend.app_logging import log_error, log_warning
+from backend.app_logging import log_error, log_warning, printable_line
 from backend.authorization import require_admin_or_local
 from backend.db.control_database import acknowledge_server_errors
 from backend.db.database import compact_database
@@ -70,12 +69,6 @@ def _client_note_allowed(user_id: str) -> bool:
         return True
 
 
-def _clean(value, limit: int) -> str:
-    """One line of printable text, so a note cannot forge further log lines or a traceback."""
-    text = "".join(ch if ch.isprintable() else " " for ch in str(value or ""))
-    return text[:limit].strip()
-
-
 @router.get("/log/errors")
 def log_errors(request: Request, limit: int = Query(50, ge=1, le=500)):
     """The most recent errors recorded in the log file, newest first, each with its traceback where there
@@ -103,8 +96,8 @@ def log_client_load_failure(body: ClientLoadFailure, request: Request):
         raise HTTPException(status_code=429, detail="Too many reports")
     status = body.status if body.status is not None else "no response"
     message = (
-        f"[client-reported] {_clean(body.view, 80)} failed to load: {_clean(body.path, 300) or 'request'}"
-        f" -> {status}: {_clean(body.message, 300) or 'no detail'}"
+        f"[client-reported] {printable_line(body.view, 80)} failed to load: {printable_line(body.path, 300) or 'request'}"
+        f" -> {status}: {printable_line(body.message, 300) or 'no detail'}"
     )
     if body.recovered:
         log_warning(f"{message} (succeeded on retry)")

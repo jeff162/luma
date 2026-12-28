@@ -38,6 +38,17 @@ class AuthRejectionDiagnosticsTests(unittest.TestCase):
             self.assertEqual(len(lines), 1, f"expected one rejection line, got {captured.output}")
             return lines[0]
 
+    def test_the_path_is_logged_as_one_capped_printable_line(self):
+        # Nobody has signed in to send it, so it is an outsider's text.
+        with api_client() as (client, _data_path):
+            client.cookies.clear()
+            with self.assertLogs(level=logging.WARNING) as captured:
+                client.get("/api/x%0d%0a%1b%E2%80%A8forged" + "a" * 6000)
+        line = next(line for line in captured.output if "[auth] rejected" in line)
+        self.assertTrue(line.isprintable())
+        self.assertLess(len(line), 600)
+        self.assertIn("(no cookie", line)
+
     def _cookie_name(self):
         from backend.main import config
         return config.session_cookie_name

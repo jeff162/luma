@@ -4986,7 +4986,8 @@ export const HELP_TOPICS = [
           in addition to a password; they do not replace it.
         </p>
         <p>
-          Passkeys for signing in are separate from passkeys used to unlock the vault. Clicking a
+          Adding a passkey asks for the current password. Passkeys for signing in are separate from
+          passkeys used to unlock the vault. Clicking a
           passkey&apos;s name renames it in {APP_NAME}, not in the device&apos;s own passkey list.
         </p>
         <p>
@@ -4995,7 +4996,8 @@ export const HELP_TOPICS = [
           remembered for the duration of the active session.  2FA is only used with passwords, using a
           passkey does not also ask for the authenticator code. If authenticator access is lost, the{' '}
           <strong>recovery codes</strong> displayed when authenticator use is enabled
-          are the way back in, so save these in a password manager or somewhere equally safe.
+          are the way back in, so save these in a password manager or somewhere equally safe. Moving to a
+          different authenticator means turning two-factor off, which takes a current code, and setting it up again.
         </p>
         <p>
           Two-factor is optional. It matters most when {APP_NAME} runs as a server that other devices

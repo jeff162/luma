@@ -105,12 +105,18 @@ def ensure_shared_owner(conn: sqlite3.Connection) -> str:
 # invisible stall, which is the worse failure for a request a user is waiting on.
 BUSY_TIMEOUT_SECONDS = 15
 
+# How long to wait instead when the write stores something that cannot be had again: a credential a provider
+# has just issued in exchange for one that no longer works. Failing there costs a re-link, so a stalled
+# request is the better outcome. Longer than any single write is expected to hold the lock.
+IRREPLACEABLE_WRITE_WAIT_SECONDS = 120
+
 # How the transaction Python opens before a write begins; why it is IMMEDIATE is on `get_db`.
 WRITE_TRANSACTION_ISOLATION = "IMMEDIATE"
 
 
 @contextmanager
-def get_db(db_path: str | None = None, *, handed_between_threads: bool = False):
+def get_db(db_path: str | None = None, *, handed_between_threads: bool = False,
+           busy_timeout: float | None = None):
     """Open a connection for the length of the block, committing on the way out.
 
     Nothing written inside the block is visible to another request until it exits. A value another request
@@ -137,7 +143,8 @@ def get_db(db_path: str | None = None, *, handed_between_threads: bool = False):
     Path(resolved_path).parent.mkdir(parents=True, exist_ok=True)
     traced = contention_trace.enabled()
     conn = sqlite3.connect(
-        resolved_path, timeout=BUSY_TIMEOUT_SECONDS, check_same_thread=not handed_between_threads,
+        resolved_path, timeout=BUSY_TIMEOUT_SECONDS if busy_timeout is None else busy_timeout,
+        check_same_thread=not handed_between_threads,
         isolation_level=WRITE_TRANSACTION_ISOLATION,
         **({"factory": contention_trace.TracedConnection} if traced else {}),
     )

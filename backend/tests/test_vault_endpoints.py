@@ -564,7 +564,7 @@ class VaultRecoveryEndpointTests(unittest.TestCase):
         with api_client(base_url="https://luma.local") as (client, _):
             client.post("/api/auth/vault/set-passphrase", json={"passphrase": STRONG_PASSPHRASE})
             r = client.post("/api/auth/vault/passkey/register", json={
-                "credential_id": "cred-1", "prf_output": "Wlpa" * 11, "prf_salt": "c2FsdA==", "label": "Laptop",
+                "credential_id": "cred-1", "prf_output": cs._b64e(b"\x5a" * 32), "prf_salt": "c2FsdA==", "label": "Laptop",
             })
             self.assertEqual(r.status_code, 200, r.text)
             slot_id = r.json()["passkey"]["slot_id"]

@@ -363,7 +363,8 @@ def _downscale_image(data: bytes, mime_type: str) -> tuple[bytes, str]:
       "downscaling" one into something bigger is pure loss.
 
     A file Pillow cannot read is returned untouched rather than refused: it passed the format check
-    above, so the honest failure is a document that was stored as delivered, not a rejected receipt.
+    above, so the honest failure is a document that was stored as delivered, not a rejected receipt. One
+    with more pixels than Pillow will decode is refused, since storing it leaves the browser to decode it.
     """
     try:
         with Image.open(io.BytesIO(data), formats=[IMAGE_DECODERS[mime_type]]) as image:
@@ -378,6 +379,8 @@ def _downscale_image(data: bytes, mime_type: str) -> tuple[bytes, str]:
             else:
                 image.convert("RGB").save(buffer, format="JPEG", quality=IMAGE_JPEG_QUALITY, optimize=True)
                 out_type = "image/jpeg"
+    except Image.DecompressionBombError as exc:
+        raise DocumentRejected("That image has too many pixels to open. Save a smaller copy and attach that.") from exc
     except (UnidentifiedImageError, OSError, ValueError):
         return data, mime_type
 

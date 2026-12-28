@@ -19,6 +19,10 @@ every copy of the cookie at once. Rows are deleted:
 - by deleting the account (the row's foreign key cascades);
 - by `create_sign_in_session`, for any left idle past the cookie's own lifetime.
 
+A sign-in that still owes a step (choosing a new password, or a two-factor code) is a row as well
+(`pending_sign_in`), for the same reason and with a short life (`PENDING_MAX_AGE_SECONDS`). It ends when it is
+finished, when the password is changed, when the account is disabled, and when wrong codes pause it.
+
 The id is also what the vault's unlock cache is keyed by (`crypto_service` → the unlock cache), so an
 unlock belongs to one browser session and ends with it. `end` drops the key at once; a row deleted another
 way leaves one nothing can reach, which goes when its idle window closes.
@@ -48,6 +52,12 @@ _MAX_IDLE_SECONDS = MAX_AGE_SECONDS + TOUCH_INTERVAL_SECONDS
 # The session key holding the id.
 SESSION_ID_KEY = "sid"
 
+# The session key holding the id of a sign-in part-way through, and the steps one can be waiting on.
+PENDING_ID_KEY = "pending_sign_in"
+NEW_PASSWORD, TWO_FACTOR_CODE = "new_password", "two_factor_code"
+# Long enough to find a phone or settle on a password; past it the sign-in starts again.
+PENDING_MAX_AGE_SECONDS = 30 * 60
+
 
 def _digest(session_id: str) -> str:
     return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
@@ -76,7 +86,35 @@ def end(session: dict) -> None:
     if session_id:
         crypto_service.lock_session(session_id)
         control_database.delete_sign_in_session(_digest(session_id))
+    if session.get(PENDING_ID_KEY):
+        control_database.delete_pending_sign_in(_digest(session[PENDING_ID_KEY]))
     session.clear()
+
+
+def begin_step(session: dict, user_id: str, step: str) -> None:
+    """Leave this browser part-way through signing `user_id` in, waiting on `step`."""
+    end(session)
+    pending_id = secrets.token_urlsafe(32)
+    control_database.create_pending_sign_in(
+        _digest(pending_id), user_id, step, prune_older_than_seconds=PENDING_MAX_AGE_SECONDS,
+    )
+    session[PENDING_ID_KEY] = pending_id
+
+
+def waiting_user_id(session: dict, step: str) -> str | None:
+    """Whose sign-in this browser has waiting on `step`, or None when there is none left to finish."""
+    pending_id = session.get(PENDING_ID_KEY)
+    if not pending_id:
+        return None
+    return control_database.pending_sign_in_user(
+        _digest(pending_id), step, max_age_seconds=PENDING_MAX_AGE_SECONDS,
+    )
+
+
+def finish_step(session: dict) -> bool:
+    """Spend the waiting sign-in. False when another request spent it, or something ended it, first."""
+    pending_id = session.pop(PENDING_ID_KEY, None)
+    return bool(pending_id) and control_database.delete_pending_sign_in(_digest(pending_id))
 
 
 def session_id(session: dict | None) -> str | None:

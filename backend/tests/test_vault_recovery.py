@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -619,6 +620,29 @@ class ReenrolmentTests(_VaultCase):
         cs.lock(self.alice)
         with self.assertRaises(cs.VaultLocked):
             cs.request_reenrolment(self.alice, NEW_PASSPHRASE)
+        self.assertEqual(cs.unlock(self.alice, ALICE_PASSPHRASE), self.dek)
+
+    def test_a_disabled_member_does_not_count_as_somebody_who_could(self):
+        self._enrol_bob()
+        cdb.update_user(self.bob, status="disabled")
+        cs.lock(self.alice)
+        with self.assertRaises(cs.VaultLocked):
+            cs.request_reenrolment(self.alice, NEW_PASSPHRASE)
+        self.assertEqual(cs.unlock(self.alice, ALICE_PASSPHRASE), self.dek)
+
+    def test_asking_again_still_tells_the_approver_the_access_existed(self):
+        self._enrol_bob()
+        cs.lock(self.alice)
+        cs.request_reenrolment(self.alice, NEW_PASSPHRASE)
+        cs.set_passphrase(self.alice, "alice's third long vault passphrase")
+        cs.register_passkey_slot(self.alice, credential_id="cred-a", prf_output=cs._b64e(b"\x07" * 32), prf_salt="s")
+        self.assertEqual([r["replaces_access"] for r in cs.pending_access_requests()], [True, True])
+
+    def test_a_first_passphrase_that_comes_second_asks_for_access(self):
+        """Two members choosing the first passphrase at once would each hold a key the other's cannot open."""
+        with mock.patch.object(cs, "vault_configured", return_value=False):
+            cs.set_passphrase(self.bob, "bob's own long vault passphrase")
+        self.assertEqual([r["user_id"] for r in cs.pending_access_requests()], [self.bob])
         self.assertEqual(cs.unlock(self.alice, ALICE_PASSPHRASE), self.dek)
 
     def test_an_open_vault_is_told_to_change_instead(self):

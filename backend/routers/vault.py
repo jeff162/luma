@@ -382,7 +382,7 @@ def vault_reset_preview(request: Request):
         # on; "frances can" is, and the whole content of this rung is who to go and ask.
         "other_members_can_unlock": [
             {"user_id": m["user_id"], "display_name": m["display_name"]}
-            for m in crypto_service.vault_members() if m["user_id"] != user["id"]
+            for m in crypto_service.vault_members() if m["user_id"] != user["id"] and m["active"]
         ],
         # The caller's *own* other ways in, which are the rung above asking anyone else at all — and the
         # one most easily forgotten, since somebody reaching this dialog is thinking about the passphrase.
@@ -481,7 +481,8 @@ def vault_reissue_credentials(request: Request):
     try:
         outcomes = reissue_all_credentials(user)
     except crypto_service.VaultLocked:
-        # The vault locked part-way. Whatever was already reissued is stored, and running this again
+        # Nothing had been sent for the connection it stopped at, unless this member's access was revoked or
+        # the key replaced during the call. Whatever was already reissued is stored, and running this again
         # simply reissues those once more.
         raise locked
     except SyncInProgress as exc:
@@ -589,6 +590,8 @@ def vault_rotate(body: VaultRotateRequest, request: Request):
             "code":    "vault_locked",
             "message": "Unlock the vault to replace its key.",
         })
+    except crypto_service.RotationBlocked as exc:
+        raise HTTPException(status_code=409, detail={"code": "vault_rotation_blocked", "message": str(exc)})
     except crypto_service.VaultDecryptError:
         raise HTTPException(status_code=409, detail={
             "code":    "vault_rotation_blocked",

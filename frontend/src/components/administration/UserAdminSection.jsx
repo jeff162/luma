@@ -269,7 +269,14 @@ export default function UserAdminSection({ passwordPolicy }) {
                   <input id={`${fieldIdBase}-edit-${user.id}-display-name`} name={`settings-edit-user-${user.id}-display-name`} value={editForm.display_name} onChange={e => setEditForm(prev => ({ ...prev, display_name: e.target.value }))} style={inputStyle} />
                 </div>
                 <div>
-                  <PasswordInput label={<FormLabel style={{ marginBottom: 0 }}>Password</FormLabel>} aria-label="New password" value={editForm.password} onChange={value => { setEditError(''); setEditForm(prev => ({ ...prev, password: value })) }} placeholder="Leave blank to keep current" style={inputStyle} {...NEW_SECRET_PROPS} suggestion="password" />
+                  {viewer.id === user.id ? (
+                    <>
+                      <FormLabel style={{ marginBottom: 4 }}>Password</FormLabel>
+                      <div style={{ fontSize: 13, color: 'var(--muted)' }}>Changed under Security</div>
+                    </>
+                  ) : (
+                    <PasswordInput label={<FormLabel style={{ marginBottom: 0 }}>Password</FormLabel>} aria-label="New password" value={editForm.password} onChange={value => { setEditError(''); setEditForm(prev => ({ ...prev, password: value })) }} placeholder="Leave blank to keep current" style={inputStyle} {...NEW_SECRET_PROPS} suggestion="password" />
+                  )}
                 </div>
                 <div>
                   <FormLabel htmlFor={`${fieldIdBase}-edit-${user.id}-role`} style={{ marginBottom: 4 }}>Role</FormLabel>
@@ -286,9 +293,11 @@ export default function UserAdminSection({ passwordPolicy }) {
                   </select>
                 </div>
               </div>
-              <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                {editForm.password ? passwordPolicyHelpText(passwordPolicy) : 'Leave the password field empty to keep the existing password.'}
-              </div>
+              {viewer.id !== user.id && (
+                <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  {editForm.password ? passwordPolicyHelpText(passwordPolicy) : 'Leave the password field empty to keep the existing password.'}
+                </div>
+              )}
               <FieldIssue style={{ marginTop: -8 }}>{check(editForm.password).shortfall}</FieldIssue>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
                 <input

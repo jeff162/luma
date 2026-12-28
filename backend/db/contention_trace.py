@@ -32,7 +32,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from backend.app_logging import log_info
+from backend.app_logging import log_info, printable_line
 from backend.runtime_config import truthy
 
 TRACE_ENV = "TRACE_DB_CONTENTION"
@@ -196,7 +196,7 @@ def install(app) -> None:
             elapsed = time.monotonic() - started
             if elapsed >= _REQUEST_FLOOR_SECONDS:
                 log_info(
-                    f"[slow-request] {elapsed:.2f}s {request.method} {request.url.path} in-flight {at_start}",
+                    f"[slow-request] {elapsed:.2f}s {request.method} {printable_line(request.url.path, 200)} in-flight {at_start}",
                     keep_in_file=True,
                 )
 

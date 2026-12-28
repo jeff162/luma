@@ -5,7 +5,9 @@
 // names a category the transaction is no longer in, in text that leaves the app for an email or a note.
 
 import { describe, expect, it } from 'vitest'
-import { TRANSACTION_SHARE_COLUMNS, buildListShareText, getTransactionShareFields } from '../transactionShare.js'
+import {
+  TRANSACTION_SHARE_COLUMNS, buildListShareHtml, buildListShareText, buildSingleShareHtml, getTransactionShareFields,
+} from '../transactionShare.js'
 
 const categoryOf = txn => TRANSACTION_SHARE_COLUMNS.find(col => col.key === 'category').get(txn)
 
@@ -46,9 +48,31 @@ describe('the category a copied transaction reports', () => {
 
 describe('the plain-text list copy pasted into a spreadsheet', () => {
   it('keeps text that opens a formula as text, and a negative amount as a number', () => {
-    const [, row] = buildListShareText([{ id: 't3', date: '2026-01-02', merchant_name: '=HYPERLINK("x")', amount: -17.99 }])
+    const [, row] = buildListShareText([{ id: 't3', date: '2026-01-02', merchant_name: '=HYPERLINK("x")', amount: 17.99 }])
       .split('\n')
     expect(row).toContain(`"'=HYPERLINK(""x"")"`)
-    expect(row).not.toContain("'-")
+    expect(row).toMatch(/,-\$17\.99$/)
+  })
+})
+
+describe('the formatted copy pasted into a spreadsheet', () => {
+  const TXN = { id: 't4', date: '2026-01-02', merchant_name: '=HYPERLINK("x")', notes: '+1 due', amount: 17.99 }
+  const cells = html => {
+    const holder = document.createElement('div')
+    holder.innerHTML = html
+    return [...holder.querySelectorAll('td')].map(cell => cell.textContent)
+  }
+
+  it('guards the text cells of a list and leaves its amounts as numbers', () => {
+    const row = cells(buildListShareHtml([TXN]))
+    expect(row).toContain(`'=HYPERLINK("x")`)
+    expect(row.at(-1)).toMatch(/^-/)
+  })
+
+  it('guards the values of a single transaction the same way', () => {
+    const values = cells(buildSingleShareHtml(TXN))
+    expect(values).toContain(`'=HYPERLINK("x")`)
+    expect(values).toContain(`'+1 due`)
+    expect(values[values.indexOf('Amount') + 1]).toMatch(/^-/)
   })
 })

@@ -526,6 +526,18 @@ class ImportWatchTests(_WatchFolderCase):
         self.assertEqual(self._waiting(), 0)
         self.assertEqual(self._files()["january.csv"]["state"], watch.WATCH_STATE_DUPLICATE)
 
+    @unittest.skipIf(os.name == "nt", "Windows does not allow these characters in a file name")
+    def test_a_failed_files_name_is_logged_as_one_printable_line(self):
+        self._create_source()
+        self._prove_source()
+        self._drop("a\n2026-01-01T00:00:00Z ERROR luma: forged\x1b[2J.csv")
+        with mock.patch.object(watch, "run_import_parsed", side_effect=RuntimeError("bad\nrow")), \
+                mock.patch.object(watch, "log_error") as log:
+            self._scan(); self._scan()
+        line = log.call_args.args[0]
+        self.assertTrue(line.isprintable())
+        self.assertIn("forged", line)
+
     def test_purge_never_is_the_default_and_leaves_everything_in_place(self):
         self._create_source()
         self._prove_source()

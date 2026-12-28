@@ -53,6 +53,51 @@ class ReissueCredentialsTests(unittest.TestCase):
                 user, row["provider"], row["external_id"], row["credential"], row["credential_enc"],
             )
 
+    def test_closing_the_vault_during_the_call_does_not_lose_the_replacement(self):
+        with api_client() as (client, _):
+            connection_id = self._plaid_connection(client)
+
+            def close_vault_then_answer(*_args):
+                for _user, scope in list(cs._unlocked):
+                    cs.lock_session(scope)
+                return "access-new"
+
+            with mock.patch.object(plaid_service, "invalidate_access_token", side_effect=close_vault_then_answer):
+                r = client.post("/api/auth/vault/reissue-credentials")
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertFalse(client.get("/api/auth/status").json()["user"]["vault_unlocked"])
+            client.post("/api/auth/vault/unlock", json={"passphrase": STRONG_PASSPHRASE})
+            self.assertEqual(self._stored_credential(client, connection_id), "access-new")
+
+    def test_closing_the_vault_during_a_connect_does_not_lose_the_connection(self):
+        with api_client() as (client, _):
+            self._plaid_connection(client)
+
+            def close_vault_then_answer(*_args, **_kwargs):
+                for _user, scope in list(cs._unlocked):
+                    cs.lock_session(scope)
+                return {"access_token": "access-2", "item_id": "item-2"}
+
+            with mock.patch.object(plaid_service, "exchange_public_token", side_effect=close_vault_then_answer), \
+                 mock.patch.object(plaid_service, "fetch_accounts", return_value=ACCOUNTS):
+                r = client.post("/api/plaid/exchange",
+                                json={"public_token": "public-2", "institution_name": "Riverstone Credit Union"})
+            self.assertEqual(r.status_code, 200, r.text)
+            client.post("/api/auth/vault/unlock", json={"passphrase": STRONG_PASSPHRASE})
+            self.assertEqual(self._stored_credential(client, r.json()["connection_id"]), "access-2")
+
+    def test_a_replacement_that_cannot_be_saved_is_logged_against_its_connection(self):
+        with api_client() as (client, _):
+            connection_id = self._plaid_connection(client)
+            with mock.patch.object(plaid_service, "invalidate_access_token", return_value="access-new"), \
+                 mock.patch.object(cs, "encrypt_connection_credential", side_effect=cs.VaultLocked()):
+                r = client.post("/api/auth/vault/reissue-credentials")
+            self.assertEqual(r.status_code, 423, r.text)
+            with get_db() as conn:
+                row = conn.execute("SELECT error FROM connection_sync_log WHERE connection_id = ?"
+                                   " ORDER BY rowid DESC LIMIT 1", (connection_id,)).fetchone()
+            self.assertTrue(row["error"])
+
     def test_the_replacement_is_stored_and_the_rest_is_left_to_the_user(self):
         with api_client() as (client, _):
             connection_id = self._plaid_connection(client)

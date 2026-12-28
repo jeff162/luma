@@ -43,7 +43,8 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from backend.db.database import get_db, get_shared_owner_id, get_tenant_workflow_state, set_tenant_workflow_state
+from backend.db.database import (get_db, get_shared_owner_id, get_tenant_workflow_state, refresh_planner_statistics,
+                                 set_tenant_workflow_state)
 from backend.json_utils import safe_json_dict
 from backend.services.account_groups import group_owner_sql, joined_group_owner_sql
 from backend.services import amazon_funding, rule_alerts, txn_links
@@ -3352,6 +3353,7 @@ def _import_amazon_files(named_texts: list[tuple], account_id: str, apply_catego
             format_notes=drop.format_notes,
         )
     settle_owed_rescans()
+    refresh_planner_statistics(reason="imported Amazon orders")
     summary["unrecognized_files"] = drop.unrecognized
     summary["unsupported_files"] = drop.unsupported
     summary["skipped_uploads"] = drop.skipped

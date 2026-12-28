@@ -65,23 +65,15 @@ def _without_https_costs() -> str:
 def _https_item() -> dict | None:
     """Four ways another device can end up without HTTPS, each with its own fix:
 
-    - a source checkout listening on the network: use server mode behind HTTPS instead;
-    - a server with a wide bind and a proxy in use: devices can skip the proxy, so this one is elevated. A
-      proxy is in use if a device has connected over HTTPS since startup, or the proxy answers now;
+    - a wide bind and a proxy in use: devices can skip the proxy, so this one is elevated, a source checkout
+      included. A proxy is in use if a device has connected over HTTPS since startup, or the proxy answers now;
+    - a source checkout listening on the network with no proxy: use server mode behind HTTPS instead;
     - a server with a wide bind and no proxy: the supported plain-HTTP setup;
     - nothing set wide, but a device connected without HTTPS, such as through a proxy without TLS."""
     if not transport.reachable_from_network():
         return None
     title = "HTTPS for other devices"
     wide = transport.wide_bind()
-    if wide and wide["checkout"]:
-        return _item(
-            "https", title, NOT_MET,
-            f"This source checkout listens on the network ({wide['setting']} is {wide['value']}), so other "
-            f"devices connect without HTTPS. {_without_https_costs()} To share {app_name()} with other "
-            "devices, use a downloaded build in server mode behind HTTPS.",
-            *CONFIGURATION_LINK,
-        )
     if wide and (transport.seen_https_from_network() or proxy_certificate.is_running()):
         return _item(
             "https", title, NOT_MET,
@@ -89,6 +81,14 @@ def _https_item() -> dict | None:
             f"{wide['value']}), so devices can skip the proxy and connect unencrypted. Set {wide['setting']} "
             "back to localhost.",
             *CONFIGURATION_LINK, severity=ELEVATED,
+        )
+    if wide and wide["checkout"]:
+        return _item(
+            "https", title, NOT_MET,
+            f"This source checkout listens on the network ({wide['setting']} is {wide['value']}), so other "
+            f"devices connect without HTTPS. {_without_https_costs()} To share {app_name()} with other "
+            "devices, use a downloaded build in server mode behind HTTPS.",
+            *CONFIGURATION_LINK,
         )
     if wide:
         return _item(

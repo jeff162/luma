@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 from backend.db import control_database as cdb
 from backend.db import database
@@ -485,6 +486,104 @@ class RotationTests(unittest.TestCase):
         )
         self._assert_everything_reads(self.bob)
 
+    def _let_bob_in(self) -> str:
+        """Bob granted and alice holding a recovery code, so a rotation has three ways in to carry over."""
+        cs.set_passphrase(self.bob, "bob's long vault passphrase")
+        cs.grant_access(self.alice, cs.pending_access_requests()[0]["slot_id"])
+        return cs.issue_recovery_code(self.alice)
+
+    def _assert_every_way_in_reads(self, code: str):
+        for user_id, passphrase in ((self.alice, "alice's long vault passphrase"),
+                                    (self.bob, "bob's long vault passphrase")):
+            cs.lock_all()
+            cs.unlock(user_id, passphrase)
+            self._assert_everything_reads(user_id)
+        cs.lock_all()
+        cs.recover_with_code(self.alice, code, "alice's replacement passphrase")
+        cs.lock_all()
+        cs.unlock(self.alice, "alice's replacement passphrase")
+        self._assert_everything_reads(self.alice)
+
+    def test_a_rotation_stopped_while_resealing_changes_no_slot(self):
+        code = self._let_bob_in()
+        slots = cdb.list_vault_slots()
+        real, sealed = cs._seal, []
+
+        def stop_at_the_last(*args, **kwargs):
+            if len(sealed) == len(slots) - 1:
+                raise RuntimeError("stopped")
+            sealed.append(1)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(cs, "_seal", stop_at_the_last), self.assertRaises(RuntimeError):
+            cs.rotate_dek(self.alice, reason="routine")
+        self.assertEqual(cdb.list_vault_slots(), slots)
+        cs.rotate_dek(self.alice, reason="routine")
+        self._assert_every_way_in_reads(code)
+
+    def test_a_rotation_stopped_after_resealing_is_finished_by_any_member(self):
+        code = self._let_bob_in()
+        with mock.patch.object(cs, "decrypt_secret", side_effect=RuntimeError("stopped")), \
+                self.assertRaises(RuntimeError):
+            cs.rotate_dek(self.alice, reason="routine")
+        cs.lock_all()
+        cs.unlock(self.bob, "bob's long vault passphrase")
+        self.assertTrue(cs.rotate_dek(self.bob, reason="routine")["resumed"])
+        self._assert_every_way_in_reads(code)
+
+    def test_a_session_holding_one_key_does_not_finish_a_rotation(self):
+        self._let_bob_in()
+        with mock.patch.object(cs, "decrypt_secret", side_effect=RuntimeError("stopped")), \
+                self.assertRaises(RuntimeError):
+            cs.rotate_dek(self.alice, reason="routine")
+        cs._cache_put(self.alice, self.old_dek)
+        with self.assertRaises(cs.RotationBlocked):
+            cs.rotate_dek(self.alice, reason="routine")
+        cs.unlock(self.alice, "alice's long vault passphrase")
+        self._assert_everything_reads(self.alice)
+
+    def test_a_way_in_written_during_a_blocked_rotation_opens_everything(self):
+        """One unreadable credential blocks the rotation, leaving the rest under the outgoing key."""
+        prf = cs._b64e(b"\x44" * 32)
+        cs.register_passkey_slot(self.alice, credential_id="cred-1", prf_output=prf, prf_salt="s")
+        code = cs.issue_recovery_code(self.alice)
+        with database.get_db() as conn:
+            conn.execute(
+                "INSERT INTO connection (id, provider, external_id, credential, credential_enc, institution)"
+                " VALUES ('c0','plaid','item-0','',?,'Unreadable')",
+                (cs.encrypt_secret(b"\x01" * 32, "x", aad=b"x"),),
+            )
+        with self.assertRaises(cs.VaultDecryptError):
+            cs.rotate_dek(self.alice, reason="routine")
+
+        passphrase = "alice's replacement passphrase"
+        for name, write in (
+            ("recovery code", lambda: cs.recover_with_code(self.alice, code, passphrase)),
+            ("passkey", lambda: cs.set_passphrase_with_passkey(self.alice, "cred-1", prf, passphrase)),
+        ):
+            with self.subTest(name):
+                cs.lock_all()
+                write()
+                cs.lock_all()
+                cs.unlock(self.alice, passphrase)
+                self._assert_everything_reads(self.alice)
+        with database.get_db() as conn:
+            conn.execute("DELETE FROM connection WHERE id = 'c0'")
+        cs.rotate_dek(self.alice, reason="routine")
+        cs.lock_all()
+        cs.unlock(self.alice, passphrase)
+        self._assert_everything_reads(self.alice)
+
+    def test_a_member_on_the_legacy_format_stops_a_rotation_before_it_starts(self):
+        self._let_bob_in()
+        with cdb.get_control_db() as conn:
+            conn.execute("UPDATE vault_slot SET format = 1, wrapped_dek = 'x', public_key = NULL,"
+                         " sealed_dek = NULL WHERE user_id = ?", (self.bob,))
+        before = cdb.list_vault_slots()
+        with self.assertRaises(cs.RotationBlocked):
+            cs.rotate_dek(self.alice, reason="routine")
+        self.assertEqual(cdb.list_vault_slots(), before)
+
     def test_a_revoked_slot_is_not_resealed(self):
         cs.set_passphrase(self.bob, "bob's long vault passphrase")
         cs.grant_access(self.alice, cs.pending_access_requests()[0]["slot_id"])
@@ -862,6 +961,11 @@ class PasskeySlotTests(unittest.TestCase):
                                  prf_salt="salt-1", label="Laptop")
         cs.lock_all()
         self.assertEqual(cs.unlock_with_passkey(self.alice, "cred-1", self.prf), self.dek)
+
+    def test_only_a_full_prf_output_makes_a_slot(self):
+        for value in ("", cs._b64e(b"\0"), cs._b64e(b"\1" * 31), "not base64"):
+            with self.subTest(value), self.assertRaises(ValueError):
+                cs.register_passkey_slot(self.alice, credential_id="short", prf_output=value, prf_salt="s")
 
     def test_a_wrong_prf_output_does_not_open_the_slot(self):
         cs.register_passkey_slot(self.alice, credential_id="cred-1", prf_output=self.prf, prf_salt="salt-1")

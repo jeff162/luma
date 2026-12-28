@@ -26,8 +26,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A rule can no longer be limited to the Shared owner, which matched only the shared accounts and not everyone's.
   Limit it to the shared account instead. Rules already limited to Shared keep working.
 
+- Adding a sign-in passkey asks for the current password, and an administrator's own password is changed under
+  **Security** in Settings instead of in the user list.
+
+### Security
+
+- A sign-in left part-way through ends when the account's password is changed, the account is disabled or wrong
+  codes pause it. A browser left on the **Set password** step could replace a password chosen since, and one
+  waiting for a two-factor code could still finish. A captured passkey sign-in can no longer be repeated.
+- Two-factor can no longer be moved to another authenticator without a code from the current one.
+- A device that has not signed in can no longer add false entries to the **Error log** or flood it until the real
+  errors are gone.
+- Text that a spreadsheet would run as a formula is now also kept as text in the formatted copy of a table, not
+  only in the plain copy and the CSV export.
+
 ### Fixed
 
+- Replacing the vault key can no longer lock members out, or lose the stored bank credentials, if it is
+  interrupted or if a recovery code or passkey sets a new passphrase before it finishes.
+- Closing the vault or signing out while a bank is being connected, or while credentials are being replaced, no
+  longer loses the new credential.
+- Two members setting the vault's first passphrase at the same moment no longer end up with different keys. The
+  second one asks for access instead.
 - Changing a transaction's category no longer erases its note. Notes already lost this way cannot be recovered.
 - **Refresh accounts** no longer puts a detached account back in the group it was mapped to, or hides the whole
   group after one of its accounts was made the primary.

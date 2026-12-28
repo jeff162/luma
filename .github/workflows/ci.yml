@@ -125,9 +125,16 @@ jobs:
   # npm packages in the bundle. Development tooling is left out because it never reaches an install.
   # A job of its own so a newly published advisory reads as what it is rather than as a broken test,
   # and so it fails a release the same way it fails a push.
+  #
+  # On Windows as well, because pip-audit skips a requirement whose marker excludes the system it runs on,
+  # and one of the runtime packages is installed only there.
   dependency-audit:
-    name: Dependency audit
-    runs-on: ubuntu-latest
+    name: Dependency audit (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -136,7 +143,8 @@ jobs:
           python-version: '3.12'
           cache: pip
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+      - if: matrix.os == 'ubuntu-latest'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
 
@@ -147,12 +155,14 @@ jobs:
       # in ImageMath's integer divide, which Luma never imports. The skip holds only at 13.0.0, so the
       # bump to a fixed Pillow fails here until the skip and this check are removed.
       - name: Audit Python packages
+        shell: bash
         run: |
           grep -qx 'Pillow==13.0.0' backend/requirements.txt || {
             echo "::error::Pillow is no longer 13.0.0: remove the CVE-2026-137940 skip from this step"; exit 1; }
           pip-audit -r backend/requirements.txt -r backend/requirements-build.txt --ignore-vuln CVE-2026-137940
 
       - name: Audit npm packages
+        if: matrix.os == 'ubuntu-latest'
         working-directory: frontend
         run: npm audit --omit=dev
 

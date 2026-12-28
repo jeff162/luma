@@ -25,7 +25,7 @@ accident.
 - [Reading and deleting outside the data directory](#reading-and-deleting-outside-the-data-directory)
 - [Rendering documents a user supplied](#rendering-documents-a-user-supplied)
 - [Text from others in a spreadsheet](#text-from-others-in-a-spreadsheet)
-- [A user's text in the server log](#a-users-text-in-the-server-log)
+- [A client's text in the server log](#a-clients-text-in-the-server-log)
 - [What the vault encrypts](#what-the-vault-encrypts)
 - [Revocation](#revocation)
   - [Responding to an exposure](#responding-to-an-exposure)
@@ -95,7 +95,8 @@ proxy into a lock-out, for little gain on a network the model already assumes is
 ## Known vulnerabilities in what ships
 
 The Python and npm packages an install receives are audited for published vulnerabilities on every push, and
-so before every release (the *Dependency audit* job in `.github/workflows/ci.yml`). A newly published
+so before every release (the *Dependency audit* job in `.github/workflows/ci.yml`), on Linux and on Windows,
+since some packages are installed only there. A newly published
 advisory fails the build until the pin moves. One with no fixed release may be skipped by name, with the
 reason it cannot be reached written beside it. Development tooling is left out, since it never reaches an
 install. The parsers of files from outside, Pillow for images and pypdf for PDFs, are where advisories
@@ -151,16 +152,21 @@ Stored and pasted HTML usually comes from an email, which is content written by 
 Merchant names, raw descriptions and payment notes are largely written by someone else, and a spreadsheet
 runs a cell that looks like a formula, which can fetch addresses or, in older Excel, start programs. **So any
 export a spreadsheet may open writes such text so that it is read as text** (`spreadsheet_safe` in
-`routers/import_export/backup.py`, mirrored in `frontend/src/lib/transactionShare.js`). Numbers are left
-alone, since a negative amount has to stay a number, and so is the rich-text copy, which is pasted into an
-email or a document.
+`routers/import_export/backup.py`, mirrored in `frontend/src/lib/transactionShare.js`). So does
+every copied table, in the rich-text form as well as the plain one, because a spreadsheet offered both
+generally takes the rich one. Numbers are left alone, since a negative amount has to stay a number.
 
-## A user's text in the server log
+## A client's text in the server log
 
-One route writes what a signed-in user sends into the server log: a browser reporting that a view failed to
-load (`routers/diagnostics.py`). **User text that reaches the log is one capped line of printable
-characters, marked as client-reported and rate-limited**, so it cannot forge entries, pass for the server's
-own failure, or push the real errors out of a log of limited size.
+A request can put its own text in the server log, and some of it before anyone signs in: the address of a
+refused request, and a browser's report that a view failed to load (`routers/diagnostics.py`). **Such text
+reaches the log file as one capped line of printable characters, and is rate-limited**, so it cannot forge
+entries, or quickly push the real errors out of a log of limited size. A browser's report is also marked as
+client-reported, so it cannot pass for the server's own failure.
+
+A file that fails to import from a watched folder is logged as an error, and whoever can write to the folder
+chose its name and contents. **Its name is cleaned the same way, and nothing quoted from it can open an entry
+of its own**, tracebacks included.
 
 ## What the vault encrypts
 
@@ -249,7 +255,10 @@ deciding it.
 
 **"Password optional" is a workspace property, never per-user.** The data is shared, so if one identity
 has a password and another does not, anyone on the LAN picks the passwordless one and reads the same
-ledger.
+ledger. **Accepted cost: with sign-in on, an account that has no password yet can be claimed by anyone who
+knows its username**, who then chooses its password. The alternative is a secret handed over outside the app
+before each person's first sign-in. An administrator closes the gap for an account by giving it a starting
+password, and somebody else's claim shows when its owner cannot sign in.
 
 **A protection that can be switched off must not destroy the state needed to switch it back on.**
 Disabling sign-in leaves password hashes dormant rather than discarding them, so re-enabling is never a
@@ -282,8 +291,10 @@ it sooner, but those are requests from a browser, which can fail or never be sen
   the state would keep it open.
 - **A running sync keeps the key until it finishes**, except that revoking someone's access or rotating the key
   still takes effect inside it.
-- **Work that cannot be repeated is not started on an unlock about to end** (`extend_unlock`), so the vault
-  cannot lock between spending a single-use token and storing what it bought.
+- **Work that cannot be repeated is not started on an unlock about to end** (`extend_unlock`) **and keeps the
+  key until its result is stored** (`unlock_held`), so the vault cannot lock between spending a single-use
+  token and storing what it bought. Revoking someone's access or rotating the key takes effect here too, as
+  in a sync, and then the connection has to be linked again.
 
 Because the vault is usually locked, a refused request asks for the unlock and then is sent again; work the
 user has already done is never dropped for it.
@@ -294,6 +305,11 @@ taken earlier stays good whatever its owner does. The row holds a digest of the 
 signing secret is normally in the same database, so a copy of the file must not also supply an id that a row
 would accept. **Every sign-in path starts its session through `sign_in_sessions.start`**; a cookie made any
 other way is refused. The rows are this machine's and are not in a backup.
+
+**A sign-in part-way through is a row too** (`pending_sign_in`), so what should end it does: finishing it,
+setting the account's password, disabling the account, or a pause for wrong codes. A passkey sign-in has no
+account to hang a row on until it succeeds, so the server remembers each challenge that signed somebody in for
+as long as it could be presented again (`services/app_passkey.py`).
 
 **A sign-in password guards the network door and nothing else.** Guessing it means asking the server, which
 limits attempts, and a copy of the files needs no password, since the ledger in it is in the clear. So how
@@ -315,7 +331,8 @@ Left out, each for a reason:
 
 - **Passkeys**, which cannot be guessed. Sign-in by passkey stays open while the password is paused, which
   gives the owner a way in.
-- **The code that confirms two-factor setup**, checked against a secret the same session was just given.
+- **The code that confirms two-factor setup**, checked against a secret the same session was just given. Setup
+  is refused while two-factor is on, so replacing an authenticator means turning it off with its current code.
 - **The administrator password a restore of the accounts asks for**, which whoever holds the file can test
   offline anyway.
 - **Guessing across many names.** A global limit would let one caller pause everyone's sign-in.
@@ -359,6 +376,9 @@ offers only its own, and each is labelled as what it is (`services/app_passkey.p
 reveals how many sign-in passkeys exist, which is not what the perimeter protects.
 
 **Sign-in passkeys work on more devices than vault passkeys**, which need the PRF extension.
+
+**Adding a login passkey takes the account's password**, as changing the password does. It signs in on its own
+from then on, so a session left open must not be enough to add one.
 
 **Removing a login passkey takes no proof.** Nothing is stranded and the password still opens the account,
 and the likeliest reason to remove one is a lost device. A gate demanding it would fire exactly when it
@@ -433,7 +453,9 @@ way to keep the credentials, which is to have that user approve someone else fir
 
 **Throughout a rotation every row is readable under one of two keys.** The slots and the ciphertext are in
 different databases, so it cannot be one transaction, and an interrupted rotation is resumed, never started
-again (`rotate_dek`).
+again (`rotate_dek`). Every slot moves to both keys at once, and one written before the rotation finishes gets
+both. A member whose slot is still in the legacy format stops a rotation before it starts, since only their
+own unlock can convert it.
 
 ## Authorizing a change to how the vault opens
 
@@ -457,17 +479,19 @@ into **durable, independent** access that survives lock and the owner's own atte
 - **The proof belongs to the session that presented the secret**, exactly like the unlock.
 - **The proof's life is absolute, not sliding.** One renewed by ordinary decryption would never expire.
 
-Three changes take no proof, each for a reason:
+Four changes take no proof, each for a reason:
 
 - **Asking to be let in again after losing every secret** (`request_reenrolment`). It replaces the member's
   passphrase slot with one waiting for approval, and there is nothing left to prove with. It is refused when
-  nobody else could approve it, since that would lose the vault. Accepted cost: someone at that member's
+  no other active member could approve it, since that would lose the vault. Accepted cost: someone at that member's
   session can put them back to waiting. It grants nothing, and another member approves them again.
 - **An administrator revoking a member's access.** It takes access away and gives none, and the admin gate
   stands in for the proof, because the administrator need not be a vault member.
 - **Erasing a vault that holds nothing.** With no credential and no app secret stored there is nothing to
   revoke or reconnect, and every backup still restores. It is admin-gated, because it ends everyone's access,
   and it retires the key as `lost`, since nothing was exposed.
+- **Rotating the key.** It needs the vault open and seals the new key only to slots that already hold the old
+  one, so nobody gains a way in.
 
 A vault reset takes none either; what it requires instead is in *Recovery and compromise response*.
 

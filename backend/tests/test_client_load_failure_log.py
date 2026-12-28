@@ -1,7 +1,7 @@
 """
 `POST /api/diagnostics/log/client`: a browser reporting that a view's load failed.
 
-It is the one place a signed-in user's input reaches the server log, so the protections are what is
+It puts a signed-in user's text in the server log, so the protections are what is
 pinned: a note is one line of printable text, marked as client-reported, and a user's notes are
 rate-limited, since the log is capped and a flood would rotate the real errors out of it.
 """

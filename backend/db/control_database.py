@@ -22,6 +22,7 @@ import urllib.parse
 import uuid
 
 import segno
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -424,6 +425,17 @@ def init_control_db():
                 last_seen_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
             CREATE INDEX IF NOT EXISTS idx_sign_in_session_user ON sign_in_session(user_id);
+
+            -- A sign-in that has passed its first step and still owes one (`step`: a new password, or the
+            -- two-factor code). A row for the same reason as above: held only in the cookie, a copy would
+            -- outlive the password change, the lockout or the disabled account that should have ended it.
+            CREATE TABLE IF NOT EXISTS pending_sign_in (
+                id_digest  TEXT PRIMARY KEY,
+                user_id    TEXT NOT NULL REFERENCES user_account(id) ON DELETE CASCADE,
+                step       TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_pending_sign_in_user ON pending_sign_in(user_id);
 
             -- The host names this install's pages have been opened under where a passkey could run
             -- (`transport.note_served_host`). A passkey answers only at the name it was registered for,
@@ -1066,6 +1078,42 @@ def delete_sign_in_session(id_digest: str) -> None:
         conn.execute("DELETE FROM sign_in_session WHERE id_digest = ?", (id_digest,))
 
 
+def create_pending_sign_in(id_digest: str, user_id: str, step: str, *, prune_older_than_seconds: int) -> None:
+    """Record a sign-in waiting on its next step, first dropping those nobody came back to finish."""
+    with get_control_db() as conn:
+        conn.execute(
+            "DELETE FROM pending_sign_in WHERE created_at < datetime('now', ?)",
+            (f"-{int(prune_older_than_seconds)} seconds",),
+        )
+        conn.execute(
+            "INSERT INTO pending_sign_in (id_digest, user_id, step) VALUES (?, ?, ?)", (id_digest, user_id, step),
+        )
+
+
+def pending_sign_in_user(id_digest: str, step: str, *, max_age_seconds: int) -> str | None:
+    """Whose sign-in is waiting on `step` under this id, or None."""
+    with get_control_db() as conn:
+        row = conn.execute(
+            """
+            SELECT user_id FROM pending_sign_in
+            WHERE id_digest = ? AND step = ? AND created_at >= datetime('now', ?)
+            """,
+            (id_digest, step, f"-{int(max_age_seconds)} seconds"),
+        ).fetchone()
+    return row["user_id"] if row else None
+
+
+def delete_pending_sign_in(id_digest: str) -> bool:
+    """Spend one waiting sign-in. False when it was already gone, so two requests cannot both finish it."""
+    with get_control_db() as conn:
+        return conn.execute("DELETE FROM pending_sign_in WHERE id_digest = ?", (id_digest,)).rowcount > 0
+
+
+def delete_pending_sign_ins(user_id: str) -> None:
+    with get_control_db() as conn:
+        conn.execute("DELETE FROM pending_sign_in WHERE user_id = ?", (user_id,))
+
+
 # --- Vault key slots (see the `vault_slot` table and `crypto_service`) ---------------------------
 #
 # A slot is one user's way into the single workspace DEK. The control DB holds only material that is
@@ -1282,12 +1330,12 @@ def list_vault_members() -> list[dict]:
     with get_control_db() as conn:
         rows = conn.execute(
             f"""
-            SELECT u.id AS user_id, u.username, u.display_name, u.role,
+            SELECT u.id AS user_id, u.username, u.display_name, u.role, u.status,
                    COUNT(*) AS method_count, MIN(s.created_at) AS since
             FROM vault_slot s
             JOIN user_account u ON u.id = s.user_id
             WHERE {_HOLDS_DEK}
-            GROUP BY u.id, u.username, u.display_name, u.role
+            GROUP BY u.id, u.username, u.display_name, u.role, u.status
             ORDER BY MIN(s.created_at), u.username
             """
         ).fetchall()
@@ -1318,24 +1366,34 @@ def upsert_vault_slot(
     public_key: str,
     wrapped_private_key: str,
     sealed_dek: str | None,
+    sealed_dek_prev: str | None = None,
     meets_production_min: bool,
     strength_basis: str | None = None,
     replaces_access: bool = False,
-) -> str:
+    founding: bool = False,
+) -> str | None:
     """Write a format-2 slot, replacing the row `slot_id` names if it already exists.
+
+    `founding` marks the slot that brings the workspace key into being. It is written only while no slot
+    holds one, decided in the same transaction as the write, and None comes back when somebody else's got
+    there first: two founding slots would hold different keys, each opening what the other cannot.
 
     Identity is by slot id alone — never re-derived from (user, method) — because the caller has
     already bound that id into the AAD of the material being stored. A row written under one id and
     saved over another would be unopenable."""
     kdf_assignments = ", ".join(f"{column} = ?" for column in VAULT_SLOT_KDF_COLUMNS)
     with get_control_db() as conn:
+        if founding:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute(f"SELECT 1 FROM vault_slot WHERE {_HOLDS_DEK} LIMIT 1").fetchone():
+                return None
         existing = conn.execute("SELECT id FROM vault_slot WHERE id = ?", (slot_id,)).fetchone() if slot_id else None
         # `replaces_access` is stated here rather than left to the column default: the default only
         # applies to an INSERT that omits the column, so the UPDATE arm below would otherwise carry a
         # stale flag from whatever the row held before.
         values = (
             method, label, *_kdf_values(kdf), credential_id, prf_salt, rp_id,
-            public_key, wrapped_private_key, sealed_dek, 1 if meets_production_min else 0,
+            public_key, wrapped_private_key, sealed_dek, sealed_dek_prev, 1 if meets_production_min else 0,
             strength_basis, 1 if replaces_access else 0,
         )
         if existing:
@@ -1346,7 +1404,7 @@ def upsert_vault_slot(
                     {kdf_assignments},
                     credential_id = ?, prf_salt = ?, rp_id = ?,
                     public_key = ?, wrapped_private_key = ?, sealed_dek = ?,
-                    sealed_dek_prev = NULL, wrapped_dek = NULL,
+                    sealed_dek_prev = ?, wrapped_dek = NULL,
                     meets_production_min = ?, strength_basis = ?, replaces_access = ?,
                     updated_at = datetime('now')
                 WHERE id = ?
@@ -1356,7 +1414,8 @@ def upsert_vault_slot(
             return existing["id"]
         new_id = slot_id or str(uuid.uuid4())
         columns = ("id", "user_id", "method", "label", *VAULT_SLOT_KDF_COLUMNS, "credential_id", "prf_salt",
-                   "rp_id", "public_key", "wrapped_private_key", "sealed_dek", "meets_production_min",
+                   "rp_id", "public_key", "wrapped_private_key", "sealed_dek", "sealed_dek_prev",
+                   "meets_production_min",
                    "strength_basis", "replaces_access")
         conn.execute(
             f"INSERT INTO vault_slot ({', '.join(columns)}, format) VALUES ({', '.join('?' * len(columns))}, 2)",
@@ -1432,20 +1491,55 @@ def set_vault_slot_rp_id(slot_id: str, rp_id: str):
         conn.execute("UPDATE vault_slot SET rp_id = ? WHERE id = ?", (rp_id, slot_id))
 
 
-def set_vault_slot_sealed_dek(slot_id: str, sealed_dek: str, *, keep_previous: bool = False):
-    """Point a slot at a (new) DEK. `keep_previous` retains the outgoing seal in `sealed_dek_prev` so a
-    rotation interrupted before the ciphertext is rewritten leaves both keys reachable."""
+def set_vault_slot_sealed_dek(slot_id: str, sealed_dek: str, sealed_dek_prev: str | None = None):
+    """Give a pending slot the DEK. `sealed_dek_prev` is the outgoing one, while a rotation is unfinished."""
     with get_control_db() as conn:
         conn.execute(
-            f"""
+            """
             UPDATE vault_slot
-               SET sealed_dek_prev = {'sealed_dek' if keep_previous else 'NULL'},
-                   sealed_dek = ?,
-                   updated_at = datetime('now')
+               SET sealed_dek_prev = ?, sealed_dek = ?, updated_at = datetime('now')
              WHERE id = ?
             """,
-            (sealed_dek, slot_id),
+            (sealed_dek_prev, sealed_dek, slot_id),
         )
+
+
+def vault_rotation_unfinished() -> bool:
+    """Whether some slot still carries the outgoing key of a rotation."""
+    with get_control_db() as conn:
+        return conn.execute(
+            "SELECT 1 FROM vault_slot WHERE sealed_dek_prev IS NOT NULL LIMIT 1"
+        ).fetchone() is not None
+
+
+def reseal_vault_slots(seal: Callable[[dict], str], *, resuming: bool) -> bool:
+    """Move every slot that holds the DEK onto a new one, keeping the seal it held in `sealed_dek_prev`.
+
+    One transaction, reading the slots inside it, so either every slot reaches both keys or none has
+    changed, and a slot granted meanwhile cannot be missed. `seal` returns the new key sealed to a slot and
+    may refuse by raising, which leaves everything as it was. A slot already carrying both keys is left
+    alone, so resuming fills in only what is missing. Returns False, having written nothing, when `resuming`
+    does not match what is stored: another rotation began or finished first."""
+    with get_control_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        slots = [dict(r) for r in conn.execute(
+            f"""
+            SELECT s.*, COALESCE(NULLIF(u.display_name, ''), u.username) AS member
+            FROM vault_slot s JOIN user_account u ON u.id = s.user_id
+            WHERE {_HOLDS_DEK}
+            """
+        ).fetchall()]
+        if any(s["sealed_dek_prev"] for s in slots) != resuming:
+            return False
+        conn.executemany(
+            """
+            UPDATE vault_slot
+               SET sealed_dek_prev = sealed_dek, sealed_dek = ?, updated_at = datetime('now')
+             WHERE id = ?
+            """,
+            [(seal(s), s["id"]) for s in slots if not s["sealed_dek_prev"]],
+        )
+    return True
 
 
 def clear_vault_slot_previous_deks():
@@ -1935,7 +2029,9 @@ def update_user(
 ) -> dict:
     """Edit an account. **Setting a password or disabling the account signs it out everywhere**, in the
     same transaction as the change: either is how somebody else's access to the account is ended, and a
-    session they already hold would otherwise outlive it. `keep_sign_in_session` is the digest of the
+    session they already hold would otherwise outlive it. A sign-in still part-way through ends with them,
+    and also when a password change is newly required, which it would otherwise finish without.
+    `keep_sign_in_session` is the digest of the
     session making the change, when it is the account's own, so changing a password does not sign out
     the browser that changed it."""
     current = get_user_by_id(user_id)
@@ -2025,6 +2121,8 @@ def update_user(
                 "DELETE FROM sign_in_session WHERE user_id = ? AND id_digest IS NOT ?",
                 (user_id, keep_sign_in_session),
             )
+        if ends_sessions or must_change_password:
+            conn.execute("DELETE FROM pending_sign_in WHERE user_id = ?", (user_id,))
 
     return get_user_by_id(user_id)
 
@@ -2052,6 +2150,7 @@ def restore_admin_access(user_id: str, password: str) -> dict:
             raise ValueError("user not found")
         conn.execute("DELETE FROM user_recovery_code WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM sign_in_session WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM pending_sign_in WHERE user_id = ?", (user_id,))
     return get_user_by_id(user_id)
 
 
@@ -2231,6 +2330,7 @@ def replace_identities(part: dict, vault_slots: list[dict] | None) -> None:
     with get_control_db() as conn:
         tenant_id = _workspace_tenant_id(conn, users)
         conn.execute("DELETE FROM sign_in_session")
+        conn.execute("DELETE FROM pending_sign_in")
         if vault_slots is not None:
             conn.execute("DELETE FROM vault_slot")
         conn.execute("DELETE FROM user_recovery_code")

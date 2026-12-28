@@ -50,7 +50,7 @@ class PasskeySignInTests(unittest.TestCase):
         return signed_in
 
     def _register(self, client, authenticator: SoftwareAuthenticator, *, label="Laptop"):
-        begun = client.post("/api/auth/passkey/register/begin")
+        begun = client.post("/api/auth/passkey/register/begin", json={"current_password": ADMIN_PASSWORD})
         self.assertEqual(begun.status_code, 200, begun.text)
         options = begun.json()["options"]
         # A real authenticator stores whatever handle the options name and returns it on every sign-in,
@@ -277,11 +277,38 @@ class PasskeySignInTests(unittest.TestCase):
             assertion = stranger.get(rp_id=RP_ID, challenge=challenge, origin=ORIGIN)
             self.assertEqual(self._complete_login(client, assertion).status_code, 401)
 
+    def test_a_spent_assertion_is_refused_with_its_own_cookie_and_no_counter(self):
+        """An authenticator that keeps no counter gives the library nothing to refuse a repeat with, and a
+        copied cookie still holds the challenge, so the server has to remember it was used."""
+        with api_client(base_url=BASE_URL) as (client, _):
+            self._turn_sign_in_on(client)
+            self._sign_in_with_password(client)
+            authenticator = SoftwareAuthenticator()
+            self._register(client, authenticator)
+            client.post("/api/auth/logout")
+            challenge = self._begin_login(client)
+            held = "; ".join(f"{c.name}={c.value}" for c in client.cookies.jar)
+            authenticator.sign_count = -1  # `get` advances it, so the assertion reports 0
+            assertion = authenticator.get(rp_id=RP_ID, challenge=challenge, origin=ORIGIN)
+            self.assertEqual(self._complete_login(client, assertion).status_code, 200)
+            client.post("/api/auth/logout")
+            client.cookies.clear()
+            replayed = client.post("/api/auth/passkey/login/complete", json={"credential": assertion},
+                                   headers={"Origin": ORIGIN, "Cookie": held})
+            self.assertEqual(replayed.status_code, 400, replayed.text)
+
+    def test_adding_a_passkey_asks_for_the_password(self):
+        with api_client(base_url=BASE_URL) as (client, _):
+            self._turn_sign_in_on(client)
+            self._sign_in_with_password(client)
+            refused = client.post("/api/auth/passkey/register/begin", json={"current_password": "not-the-password"})
+            self.assertEqual(refused.status_code, 401, refused.text)
+
     def test_registering_a_passkey_needs_a_signed_in_session(self):
         with api_client(base_url=BASE_URL) as (client, _):
             self._turn_sign_in_on(client)
             client.post("/api/auth/logout")
-            self.assertEqual(client.post("/api/auth/passkey/register/begin").status_code, 401)
+            self.assertEqual(client.post("/api/auth/passkey/register/begin", json={"current_password": ADMIN_PASSWORD}).status_code, 401)
             stranger = SoftwareAuthenticator()
             credential = stranger.create(rp_id=RP_ID, challenge=b64url(b"x" * 32), origin=ORIGIN)
             refused = client.post(
@@ -391,7 +418,7 @@ class PasskeySignInTests(unittest.TestCase):
         with api_client(base_url=BASE_URL) as (client, _):
             self._turn_sign_in_on(client)
             self._sign_in_with_password(client)
-            sign_in = client.post("/api/auth/passkey/register/begin").json()["options"]["user"]
+            sign_in = client.post("/api/auth/passkey/register/begin", json={"current_password": ADMIN_PASSWORD}).json()["options"]["user"]
             vault = client.get("/api/auth/vault/passkey/params").json()
             self.assertNotEqual(base64url_to_bytes(sign_in["id"]), vault["user_handle"].encode())
 
@@ -400,7 +427,7 @@ class PasskeySignInTests(unittest.TestCase):
         with api_client(base_url=BASE_URL) as (client, _):
             self._turn_sign_in_on(client)
             self._sign_in_with_password(client)
-            sign_in = client.post("/api/auth/passkey/register/begin").json()["options"]["user"]
+            sign_in = client.post("/api/auth/passkey/register/begin", json={"current_password": ADMIN_PASSWORD}).json()["options"]["user"]
             vault = client.get("/api/auth/vault/passkey/params").json()
             self.assertNotEqual(sign_in["name"], vault["user_name"])
             self.assertNotEqual(sign_in["displayName"], vault["display_name"])
@@ -412,7 +439,7 @@ class PasskeySignInTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"APP_NAME": "<red>Ledger Demo"}), api_client(base_url=BASE_URL) as (client, _):
             self._turn_sign_in_on(client)
             self._sign_in_with_password(client)
-            sign_in = client.post("/api/auth/passkey/register/begin").json()["options"]["rp"]
+            sign_in = client.post("/api/auth/passkey/register/begin", json={"current_password": ADMIN_PASSWORD}).json()["options"]["rp"]
             vault = client.get("/api/auth/vault/passkey/params").json()
             self.assertEqual(sign_in["name"], "Ledger Demo")
             self.assertEqual(vault["rp_name"], sign_in["name"])

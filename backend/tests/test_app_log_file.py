@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from backend import app_log_file, runtime_config
-from backend.app_logging import log_info
+from backend.app_logging import log_info, log_warning
 from backend.db import control_database, database
 from backend.tests._api_client import api_client
 
@@ -173,6 +173,44 @@ class AppLogFileTests(unittest.TestCase):
         for absent in ("/api/accounts", "/wp-login.php", "Invalid HTTP request", "Unsupported upgrade"):
             self.assertNotIn(absent, written)
         self.assertIn("a warning about the application itself", written)
+
+    def test_refusals_a_client_can_cause_are_capped_and_limited(self):
+        # A 400 or a 405 needs no sign-in either, and is worth keeping, so it is limited rather than left out.
+        self._as_uvicorn_configures_it()
+        app_log_file.install()
+        access = logging.getLogger("uvicorn.access")
+        for index in range(50):
+            access.info('%s - "%s %s HTTP/%s" %d', "10.0.0.9:5000", "GET", "/api/x" + "a" * 6000, "1.1", 405)
+            log_warning(f"[auth] rejected {index}", from_client=True)
+        access.info('%s - "%s %s HTTP/%s" %d', "10.0.0.9:5000", "GET", "/api/crashed", "1.1", 500)
+
+        lines = [line for line in self._lines() if app_log_file._MARKER_LOGGER not in line]
+        self.assertEqual(len(lines), app_log_file.CLIENT_LINES_PER_WINDOW + 1)
+        self.assertTrue(all(len(line) <= app_log_file.CLIENT_LINE_LIMIT for line in lines))
+        self.assertIn("/api/crashed", lines[-1])
+
+    def test_text_inside_a_record_cannot_open_a_record_of_its_own(self):
+        app_log_file.install()
+        forged = "2026-01-01T00:00:00Z ERROR uvicorn.error: forged"
+        for separator in ("\r", "\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029"):
+            logging.getLogger("luma.test").warning("about %s", f"x{separator}{forged}")
+        self.assertEqual(app_log_file.recent_errors()["entries"], [])
+
+    def test_a_line_of_a_traceback_cannot_open_a_record_of_its_own(self):
+        app_log_file.install()
+        forged = "2026-01-01T00:00:00Z ERROR uvicorn.error: forged"
+        try:
+            raise ValueError(f"bad row\n{forged}")
+        except ValueError as exc:
+            logging.getLogger("luma.test").error("import failed", exc_info=exc)
+        entries = app_log_file.recent_errors()["entries"]
+        self.assertEqual([entry["message"] for entry in entries], ["import failed"])
+        self.assertIn(forged, entries[0]["detail"])
+
+    def test_a_file_written_on_windows_reads_the_same(self):
+        text = "2026-01-01T00:00:00Z ERROR luma: failed\r\nTraceback\r\n  line\r\n"
+        self.assertEqual([(entry["message"], entry["detail"]) for entry in app_log_file.parse_entries(text)],
+                         [("failed", "Traceback\n  line")])
 
     def test_a_crash_is_read_back_with_its_traceback_newest_first(self):
         self._as_uvicorn_configures_it()

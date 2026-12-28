@@ -18,6 +18,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -149,6 +150,14 @@ class PrepareDocumentTests(DocumentStoreTestCase):
             prepare_document(b"%PDF-" + b"\0" * MAX_DOCUMENT_BYTES, "huge.pdf", "application/pdf")
         with self.assertRaises(DocumentRejected):
             prepare_document(b"MZ\x90\x00 not a receipt", "setup.exe", "application/octet-stream")
+
+    def test_an_image_with_too_many_pixels_to_decode_is_refused(self):
+        original = make_image_bytes(3000, 2000)
+        self.assertGreater(len(original), IMAGE_PASSTHROUGH_BYTES)
+        # Pillow raises at twice this limit.
+        with mock.patch.object(Image, "MAX_IMAGE_PIXELS", 1_000_000):
+            with self.assertRaises(DocumentRejected):
+                prepare_document(original, "receipt.jpg", "image/jpeg")
 
     def test_filename_is_reduced_to_a_leaf_name(self):
         # The name is display and download-filename only; the store is keyed by id. Keeping path

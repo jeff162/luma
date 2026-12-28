@@ -34,13 +34,13 @@ function accountLabel(txn) {
 export function getTransactionShareFields(txn) {
   if (!txn) return []
   const fields = []
-  const push = (label, value) => {
+  const push = (label, value, { numeric = false } = {}) => {
     const text = value == null ? '' : String(value).trim()
-    if (text) fields.push({ label, value: text })
+    if (text) fields.push({ label, value: text, ...(numeric && { numeric }) })
   }
 
   push('Date', formatDate(txn.date))
-  push('Amount', formatTransactionAmount(txn.amount))
+  push('Amount', formatTransactionAmount(txn.amount), { numeric: true })
   push('Merchant', getTxnMerchantLabel(txn))
   push('Account', accountLabel(txn))
   push('Category', splitCategoryNames(txn) || txn.category_name || 'Uncategorized')
@@ -77,9 +77,10 @@ export const TRANSACTION_SHARE_COLUMNS = [
 ]
 
 // Leading characters a spreadsheet reads as the start of a formula. Merchant names and the like are
-// largely written by others, so a text cell starting with one is prefixed with `'` in the plain-text
-// copy, which a spreadsheet takes as "this is text" (backup.py's CSV export does the same). A `numeric`
-// column is left alone: a negative amount starts with `-` and has to stay a number.
+// largely written by others, so a text cell starting with one is prefixed with `'`, which a spreadsheet
+// takes as "this is text" (backup.py's CSV export does the same). The HTML copy is guarded too: a
+// spreadsheet offered both forms generally takes that one. A `numeric` column or field is left alone: a
+// negative amount starts with `-` and has to stay a number.
 const SPREADSHEET_FORMULA_START = /^[=+\-@\t\r]/
 
 function spreadsheetSafe(text, col) {
@@ -131,8 +132,8 @@ export function tableShareText(columns, rows, { header = true } = {}) {
 export function buildSingleShareHtml(txn) {
   const rows = getTransactionShareFields(txn).map(field => (
     field.label
-      ? `<tr><td style="padding:2px 12px 2px 0;color:#666;vertical-align:top;white-space:nowrap">${escapeHtml(field.label)}</td><td style="padding:2px 0;vertical-align:top">${escapeHtml(field.value)}</td></tr>`
-      : `<tr><td colspan="2" style="padding:2px 0;color:#666">${escapeHtml(field.value)}</td></tr>`
+      ? `<tr><td style="padding:2px 12px 2px 0;color:#666;vertical-align:top;white-space:nowrap">${escapeHtml(field.label)}</td><td style="padding:2px 0;vertical-align:top">${escapeHtml(spreadsheetSafe(field.value, field))}</td></tr>`
+      : `<tr><td colspan="2" style="padding:2px 0;color:#666">${escapeHtml(spreadsheetSafe(field.value, field))}</td></tr>`
   )).join('')
   return `<table style="border-collapse:collapse;font-size:13px">${rows}</table>`
 }
@@ -147,7 +148,7 @@ function tableShareHtml(columns, rows) {
     .map(col => `<th style="text-align:${align(col)};padding:3px 10px;border-bottom:1px solid #ccc;color:#666">${escapeHtml(col.label)}</th>`)
     .join('')
   const body = rows.map(cells => (
-    `<tr>${cells.map((cell, i) => `<td style="text-align:${align(columns[i])};padding:3px 10px;border-bottom:1px solid #eee">${escapeHtml(cell)}</td>`).join('')}</tr>`
+    `<tr>${cells.map((cell, i) => `<td style="text-align:${align(columns[i])};padding:3px 10px;border-bottom:1px solid #eee">${escapeHtml(spreadsheetSafe(cell, columns[i]))}</td>`).join('')}</tr>`
   )).join('')
   return `<table style="border-collapse:collapse;font-size:13px"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`
 }

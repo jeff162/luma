@@ -455,9 +455,11 @@ wait or fail for its duration. In particular:
   rescan, and the checks that look only at the rows an ingest brought, `data-model.md` → *Checks owed to
   new rows*), the debt is recorded inside the write so a failure does not lose it. A long read inside a
   write transaction blocks writers too, because the lock is held from the first write to the commit.
-  Merging accounts and changing a connection's mapping are the exception: each compares its accounts' rows
+  There are two exceptions. Merging accounts and changing a connection's mapping compare the accounts' rows
   for duplicates inside the write, so the accounts are never joined with that comparison missing. It covers
-  only the groups involved.
+  only the groups involved. An Amazon import matches its orders to card charges inside its write, so its
+  result can say how many matched and the orders are never in the ledger without their links. That matching
+  is most of the time the import holds the lock.
 - **A read endpoint never holds the write lock past its own write.** SQLite takes the lock for a DELETE
   or UPDATE even when it matches nothing, and the caller's transaction then holds it until the block
   ends. So a read path's maintenance write runs only when a read has found something to change, a cache
@@ -465,8 +467,8 @@ wait or fail for its duration. In particular:
 
 **A file import holds its write transaction from first row to commit**: there is nothing to fetch
 between rows, and a failed import leaves nothing behind. Its progress therefore cannot be read from the
-database, so the run reports into an in-memory registry (`services/import_progress.py`) that the browser
-polls.
+database, so a CSV import, the one that can run long enough to need it, reports into an in-memory registry
+(`services/import_progress.py`) that the browser polls.
 
 **A request-driven catch-up claims itself before its long work** (`single_runner`,
 `backend/db/database.py`). The background catch-up, a second tab and a page mount can each ask for the
@@ -494,9 +496,11 @@ server*). So a request should make few calls and fetch few rows:
 **An expression in a predicate needs an index on that same expression.** SQLite matches the expression
 textually, so a function around a column opts the query out of every index on the column.
 `idx_txn_amount_round` exists because the cross-account duplicate sweep joins on `ROUND(amount, 2)`. A
-date window beside it is written as a range on the bare `date` column, which the index's second column
-serves; a window written as `ABS(julianday(t.date) - julianday(?))` is a function too, and reads every
-row of the amount in the ledger's history.
+lookup of one amount near one date writes its window as a range on the bare `date` column, which the index's
+second column serves; a window written as `ABS(julianday(t.date) - julianday(?))` is a function too, and
+reads every row of the amount in the ledger's history. The sweep reads that much by design: a pair may match
+on the transaction date or the posted date, and no single range covers both. So its cost grows with how often
+an amount recurs in the whole history.
 
 **Commits are durable and cheap.** No `PRAGMA synchronous` is set, so it is `FULL`: each commit fsyncs
 the WAL. That is why the sync path commits per page.

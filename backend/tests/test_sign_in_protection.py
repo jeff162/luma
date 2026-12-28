@@ -15,7 +15,7 @@ import unittest
 
 import itsdangerous
 
-from backend.db.control_database import TOTP_PERIOD, _totp_code
+from backend.db.control_database import TOTP_PERIOD, _totp_code, get_login_account, update_user
 from backend.services import attempt_limiter
 from backend.tests._api_client import STRONG_PASSPHRASE, api_client, limiter_clock
 
@@ -92,6 +92,9 @@ class LimiterTests(unittest.TestCase):
 
 class _SignInOn(unittest.TestCase):
     """The harness identity ("Tester") becomes the admin; "Sam" becomes a member with a password."""
+
+    def _cookies(self, client) -> dict:
+        return dict(client.cookies)
 
     def _turn_sign_in_on(self, client) -> None:
         admin_id = client.get("/api/auth/me").json()["user"]["id"]
@@ -216,6 +219,49 @@ class TwoFactorGuessingTests(_SignInOn):
             replayed = client.post("/api/auth/2fa/verify", json={"code": code})
             self.assertEqual(replayed.status_code, 401, replayed.text)
 
+    def test_a_working_authenticator_cannot_be_replaced_from_the_session_alone(self):
+        with api_client() as (client, _), limiter_clock():
+            self._turn_sign_in_on(client)
+            self._sign_in(client, "Sam", MEMBER_PASSWORD)
+            before = client.post("/api/auth/2fa/setup").json()["secret"]
+            begun_earlier = self._cookies(client)
+            client.post("/api/auth/2fa/confirm", json={"secret": before, "code": _totp_code(before)})
+            self.assertEqual(client.post("/api/auth/2fa/setup").status_code, 409)
+            # Nor from a setup begun before it was turned on.
+            client.cookies.clear()
+            client.cookies.update(begun_earlier)
+            again = client.post("/api/auth/2fa/confirm", json={"secret": before, "code": _totp_code(before)})
+            self.assertEqual(again.status_code, 409, again.text)
+
+    def test_a_waiting_second_factor_ends_with_the_password_the_account_or_a_lockout(self):
+        """The cookie holding the wait can be copied, so what ends it has to be on the server."""
+        with api_client() as (client, _), limiter_clock() as clock:
+            self._turn_sign_in_on(client)
+            secret = self._enable_two_factor(client)
+            member = get_login_account("Sam")["id"]
+            endings = {
+                "password": lambda: update_user(member, password=MEMBER_PASSWORD),
+                "change required": lambda: update_user(member, must_change_password=True),
+                "disabled": lambda: update_user(member, status="disabled"),
+                "lockout": lambda: [
+                    (client.post("/api/auth/2fa/verify", json={"code": _wrong_code(secret)}), clock.advance(SPACING))
+                    for _ in range(attempt_limiter.MAX_CONSECUTIVE_FAILURES)
+                ],
+            }
+            for name, end in endings.items():
+                with self.subTest(name):
+                    clock.advance(attempt_limiter.LOCKOUT_SECONDS)
+                    update_user(member, status="active", must_change_password=False)
+                    client.cookies.clear()
+                    self._to_second_factor(client)
+                    held = self._cookies(client)
+                    end()
+                    clock.advance(attempt_limiter.LOCKOUT_SECONDS)
+                    client.cookies.clear()
+                    client.cookies.update(held)
+                    late = client.post("/api/auth/2fa/verify", json={"code": _totp_code(secret)})
+                    self.assertEqual(late.status_code, 400, late.text)
+
     def test_turning_two_factor_off_is_limited_like_signing_in(self):
         """A stolen session must not be able to guess its way to switching the second factor off."""
         with api_client() as (client, _), limiter_clock() as clock:
@@ -268,9 +314,6 @@ class VaultGuessingTests(unittest.TestCase):
 
 
 class SessionEndingTests(_SignInOn):
-    def _cookies(self, client) -> dict:
-        return dict(client.cookies)
-
     def _use(self, client, cookies: dict) -> None:
         client.cookies.clear()
         for name, value in cookies.items():
@@ -302,6 +345,27 @@ class SessionEndingTests(_SignInOn):
             self._use(client, sams_browser)
             self.assertEqual(client.get("/api/auth/me").status_code, 401)
 
+    def test_a_browser_left_choosing_a_password_cannot_replace_one_chosen_since(self):
+        with api_client() as (client, _), limiter_clock() as clock:
+            self._turn_sign_in_on(client)
+            member = get_login_account("Sam")["id"]
+            update_user(member, password="")
+            self._login(client, "Sam", "")
+            left_open = self._cookies(client)
+            client.cookies.clear()
+            clock.advance(SPACING)
+            self._login(client, "Sam", "")
+            chosen = client.post("/api/auth/change-password", json={"new_password": "the-owners-password"})
+            self.assertEqual(chosen.status_code, 200, chosen.text)
+
+            client.cookies.clear()
+            client.cookies.update(left_open)
+            late = client.post("/api/auth/change-password", json={"new_password": "somebody-elses"})
+            self.assertEqual(late.status_code, 400, late.text)
+            client.cookies.clear()
+            clock.advance(SPACING)
+            self._sign_in(client, "Sam", "the-owners-password")
+
     def test_changing_your_own_password_keeps_this_browser_signed_in(self):
         with api_client() as (client, _):
             self._turn_sign_in_on(client)
@@ -311,7 +375,12 @@ class SessionEndingTests(_SignInOn):
             self._sign_in(client, "Tester", ADMIN_PASSWORD)
             me = client.get("/api/auth/me").json()["user"]["id"]
 
-            changed = client.patch(f"/api/auth/users/{me}", json={"password": "a-new-admin-password"})
+            # The form for resetting somebody else's password asks for no current one, so it refuses one's own.
+            unproven = client.patch(f"/api/auth/users/{me}", json={"password": "a-new-admin-password"})
+            self.assertEqual(unproven.status_code, 400, unproven.text)
+            changed = client.post("/api/auth/password", json={
+                "current_password": ADMIN_PASSWORD, "new_password": "a-new-admin-password",
+            })
             self.assertEqual(changed.status_code, 200, changed.text)
             self.assertEqual(client.get("/api/auth/me").status_code, 200)
 

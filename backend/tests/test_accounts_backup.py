@@ -50,6 +50,8 @@ CONTROL_TABLES_LEFT_OUT = {
     # Signed-in browsers. A restore replaces the identities they were authenticated against, so it ends
     # them all rather than carrying any.
     "sign_in_session",
+    # Sign-ins part-way through on this machine, which a restore ends with the rest.
+    "pending_sign_in",
     # This install's own record of the backups it wrote, kept so a passphrase change can name the files it
     # strands. It describes files, not people, and must survive a restore — the moment it is most wanted.
     "credentials_export",

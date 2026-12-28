@@ -86,6 +86,7 @@ ARGON2_LANES = 4
 ARGON2_MEMORY_KIB = 64 * 1024
 
 DEK_BYTES = 32  # AES-256
+PRF_OUTPUT_BYTES = 32  # what a passkey's `prf` extension returns (HMAC-SHA-256)
 
 # Idle auto-lock: an unlocked DEK is dropped from memory after this long without use. Long enough for one
 # sitting (a sync's repeated requests, a bank's sign-in, a few changes in Vault settings) and no longer,
@@ -230,6 +231,10 @@ class MissingCredential(Exception):
     re-authorize should refuse and send the user to a fresh connect (there is no credential to repair),
     and a sync should skip.
     """
+
+
+class RotationBlocked(Exception):
+    """The workspace key cannot be replaced yet. The message says what has to happen first."""
 
 
 class VaultDecryptError(Exception):
@@ -781,12 +786,16 @@ def _open_slot(slot: dict, secret: str, *, user_id: str) -> tuple[bytes | None, 
 
 
 def _compose_slot(
-    user_id: str, *, method: str, secret: str, dek: bytes | None,
+    user_id: str, *, method: str, secret: str, deks: list[bytes] | None,
     slot_id: str | None = None, label: str | None = None,
     credential_id: str | None = None, prf_salt: str | None = None, rp_id: str | None = None,
     private_key: bytes | None = None, replaces_access: bool = False,
 ) -> dict:
-    """Build one format-2 slot row for `_store_slot`, writing nothing. `dek=None` leaves it pending a grant.
+    """Build one format-2 slot row for `_store_slot`, writing nothing. `deks=None` leaves it pending a grant.
+
+    `deks` is what the caller's own slot or session opened: the workspace key, followed by the outgoing one
+    while a rotation is unfinished. The new slot is sealed to both, because the stored credentials may still
+    be under either (`_seal_deks`).
 
     Every slot in the system is built here, which is why the passphrase floor is enforced here too: a
     check on each caller would have to be remembered on the next one, and the one that got missed would
@@ -830,18 +839,39 @@ def _compose_slot(
         rp_id=rp_id,
         public_key=_b64e(public_key),
         wrapped_private_key=_wrap(kek, private_key, aad=_private_key_aad(user_id, slot_id)),
-        sealed_dek=(
-            _seal(public_key, dek, aad=_sealed_dek_aad(user_id, slot_id)) if dek is not None else None
-        ),
+        **_seal_deks(public_key, deks, aad=_sealed_dek_aad(user_id, slot_id)),
         meets_production_min=True,
         strength_basis=STRENGTH_BASIS,
         replaces_access=replaces_access,
     )
 
 
-def _store_slot(row: dict) -> str:
-    """Write a slot built by `_compose_slot`. Returns its id."""
-    return cdb.upsert_vault_slot(**row)
+def _seal_deks(public_key: bytes, deks: list[bytes] | None, *, aad: bytes) -> dict:
+    """The two seal columns of a slot that is to open with `deks`: the current key and, while a rotation is
+    unfinished, the outgoing one."""
+    current, previous = (*(deks or []), None, None)[:2]
+    return {
+        "sealed_dek": _seal(public_key, current, aad=aad) if current else None,
+        "sealed_dek_prev": _seal(public_key, previous, aad=aad) if previous else None,
+    }
+
+
+def _deks_to_seal(user_id: str) -> list[bytes]:
+    """The keys this session may hand to a slot.
+
+    A session holding one key while a rotation is unfinished opened the vault before it began, so its key is
+    the outgoing one and a slot given only that would open nothing once the rotation finishes. It is locked
+    instead, and unlocking again picks up both."""
+    deks = require_deks(user_id)
+    if len(deks) == 1 and cdb.vault_rotation_unfinished():
+        lock(user_id)
+        raise VaultLocked("the vault key is being replaced — unlock the vault again")
+    return deks
+
+
+def _store_slot(row: dict, *, founding: bool = False) -> str | None:
+    """Write a slot built by `_compose_slot`. Returns its id, or None when a `founding` one came second."""
+    return cdb.upsert_vault_slot(**row, founding=founding)
 
 
 def _rewrap_private_key(slot: dict, secret: str, private_key: bytes, *, user_id: str, keeps_secret: bool,
@@ -894,9 +924,16 @@ def set_passphrase(user_id: str, passphrase: str) -> None:
     else:
         dek = None
 
-    _store_slot(_compose_slot(
-        user_id, method="passphrase", secret=passphrase, dek=dek, slot_id=existing["id"] if existing else None,
-    ))
+    def compose(deks):
+        return _compose_slot(
+            user_id, method="passphrase", secret=passphrase, deks=deks,
+            slot_id=existing["id"] if existing else None, replaces_access=_awaiting_reapproval(user_id),
+        )
+
+    if dek is None or _store_slot(compose([dek]), founding=True) is None:
+        # Enrolling, or someone else's first passphrase was stored while this one was being derived.
+        dek = None
+        _store_slot(compose(None))
     # Choosing the secret counts as presenting it — otherwise setting up a vault and immediately adding
     # a passkey would ask for the passphrase that was typed seconds earlier. Safe in both surviving
     # branches: one has no existing access to escalate from, the other writes a slot that opens nothing
@@ -922,7 +959,7 @@ def change_passphrase(user_id: str, old_passphrase: str, new_passphrase: str) ->
     if slot["format"] == 1:
         # No keypair to rewrap yet — the change is also the conversion.
         new_slot = _compose_slot(
-            user_id, method="passphrase", secret=new_passphrase, dek=deks[0] if deks else None,
+            user_id, method="passphrase", secret=new_passphrase, deks=deks,
             slot_id=slot["id"],
         )
         _store_slot(new_slot)
@@ -1472,6 +1509,7 @@ def vault_members() -> list[dict]:
             "user_id":      m["user_id"],
             "display_name": m["display_name"] or m["username"],
             "role":         m["role"],
+            "active":       m["status"] == "active",
             "method_count": m["method_count"],
             "since":        m["since"],
         }
@@ -1494,7 +1532,7 @@ def grant_access(granter_id: str, slot_id: str) -> dict:
         raise ValueError("no such vault access request")
     if slot_holds_dek(slot):
         raise ValueError("this user already has vault access")
-    dek = require_dek(granter_id)
+    deks = _deks_to_seal(granter_id)
     # The fourth door, and the only one that mints a durable unlock method for *somebody else*. Gated for
     # the same reason as the other three, with a shorter path to abuse than any of them: with sign-in
     # protection off, anyone can create an identity, set a passphrase on it (which lands pending), and
@@ -1503,7 +1541,7 @@ def grant_access(granter_id: str, slot_id: str) -> dict:
     require_recent_proof(granter_id)
     cdb.set_vault_slot_sealed_dek(
         slot_id,
-        _seal(_b64d(slot["public_key"]), dek, aad=_sealed_dek_aad(slot["user_id"], slot_id)),
+        **_seal_deks(_b64d(slot["public_key"]), deks, aad=_sealed_dek_aad(slot["user_id"], slot_id)),
     )
     return {"user_id": slot["user_id"], "slot_id": slot_id}
 
@@ -1589,6 +1627,10 @@ def rotate_dek(user_id: str, *, reason: str) -> dict:
     that remain keep working; slots deleted first (see `revoke_access`) are simply not re-sealed, which
     is what ends their access.
 
+    A slot still in the legacy format has no public key to seal to, and only its owner's next unlock gives it
+    one, so it stops the rotation before anything changes (`RotationBlocked`). Leaving it out would end that
+    member's access without anyone having asked for it.
+
     **Three phases, because no transaction spans both databases.** Slots live in the control DB and the
     ciphertext in the data DB, so a single failure between the two writes could otherwise leave rows
     sealed under a key no slot can produce — every credential lost, which for a data source is a
@@ -1603,27 +1645,40 @@ def rotate_dek(user_id: str, *, reason: str) -> dict:
     would push the key the ciphertext is actually under off the end of the two the slots can hold —
     turning a recoverable state into the exact loss the phases exist to prevent. So a vault that still
     carries a previous seal finishes the rotation already in flight, and only a settled one mints a new
-    key.
+    key. Every slot written meanwhile is sealed to both keys (`_seal_deks`), so finishing strands none.
     """
     if reason not in ROTATION_REASONS:
         raise ValueError("a key replacement must state whether it ends someone's access or is routine")
     deks = require_deks(user_id)
-    granted = [s for s in cdb.list_vault_slots() if slot_holds_dek(s)]
-    resuming = any(s["sealed_dek_prev"] for s in granted)
+    resuming = cdb.vault_rotation_unfinished()
+    if resuming and len(deks) == 1:
+        # Only one of the two keys, and nothing says which. Finishing under the outgoing one would discard
+        # the key every slot now leads with.
+        lock(user_id)
+        raise RotationBlocked(
+            "An earlier key replacement did not finish. Unlock the vault again and retry. If this repeats, "
+            "use another unlock method or ask another vault member to replace the key."
+        )
+    new_dek = deks[0] if resuming else os.urandom(DEK_BYTES)
 
-    if resuming:
-        new_dek = deks[0]
-    else:
-        new_dek = os.urandom(DEK_BYTES)
-        # Phase 1 — every remaining slot can reach both keys.
-        for slot in granted:
-            cdb.set_vault_slot_sealed_dek(
-                slot["id"],
-                _seal(_b64d(slot["public_key"]), new_dek, aad=_sealed_dek_aad(slot["user_id"], slot["id"])),
-                keep_previous=True,
+    def seal(slot: dict) -> str:
+        if slot["format"] == 1:
+            raise RotationBlocked(
+                f"{slot['member']} has to unlock the vault once with their passphrase before its key can be "
+                "replaced, because their access is stored in an older format. Nothing was changed."
             )
+        return _seal(_b64d(slot["public_key"]), new_dek, aad=_sealed_dek_aad(slot["user_id"], slot["id"]))
+
+    # Phase 1 — every remaining slot can reach both keys.
+    if not cdb.reseal_vault_slots(seal, resuming=resuming):
+        lock(user_id)
+        raise VaultLocked("the vault key was replaced in another session — unlock the vault again")
+    if not resuming:
         deks = [new_dek] + deks
         _cache_put(user_id, deks)
+    # Every other session holds only the outgoing key, and anything it sealed from here on would be lost with
+    # that key. They read as locked, and their next unlock picks up the new one.
+    _lock_every_other_session(user_id)
 
     # Phase 2 — re-seal the ciphertext itself, one transaction over the data DB. Every key the caller
     # holds is offered to the decrypt, because a resumed rotation meets rows under either of them.
@@ -1651,10 +1706,10 @@ def rotate_dek(user_id: str, *, reason: str) -> dict:
     )
     cdb.clear_vault_slot_previous_deks()
     _cache_put(user_id, new_dek)
-    # Every other session holds only keys that now open nothing. Dropping them makes those sessions read as
-    # locked rather than failing to decrypt, and their next unlock picks up the new key.
+    # Again, for a session that unlocked meanwhile: it still holds the outgoing key beside the new one, and would
+    # seal it into the next slot it wrote as though a rotation were unfinished.
     _lock_every_other_session(user_id)
-    return {"slots_resealed": len(granted), "secrets_reencrypted": rewritten, "resumed": resuming}
+    return {"slots_resealed": cdb.vault_slot_count(), "secrets_reencrypted": rewritten, "resumed": resuming}
 
 
 # --- Passkey slots (WebAuthn PRF) ----------------------------------------------------------------
@@ -1691,6 +1746,21 @@ def passkey_credentials(user_id: str) -> list[dict]:
     ]
 
 
+def _is_prf_output(value: str) -> bool:
+    """Whether this is what the PRF extension returns: 32 bytes. Nothing stretches it on the way to a KEK, so
+    a shorter one would be a slot weaker than the passphrase floor allows any slot to be."""
+    try:
+        return len(base64.b64decode(value or "", validate=True)) == PRF_OUTPUT_BYTES
+    except ValueError:
+        return False
+
+
+def _awaiting_reapproval(user_id: str) -> bool:
+    """Whether this user is already waiting to be let back in, so that writing another pending slot keeps
+    telling the approver that the access existed before."""
+    return any(s["replaces_access"] and not slot_holds_dek(s) for s in cdb.list_vault_slots(user_id))
+
+
 def register_passkey_slot(user_id: str, *, credential_id: str, prf_output: str,
                           prf_salt: str, rp_id: str | None = None, label: str | None = None) -> dict:
     """Add a passkey as an unlock method, or record it as pending when this user has no access yet.
@@ -1698,25 +1768,27 @@ def register_passkey_slot(user_id: str, *, credential_id: str, prf_output: str,
     Enrolling by passkey is allowed for exactly the reason a keypair slot makes possible: the grant
     later needs only the public key this writes now, not a live ceremony with the authenticator.
     """
+    if not _is_prf_output(prf_output):
+        raise ValueError("that passkey did not return a usable vault key")
     if cdb.get_vault_slot_by_credential(credential_id):
         raise ValueError("that passkey is already registered")
     if user_has_slot(user_id):
         # Adding a method to a vault this user can already open must seal the real DEK into it. Writing
         # it pending instead would put someone who already has access into the approval queue, and
         # minting a key would strand every credential — so the caller has to be holding the genuine one.
-        dek = require_dek(user_id)
+        deks = _deks_to_seal(user_id)
         # And holding it is not enough on its own: this is one of the three doors that mint a durable
         # credential. Checked after the DEK so a locked vault reports itself as locked, which is the
         # more useful answer and the one the caller can act on.
         require_recent_proof(user_id)
     else:
-        dek = None
+        deks = None
     slot_id = _store_slot(_compose_slot(
-        user_id, method="passkey", secret=prf_output, dek=dek,
+        user_id, method="passkey", secret=prf_output, deks=deks,
         label=(label or "").strip() or "Passkey", credential_id=credential_id, prf_salt=prf_salt,
-        rp_id=rp_id,
+        rp_id=rp_id, replaces_access=deks is None and _awaiting_reapproval(user_id),
     ))
-    return {"slot_id": slot_id, "pending": dek is None}
+    return {"slot_id": slot_id, "pending": deks is None}
 
 
 def unlock_with_passkey(user_id: str, credential_id: str, prf_output: str, *, rp_id: str | None = None) -> bytes:
@@ -1753,7 +1825,7 @@ def set_passphrase_with_passkey(user_id: str, credential_id: str, prf_output: st
         raise VaultAccessPending("vault access has not been granted for this passkey yet")
     existing = cdb.get_vault_slot(user_id, "passphrase")
     new_slot = _compose_slot(  # refuses a passphrase below the floor
-        user_id, method="passphrase", secret=new_passphrase, dek=deks[0],
+        user_id, method="passphrase", secret=new_passphrase, deks=deks,
         slot_id=existing["id"] if existing else None,
     )
 
@@ -1782,7 +1854,7 @@ def request_reenrolment(user_id: str, new_passphrase: str) -> dict:
         # Being able to open the vault means a proof-carrying path is available, and those keep the
         # user's access instead of parking it behind someone else's approval.
         raise ValueError("this vault is already open — change the passphrase instead of re-enrolling")
-    if not [m for m in vault_members() if m["user_id"] != user_id]:
+    if not [m for m in vault_members() if m["user_id"] != user_id and m["active"]]:
         raise VaultLocked(
             "nobody else can open this vault, so a new passphrase could never be approved — "
             "use a recovery code, or rebuild the vault"
@@ -1790,7 +1862,7 @@ def request_reenrolment(user_id: str, new_passphrase: str) -> dict:
 
     existing = cdb.get_vault_slot(user_id, "passphrase")
     _store_slot(_compose_slot(
-        user_id, method="passphrase", secret=new_passphrase, dek=None,
+        user_id, method="passphrase", secret=new_passphrase, deks=None,
         slot_id=existing["id"] if existing else None,
         replaces_access=True,
     ))
@@ -1906,10 +1978,10 @@ def issue_recovery_code(user_id: str) -> str:
     invariant — issuing a new code retires the old one, so a code written down and then regenerated stops
     working, which is the property the user is relying on when they regenerate after a scare.
     """
-    dek = require_dek(user_id)
+    deks = _deks_to_seal(user_id)
     require_recent_proof(user_id)  # after the DEK, so a locked vault reports itself as locked
     code = generate_recovery_code()
-    _store_slot(_compose_slot(user_id, method="recovery", secret=normalize_recovery_code(code), dek=dek))
+    _store_slot(_compose_slot(user_id, method="recovery", secret=normalize_recovery_code(code), deks=deks))
     return code
 
 
@@ -1937,7 +2009,7 @@ def recover_with_code(user_id: str, code: str, new_passphrase: str) -> str:
         raise VaultLocked("this recovery code no longer carries the workspace key")
     existing = cdb.get_vault_slot(user_id, "passphrase")
     new_slot = _compose_slot(  # refuses a passphrase below the floor, leaving the code live
-        user_id, method="passphrase", secret=new_passphrase, dek=deks[0],
+        user_id, method="passphrase", secret=new_passphrase, deks=deks,
         slot_id=existing["id"] if existing else None,
     )
 

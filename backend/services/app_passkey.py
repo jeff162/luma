@@ -21,6 +21,9 @@ counter is allowed to move.
 
 import hashlib
 import json
+import secrets
+import threading
+import time
 
 import webauthn
 from webauthn.helpers import bytes_to_base64url
@@ -51,6 +54,47 @@ class PasskeyRejected(Exception):
     """A ceremony that did not verify. The message is shown to the user, so it says what to do next
     rather than which check failed — a caller who presented a bad assertion learns nothing useful from
     the distinction, and an attacker probing the endpoint learns something from every distinction."""
+
+
+# --- Single use of a sign-in challenge ------------------------------------------------------------
+#
+# The challenge travels in the browser's signed session, so removing it there on use leaves any earlier copy
+# of that cookie still holding it. The authenticator's counter would refuse the repeat, but one that keeps no
+# counter cannot. So the server remembers each challenge that signed somebody in for as long as it could be
+# presented again. Only a verified sign-in is remembered, which keeps a public endpoint from growing this.
+#
+# In memory, like the vault's unlocks: a challenge names the process that issued it, so a restart ends every
+# outstanding one instead of forgetting which were spent.
+
+CHALLENGE_MAX_AGE_SECONDS = 10 * 60
+_PROCESS = secrets.token_urlsafe(16)
+_spent_lock = threading.Lock()
+_spent: dict[str, float] = {}
+
+
+def issue_challenge(challenge: str) -> dict:
+    """What the session holds until the ceremony completes (`open_challenge`)."""
+    return {"challenge": challenge, "issued_by": _PROCESS, "issued_at": time.monotonic()}
+
+
+def open_challenge(held: dict | None) -> str | None:
+    """The challenge a session is holding, or None once it has expired or signed somebody in."""
+    if not isinstance(held, dict) or held.get("issued_by") != _PROCESS:
+        return None
+    if time.monotonic() - held["issued_at"] > CHALLENGE_MAX_AGE_SECONDS:
+        return None
+    with _spent_lock:
+        return None if held["challenge"] in _spent else held["challenge"]
+
+
+def _spend_challenge(challenge: str) -> None:
+    now = time.monotonic()
+    with _spent_lock:
+        for old in [c for c, at in _spent.items() if now - at > CHALLENGE_MAX_AGE_SECONDS]:
+            del _spent[old]
+        if challenge in _spent:
+            raise PasskeyRejected("That sign-in attempt was already used. Try again.")
+        _spent[challenge] = now
 
 
 # User verification is required on both ceremonies, and it is the load-bearing setting in this file:
@@ -239,6 +283,8 @@ def verify_assertion(*, credential: dict, challenge: str, rp_id: str, origin: st
         raise PasskeyRejected(
             "That passkey does not match its account here. Remove it under Security in Settings and add it again."
         )
+
+    _spend_challenge(challenge)
 
     # A counter that stayed at 0 is not a regression: an authenticator is free to keep no counter at
     # all, and the platform ones backed by a synced keychain do exactly that. `py_webauthn` already

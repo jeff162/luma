@@ -32,7 +32,7 @@ The one part that needs care: a session whose password has been accepted but whi
 data until a second factor exists.
 
 - **Precedent:** the forced password change at sign-in already works this way. `routers/auth.py` → `login`
-  parks the user in `pending_password_change_user_id` and `change-password` finishes the sign-in. A third
+  parks the user in a waiting sign-in (`sign_in_sessions.begin_step`) and `change-password` finishes the sign-in. A third
   pending state (for example `pending_second_factor_user_id`) follows the same pattern, and the forced
   password change, when both apply, comes first.
 - **What the pending state may reach:** only the calls that set up a factor — authenticator setup and

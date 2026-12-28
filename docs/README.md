@@ -84,7 +84,7 @@ index in [`backlog/README.md`](backlog/README.md).
 - [Reading and deleting outside the data directory](security-model.md#reading-and-deleting-outside-the-data-directory)
 - [Rendering documents a user supplied](security-model.md#rendering-documents-a-user-supplied)
 - [Text from others in a spreadsheet](security-model.md#text-from-others-in-a-spreadsheet)
-- [A user's text in the server log](security-model.md#a-users-text-in-the-server-log)
+- [A client's text in the server log](security-model.md#a-clients-text-in-the-server-log)
 - [What the vault encrypts](security-model.md#what-the-vault-encrypts)
 - [Revocation](security-model.md#revocation)
 - [Identity and the network perimeter](security-model.md#identity-and-the-network-perimeter)

@@ -110,6 +110,7 @@ function OwnPasswordPanel({ user, passwordPolicy }) {
 function SignInPasskeysPanel({ user, onUserChange }) {
   const [params, setParams] = useState(null)
   const [label, setLabel] = useState('')
+  const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   // A failed add is told in a notice, a dismissed prompt included. The ceremony takes the user out to the
@@ -126,11 +127,15 @@ function SignInPasskeysPanel({ user, onUserChange }) {
     return () => { cancelled = true }
   }, [])
 
-  async function addPasskey() {
+  // The password is asked for because a passkey signs in on its own from then on, so the session alone must
+  // not be enough to add one.
+  async function addPasskey(e) {
+    e.preventDefault()
+    if (!password || busy) return
     setBusy(true)
     setError('')
     try {
-      const { options } = await api.beginSignInPasskeyRegistration()
+      const { options } = await api.beginSignInPasskeyRegistration(password)
       const result = await registerSignInPasskey(options)
       if (!result.ok) {
         // The shared wording for a dismissed prompt is the sign-in screen's ("nothing was signed in").
@@ -142,6 +147,7 @@ function SignInPasskeysPanel({ user, onUserChange }) {
       const resp = await api.completeSignInPasskeyRegistration(result.credential, label.trim())
       onUserChange(resp.user)
       setLabel('')
+      setPassword('')
     } catch (err) {
       setAddFailure(err.message || 'That passkey could not be added.')
     } finally {
@@ -202,7 +208,8 @@ function SignInPasskeysPanel({ user, onUserChange }) {
       )}
 
       {availability.available ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+        <form onSubmit={addPasskey} style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+          <PasswordManagerUsername value={user?.username || ''} />
           <input
             value={label}
             onChange={e => setLabel(e.target.value)}
@@ -210,10 +217,17 @@ function SignInPasskeysPanel({ user, onUserChange }) {
             aria-label="Passkey name"
             style={inputStyle}
           />
-          <Button onClick={addPasskey} disabled={busy}>
-            <BusyLabel busy={busy} busyLabel="Waiting for the passkey…">Add a passkey</BusyLabel>
-          </Button>
-        </div>
+          <PasswordInput
+            aria-label="Current password to add a passkey" placeholder="Current password"
+            value={password} onChange={setPassword} disabled={busy}
+            wrapperStyle={{ width: '100%', maxWidth: 260 }} style={PASSWORD_FIELD_STYLE} {...EXISTING_SECRET_PROPS}
+          />
+          <Tooltip describeTrigger content={!password && !busy ? 'Enter the current password.' : ''}>
+            <Button type="submit" disabled={busy || !password}>
+              <BusyLabel busy={busy} busyLabel="Waiting for the passkey…">Add a passkey</BusyLabel>
+            </Button>
+          </Tooltip>
+        </form>
       ) : (
         <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 12 }}>
           {PASSKEY_SIGN_IN_UNAVAILABLE[availability.reason] || 'Passkeys cannot be added on this connection.'}

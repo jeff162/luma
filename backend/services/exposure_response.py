@@ -28,7 +28,7 @@ deactivating it decides the wording: Plaid keeps a rotated-away secret working u
 step is *rotate, enter the new one, then delete the old one* — rotating alone retires nothing.
 """
 
-from backend.db.database import get_db
+from backend.db.database import IRREPLACEABLE_WRITE_WAIT_SECONDS, get_db
 from backend.services import connection_log, crypto_service
 from backend.services.providers import UnknownProviderError, get_adapter, resolve_app_config
 from backend.services.providers.config import sync_marker_is_live
@@ -38,6 +38,8 @@ REISSUED = "reissued"      # a new credential is stored and the copied one no lo
 MANUAL = "manual"          # the provider cannot reissue; revoke it there, then link again
 FAILED = "failed"          # the provider refused or errored; the stored credential is unchanged
 UNREADABLE = "unreadable"  # nothing could be decrypted, so nothing was sent
+
+NOT_STORED = "The provider replaced this credential but the new one could not be saved. Reconnect it to sync again."
 
 
 class SyncInProgress(Exception):
@@ -78,46 +80,64 @@ def reissue_all_credentials(user: dict) -> list[dict]:
         raise SyncInProgress("A sync is running. Wait for it to finish, then try again.")
 
     outcomes, failures = [], {}
-    for row in connections:
-        base = {"connection_id": row["id"], "provider": row["provider"], "label": _connection_label(row),
-                "covered_by_app_secret": False}
-        try:
-            adapter = get_adapter(row["provider"])
-        except UnknownProviderError:
-            outcomes.append({**base, "outcome": MANUAL, "detail": "This data source is no longer supported."})
-            continue
-        base["covered_by_app_secret"] = adapter.credential_needs_app_secret
-        if not adapter.reissues_credential:
-            outcomes.append({**base, "outcome": MANUAL, "detail": None})
-            continue
+    # The connection whose old credential is dead and whose replacement is not stored yet.
+    spent = None
+    try:
+        # Held, so closing Vault settings or signing out during a provider call cannot take the key away
+        # before the replacement is sealed.
+        with crypto_service.unlock_held(user["id"]):
+            for row in connections:
+                base = {"connection_id": row["id"], "provider": row["provider"], "label": _connection_label(row),
+                        "covered_by_app_secret": False}
+                try:
+                    adapter = get_adapter(row["provider"])
+                except UnknownProviderError:
+                    outcomes.append({**base, "outcome": MANUAL, "detail": "This data source is no longer supported."})
+                    continue
+                base["covered_by_app_secret"] = adapter.credential_needs_app_secret
+                if not adapter.reissues_credential:
+                    outcomes.append({**base, "outcome": MANUAL, "detail": None})
+                    continue
 
-        try:
-            credential = crypto_service.decrypt_connection_credential(
-                user, row["provider"], row["external_id"], row["credential"], row["credential_enc"],
-            )
-        except (crypto_service.VaultDecryptError, crypto_service.MissingCredential):
-            outcomes.append({**base, "outcome": UNREADABLE, "detail": None})
-            continue
+                try:
+                    credential = crypto_service.decrypt_connection_credential(
+                        user, row["provider"], row["external_id"], row["credential"], row["credential_enc"],
+                    )
+                except (crypto_service.VaultDecryptError, crypto_service.MissingCredential):
+                    outcomes.append({**base, "outcome": UNREADABLE, "detail": None})
+                    continue
 
-        try:
-            app_config = {} if not adapter.requires_app_config else (
-                resolve_app_config(user, row["provider"]) or {}
-            )
-            replacement = adapter.reissue_credential(app_config, credential)
-        except Exception as exc:
-            failures[row["id"]] = exc
-            outcomes.append({**base, "outcome": FAILED, "detail": str(exc)[:200] or None})
-            continue
+                try:
+                    app_config = {} if not adapter.requires_app_config else (
+                        resolve_app_config(user, row["provider"]) or {}
+                    )
+                    replacement = adapter.reissue_credential(app_config, credential)
+                except Exception as exc:
+                    failures[row["id"]] = exc
+                    outcomes.append({**base, "outcome": FAILED, "detail": str(exc)[:200] or None})
+                    continue
 
-        stored, stored_enc = crypto_service.encrypt_connection_credential(
-            user, row["provider"], row["external_id"], replacement,
-        )
-        with get_db() as conn:
-            conn.execute(
-                "UPDATE connection SET credential = ?, credential_enc = ? WHERE id = ?",
-                (stored, stored_enc, row["id"]),
-            )
-        outcomes.append({**base, "outcome": REISSUED, "detail": None})
-    connection_log.record_outcomes(connection_log.REISSUE, outcomes, connections, failed=FAILED, errors=failures)
+                spent = row
+                stored, stored_enc = crypto_service.encrypt_connection_credential(
+                    user, row["provider"], row["external_id"], replacement,
+                )
+                with get_db(busy_timeout=IRREPLACEABLE_WRITE_WAIT_SECONDS) as conn:
+                    conn.execute(
+                        "UPDATE connection SET credential = ?, credential_enc = ? WHERE id = ?",
+                        (stored, stored_enc, row["id"]),
+                    )
+                spent = None
+                outcomes.append({**base, "outcome": REISSUED, "detail": None})
+    except Exception as exc:
+        if spent is not None:
+            failures[spent["id"]] = exc
+            outcomes.append({
+                "connection_id": spent["id"], "provider": spent["provider"], "label": _connection_label(spent),
+                "covered_by_app_secret": False, "outcome": FAILED, "detail": NOT_STORED,
+            })
+        raise
+    finally:
+        # Also when the sweep stops early: what it had already replaced happened, whatever came after.
+        connection_log.record_outcomes(connection_log.REISSUE, outcomes, connections, failed=FAILED, errors=failures)
     return outcomes
 

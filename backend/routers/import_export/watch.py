@@ -67,7 +67,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from backend import app_config
-from backend.app_logging import log_error
+from backend.app_logging import log_error, printable_line
 from backend.authorization import require_admin_or_local
 from backend.runtime_config import app_name, data_dir
 from backend.db.database import current_db_path, get_db, refresh_planner_statistics, single_runner
@@ -729,12 +729,19 @@ def _import_ready_csv_file(profile: dict, candidate: dict, text: str) -> dict:
         message = detail.get("message") if isinstance(detail, dict) else detail
         return _parked(REASON_IMPORT_REFUSED, str(message), content_hash)
     except Exception as error:
-        log_error(f"[import-watch] import failed for {candidate['filename']}: {error}", exc_info=error)
+        _log_import_failure("import", candidate, error)
         return _failed(REASON_IMPORT_FAILED, f"The import failed: {error}", content_hash)
 
     return {"state": WATCH_STATE_IMPORTED, "content_hash": content_hash,
             "batch_id": result.get("batch_id"), "imported": int(result.get("imported") or 0),
             "reason": None}
+
+
+def _log_import_failure(what: str, candidate: dict, error: Exception) -> None:
+    """The file may be anyone's who can write to the folder, so its name and what the error quotes from it are
+    cleaned. The traceback carries the error in full."""
+    log_error(f"[import-watch] {what} failed for {printable_line(candidate['filename'], 255)}: "
+              f"{printable_line(error, 500)}", exc_info=error)
 
 
 def _import_ready_amazon_file(profile: dict, candidate: dict, text: str) -> dict:
@@ -821,7 +828,7 @@ def _import_ready_amazon_file(profile: dict, candidate: dict, text: str) -> dict
         message = detail.get("message") if isinstance(detail, dict) else detail
         return _parked(REASON_IMPORT_REFUSED, str(message), content_hash)
     except Exception as error:
-        log_error(f"[import-watch] Amazon import failed for {candidate['filename']}: {error}", exc_info=error)
+        _log_import_failure("Amazon import", candidate, error)
         return _failed(REASON_IMPORT_FAILED, f"The import failed: {error}", content_hash)
 
     counts = summary.get("counts") or {}
@@ -893,7 +900,7 @@ def _import_ready_paypal_statement(profile: dict, candidate: dict, data: bytes) 
         message = detail.get("message") if isinstance(detail, dict) else detail
         return _parked(REASON_IMPORT_REFUSED, str(message), content_hash)
     except Exception as error:
-        log_error(f"[import-watch] statement import failed for {candidate['filename']}: {error}", exc_info=error)
+        _log_import_failure("statement import", candidate, error)
         return _failed(REASON_IMPORT_FAILED, f"The import failed: {error}", content_hash)
 
     return {"state": WATCH_STATE_IMPORTED, "content_hash": content_hash,

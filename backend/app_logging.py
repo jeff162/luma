@@ -29,12 +29,21 @@ import traceback
 
 # The record attribute `app_log_file` reads to keep a line below WARNING.
 KEEP_IN_FILE_ATTR = "keep_in_file"
+# The record attribute marking a line that a client's request alone produces, which the file limits.
+FROM_CLIENT_ATTR = "from_client"
 
 
 # Where a kept line goes when the console's logger would have dropped it. It has no handler of its own:
 # the record propagates to the root, where the file's handler sits once `app_log_file.install` has run.
 _KEPT_LOGGER = logging.getLogger("luma.kept")
 _KEPT_LOGGER.setLevel(logging.INFO)
+
+
+def printable_line(value, limit: int) -> str:
+    """Text from outside, reduced to one capped line of printable characters, so it cannot forge further log
+    lines or send control codes to a terminal showing the log."""
+    text = "".join(ch if ch.isprintable() else " " for ch in str(value or "")[:limit])
+    return text.strip()
 
 
 def _resolve_logger(level: int, logger_name: str | None = None) -> tuple[logging.Logger, bool]:
@@ -50,7 +59,8 @@ def _resolve_logger(level: int, logger_name: str | None = None) -> tuple[logging
 
 
 def log_message(level: int, message: str, logger_name: str | None = None,
-                exc_info: BaseException | None = None, *, keep_in_file: bool = False):
+                exc_info: BaseException | None = None, *, keep_in_file: bool = False,
+                from_client: bool = False):
     logger, fallback_to_print = _resolve_logger(level, logger_name)
     if fallback_to_print:
         print(f"{logging.getLevelName(level)}: {message}")
@@ -59,15 +69,17 @@ def log_message(level: int, message: str, logger_name: str | None = None,
         if keep_in_file:
             _KEPT_LOGGER.log(level, message, exc_info=exc_info, extra={KEEP_IN_FILE_ATTR: True})
         return
-    logger.log(level, message, exc_info=exc_info, extra={KEEP_IN_FILE_ATTR: True} if keep_in_file else None)
+    extra = {name: True for name, wanted in ((KEEP_IN_FILE_ATTR, keep_in_file), (FROM_CLIENT_ATTR, from_client)) if wanted}
+    logger.log(level, message, exc_info=exc_info, extra=extra or None)
 
 
 def log_info(message: str, logger_name: str | None = None, *, keep_in_file: bool = False):
     log_message(logging.INFO, message, logger_name, keep_in_file=keep_in_file)
 
 
-def log_warning(message: str, logger_name: str | None = None):
-    log_message(logging.WARNING, message, logger_name)
+def log_warning(message: str, logger_name: str | None = None, *, from_client: bool = False):
+    """`from_client` marks a line that any client can cause just by sending requests."""
+    log_message(logging.WARNING, message, logger_name, from_client=from_client)
 
 
 def log_error(message: str, logger_name: str | None = None, exc_info: BaseException | None = None):

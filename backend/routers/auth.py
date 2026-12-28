@@ -32,6 +32,7 @@ from backend.db.control_database import (
     create_user,
     create_initial_user,
     disable_totp,
+    delete_pending_sign_ins,
     delete_user,
     enable_totp,
     get_https_warning_suppressed,
@@ -107,6 +108,10 @@ class PasskeyRegisterRequest(BaseModel):
     # adding an extension later.
     credential: dict
     label: str | None = None
+
+
+class PasskeyRegisterBeginRequest(BaseModel):
+    current_password: str
 
 
 class PasskeyLoginRequest(BaseModel):
@@ -568,7 +573,7 @@ def password_strength_check(body: PasswordStrengthRequest, request: Request):
     Answered only to someone setting a password at that moment, so it is not an estimator for anyone who
     can reach the server. Nothing is stored: the same password reaches the server when it is submitted."""
     session = request.session
-    if not (session.get("user_id") or session.get("pending_password_change_user_id")
+    if not (session.get("user_id") or sign_in_sessions.waiting_user_id(session, sign_in_sessions.NEW_PASSWORD)
             or (auth_required() and bootstrap_required())):
         raise HTTPException(status_code=401, detail="Not authenticated")
     estimate = password_strength.estimate(body.password)
@@ -689,12 +694,11 @@ def login(body: LoginRequest, request: Request):
         )
     attempt_limiter.succeeded(SIGN_IN, subject)
 
-    sign_in_sessions.end(request.session)
     if user.get("must_change_password"):
-        request.session["pending_password_change_user_id"] = user["id"]
+        sign_in_sessions.begin_step(request.session, user["id"], sign_in_sessions.NEW_PASSWORD)
         return {"requires_password_change": True}
     if user.get("totp_enabled"):
-        request.session["pending_user_id"] = user["id"]
+        sign_in_sessions.begin_step(request.session, user["id"], sign_in_sessions.TWO_FACTOR_CODE)
         return {"requires_2fa": True, "recovery_code_count": recovery_code_count(user["id"])}
     sign_in_sessions.start(request.session, user["id"])
     return {"user": session_payload(user)}
@@ -703,9 +707,11 @@ def login(body: LoginRequest, request: Request):
 @router.post("/change-password")
 def change_password(body: PasswordChangeRequest, request: Request):
     # Completes a forced password change begun at login (must_change_password / claim). The pending user
-    # is held in the session between the two calls; setting a valid password clears the flag and either
-    # continues to 2FA or completes sign-in.
-    pending_user_id = request.session.get("pending_password_change_user_id")
+    # is held between the two calls by a waiting sign-in (`sign_in_sessions.begin_step`), which setting a
+    # password on the account ends, this one included; so a browser left on this step cannot replace a
+    # password chosen since. Setting a valid one clears the flag and either continues to 2FA or completes
+    # sign-in. A refused one leaves the sign-in waiting, to try another.
+    pending_user_id = sign_in_sessions.waiting_user_id(request.session, sign_in_sessions.NEW_PASSWORD)
     if not pending_user_id:
         raise HTTPException(status_code=400, detail="No pending password change")
     user = get_user_by_id(pending_user_id)
@@ -720,10 +726,20 @@ def change_password(body: PasswordChangeRequest, request: Request):
     request.session.clear()
     updated = get_user_by_id(user["id"])
     if updated.get("totp_enabled"):
-        request.session["pending_user_id"] = updated["id"]
+        sign_in_sessions.begin_step(request.session, updated["id"], sign_in_sessions.TWO_FACTOR_CODE)
         return {"requires_2fa": True, "recovery_code_count": recovery_code_count(updated["id"])}
     sign_in_sessions.start(request.session, updated["id"])
     return {"user": session_payload(updated)}
+
+
+def _require_own_password(user: dict, password: str) -> None:
+    subject = user["username"].strip().lower()
+    begin_attempt(SIGN_IN, subject)
+    if not user_password_matches(user["id"], password):
+        raise wrong_secret(
+            SIGN_IN, subject, HTTPException(status_code=401, detail="The current password is not correct"),
+        )
+    attempt_limiter.succeeded(SIGN_IN, subject)
 
 
 @router.post("/password")
@@ -740,13 +756,7 @@ def change_own_password(body: OwnPasswordChangeRequest, request: Request):
     user = getattr(request.state, "user", None)
     if not user:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    subject = user["username"].strip().lower()
-    begin_attempt(SIGN_IN, subject)
-    if not user_password_matches(user["id"], body.current_password):
-        raise wrong_secret(
-            SIGN_IN, subject, HTTPException(status_code=401, detail="The current password is not correct"),
-        )
-    attempt_limiter.succeeded(SIGN_IN, subject)
+    _require_own_password(user, body.current_password)
     try:
         updated = update_user(
             user["id"],
@@ -769,34 +779,41 @@ def logout(request: Request):
     return {"ok": True}
 
 
+def _end_waiting_sign_ins(request: Request, user_id: str) -> None:
+    delete_pending_sign_ins(user_id)
+    request.session.clear()
+
+
 @router.post("/2fa/verify")
 def verify_2fa(body: TotpVerifyRequest, request: Request):
     if not auth_required():
         raise HTTPException(status_code=400, detail="Auth is not enabled for this instance")
-    pending_user_id = request.session.get("pending_user_id")
+    pending_user_id = sign_in_sessions.waiting_user_id(request.session, sign_in_sessions.TWO_FACTOR_CODE)
     if not pending_user_id:
         raise HTTPException(status_code=400, detail="No pending two-factor challenge")
     user = get_user_by_id(pending_user_id)
     if not user or not user.get("totp_enabled") or not user.get("totp_secret"):
         request.session.clear()
         raise HTTPException(status_code=400, detail="Two-factor authentication is not configured")
-    # A lockout also drops the challenge, so continuing means proving the password again — which is
+    # A lockout also ends every sign-in waiting on this account's code, so continuing means proving the password again — which is
     # limited on its own, and is what keeps a known password from buying unlimited guesses at the code.
     try:
         attempt_limiter.begin(TWO_FACTOR, user["id"])
     except attempt_limiter.TooManyAttempts as exc:
         if exc.locked:
-            request.session.clear()
+            _end_waiting_sign_ins(request, user["id"])
         raise _too_many_attempts(exc.retry_after, restart_sign_in=exc.locked)
     if not (
         consume_totp_code(user["id"], user["totp_secret"], body.code)
         or consume_recovery_code(user["id"], body.code)
     ):
         if attempt_limiter.failed(TWO_FACTOR, user["id"]):
-            request.session.clear()
+            _end_waiting_sign_ins(request, user["id"])
             raise _too_many_attempts(attempt_limiter.LOCKOUT_SECONDS, restart_sign_in=True)
         raise HTTPException(status_code=401, detail="Invalid authentication code")
     attempt_limiter.succeeded(TWO_FACTOR, user["id"])
+    if not sign_in_sessions.finish_step(request.session):
+        raise HTTPException(status_code=400, detail="No pending two-factor challenge")
 
     sign_in_sessions.start(request.session, user["id"])
     return {"user": session_payload(user)}
@@ -809,11 +826,19 @@ def me(request: Request):
     return {"user": session_payload(require_current_user(request))}
 
 
+def _refuse_when_two_factor_is_on(user: dict) -> None:
+    """Setting up over a working authenticator would replace it, and its recovery codes, from the session
+    alone. Turning it off first asks for the current code."""
+    if user.get("totp_enabled"):
+        raise HTTPException(status_code=409, detail="Turn two-factor authentication off before setting it up again")
+
+
 @router.post("/2fa/setup")
 def start_2fa_setup(request: Request):
     user = getattr(request.state, "user", None)
     if not user:
         raise HTTPException(status_code=401, detail="Not authenticated")
+    _refuse_when_two_factor_is_on(user)
     setup = begin_totp_setup(user["id"])
     request.session["pending_totp_secret"] = setup["secret"]
     return setup
@@ -824,6 +849,7 @@ def confirm_2fa_setup(body: TotpConfirmRequest, request: Request):
     user = getattr(request.state, "user", None)
     if not user:
         raise HTTPException(status_code=401, detail="Not authenticated")
+    _refuse_when_two_factor_is_on(user)
     pending_secret = request.session.get("pending_totp_secret")
     if not pending_secret or pending_secret != body.secret:
         raise HTTPException(status_code=400, detail="No pending two-factor setup")
@@ -884,8 +910,9 @@ def regenerate_recovery_codes(body: TotpVerifyRequest, request: Request):
 # the vault, and a user who holds both is prompted twice.
 
 # A challenge is one ceremony's, and it belongs to the browser that asked for it — the same rule the
-# vault applies to an unlock and to a proof stamp. Holding it in the signed session gets both properties
-# with no table: it cannot be replayed from another browser, and popping it on use makes it single-use.
+# vault applies to an unlock and to a proof stamp. The signed session holds it, which ties it to that
+# browser; a copy of the cookie is why a sign-in challenge is also remembered once spent
+# (`app_passkey.issue_challenge`).
 _REGISTER_CHALLENGE_KEY = "passkey_register_challenge"
 _LOGIN_CHALLENGE_KEY = "passkey_login_challenge"
 
@@ -937,7 +964,9 @@ def passkey_params(request: Request):
 
 
 @router.post("/passkey/register/begin")
-def passkey_register_begin(request: Request):
+def passkey_register_begin(body: PasskeyRegisterBeginRequest, request: Request):
+    """Start adding a sign-in passkey, which asks for the password: a passkey signs in on its own from then
+    on, so the session alone must not be enough to add one, as it is not enough to change the password."""
     user = require_current_user(request)
     if not auth_required():
         raise HTTPException(
@@ -945,6 +974,7 @@ def passkey_register_begin(request: Request):
             detail="Turn on sign-in protection before adding a passkey; there is no sign-in to use it for",
         )
     context = _require_passkey_context(request)
+    _require_own_password(user, body.current_password)
     options, challenge = app_passkey.registration_options(user, context["rp_id"])
     request.session[_REGISTER_CHALLENGE_KEY] = challenge
     return {"options": json.loads(options)}
@@ -980,7 +1010,7 @@ def passkey_login_begin(request: Request):
         options, challenge = app_passkey.authentication_options(context["rp_id"])
     except app_passkey.PasskeyRejected as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    request.session[_LOGIN_CHALLENGE_KEY] = challenge
+    request.session[_LOGIN_CHALLENGE_KEY] = app_passkey.issue_challenge(challenge)
     return {"options": json.loads(options)}
 
 
@@ -999,7 +1029,7 @@ def passkey_login_complete(body: PasskeyLoginRequest, request: Request):
         raise HTTPException(status_code=400, detail="Sign-in protection is off; choose an identity instead")
     context = _require_passkey_context(request)
     origin = _expected_origin(request, context["rp_id"])
-    challenge = request.session.pop(_LOGIN_CHALLENGE_KEY, None)
+    challenge = app_passkey.open_challenge(request.session.pop(_LOGIN_CHALLENGE_KEY, None))
     if not challenge:
         raise HTTPException(status_code=400, detail="That sign-in attempt expired. Try again.")
     try:
@@ -1015,12 +1045,11 @@ def passkey_login_complete(body: PasskeyLoginRequest, request: Request):
     user = get_user_by_id(stored["user_id"])
     if not user:
         raise HTTPException(status_code=401, detail="That passkey is not registered here")
-    sign_in_sessions.end(request.session)
     if user.get("must_change_password"):
         # The same gate a password sign-in hits. A passkey proves who is at the browser; it says nothing
         # about an account whose password an admin has just reset, and letting one route around the
         # forced change would leave the account holding an unusable sentinel indefinitely.
-        request.session["pending_password_change_user_id"] = user["id"]
+        sign_in_sessions.begin_step(request.session, user["id"], sign_in_sessions.NEW_PASSWORD)
         return {"requires_password_change": True}
     sign_in_sessions.start(request.session, user["id"])
     return {"user": session_payload(user)}
@@ -1087,6 +1116,10 @@ def edit_user(user_id: str, body: UserUpdateRequest, request: Request):
             raise HTTPException(status_code=400, detail="Use another admin account to change your own role")
         if body.status is not None and body.status != current.get("status"):
             raise HTTPException(status_code=400, detail="Use another admin account to change your own status")
+        if body.password is not None:
+            # That change asks for the current password, which this one could not: it is how an admin resets
+            # somebody else's.
+            raise HTTPException(status_code=400, detail="Change your own password under Security in Settings")
     try:
         user = update_user(
             user_id,
@@ -1096,9 +1129,6 @@ def edit_user(user_id: str, body: UserUpdateRequest, request: Request):
             role=body.role,
             status=body.status,
             must_change_password=body.must_change_password,
-            # A password change signs the account out everywhere; an admin changing their own keeps the
-            # session they changed it from.
-            keep_sign_in_session=sign_in_sessions.digest_of(request.session) if admin["id"] == user_id else None,
         )
     except ValueError as exc:
         detail = str(exc)
