@@ -16,7 +16,7 @@ Three passes to repeat every so often. None changes what users see:
 | Audit | Next scope |
 | --- | --- |
 | [Refactor smells](#refactor-smells) (duplication, shotgun surgery) | each side has had two passes; next, whichever has changed more since |
-| [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on the four reference docs, whose [documentation review](../reviewing-a-reference-doc.md) is done, so no claim is checked that the review would cut; the one on `architecture.md` is scoped under [The second pass on `architecture.md`](#the-second-pass-on-architecturemd) |
+| [Doc conformance](#doc-conformance) (does the code do what a doc says) | every topic doc has had one pass (`architecture.md`, `data-model.md`, `security-model.md`, `scale-and-limits.md`, `building-a-connector.md`, `operations.md`), and the read-path lock rule is held by a test over every GET route; next, a second pass on `data-model.md` and then `scale-and-limits.md`, the two reference docs that have not had one since their [documentation review](../reviewing-a-reference-doc.md) |
 | [Recomputation at volume](#recomputation-at-volume) (derived on every read, cost grows with the ledger) | the page-load reads, `/tasks`, the background catch-up and the passes after an import or a sync are done, and so is the Balances frame, whose history is cached; their verdicts are in `scale-and-limits.md`, and the next scope is not chosen yet |
 
 Verify each change with `cd frontend && npm run lint` and `npm run build`, plus
@@ -141,7 +141,9 @@ moved on from a stated goal or contract; ask which side to keep), **UNVERIFIABLE
   shapes (an `async def` that works on the event loop, a swallowed exception on a caller's connection),
   and tracing each connection while every GET route runs against the demo ledger settles a claim about
   what a request does with the write lock (`backend/tests/test_read_path_write_lock.py` does this for the
-  read-path rule, and its tracer is the one to reuse).
+  read-path rule, and its tracer is the one to reuse). A claim about every query is checked by walking the
+  backend's SQL, as for a function around an indexed column with no index on that expression.
+- **A decision another doc owns** is checked only for citing its home.
 
 ### Where defects turn up
 
@@ -168,20 +170,11 @@ moved on from a stated goal or contract; ask which side to keep), **UNVERIFIABLE
 - **The tree moves under a long audit.** Re-grep every doc and code line number against the current tree
   before acting on a finding list, and re-read `git log`.
 
-### The second pass on `architecture.md`
+### What a check from this machine could not settle
 
-Its documentation review rewrote it as intent, so nearly every passage is a claim to check.
-
-- **Order by what corrupts silently:** *Database concurrency* (the write lock, commits per page, an
-  expression in a predicate needing an index on that expression), *Data flow*, *Rules and
-  categorization*, *Duplicate detection* and *Mapping-time distinctness*, the *Amazon order import
-  contract*, *The two databases, and what separates them*, and the data-provider seam. The cross-platform
-  and packaging sections last, mostly a tally of ENFORCED claims.
-- **Check the claims about every route or query mechanically:** the read-path lock rule with the tracer in
-  `test_read_path_write_lock.py`, and the predicate rule by walking the backend's SQL for a function
-  around an indexed column (`julianday(…)`, `ROUND(…)`) with no index on that expression.
-- **A decision another doc owns** (the vault and transport belong to `security-model.md`) is checked only
-  for citing its home.
+For `security-model.md`: how Safari treats a stored HTML document (*Rendering documents a user supplied*),
+whether a `preconnect` link in one reaches an outside server, and how a copied table pastes into a real
+spreadsheet (*Text from others in a spreadsheet*).
 
 ## Recomputation at volume
 
