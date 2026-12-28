@@ -53,8 +53,12 @@ from backend.services.amazon_order_amount import ADDED_CHARGES_KEY, BASE_AMOUNT_
 from backend.services.amazon_order_charges import refresh_order_from_charges
 from backend.services.account_groups import (account_group_member_ids, effective_account_id, owners_compatible,
                                               owners_compatible_sql)
-from backend.services.categorizer import category_lock_for
-from backend.services.excluded_categories import ensure_excluded_transfers_leaf
+from backend.services.category_assignment import live_categorization, require_assignable_category
+from backend.services.excluded_categories import (
+    AMAZON_PURCHASE_SYSTEM_KEY,
+    FUNDING_CATEGORY_STATE_KEY,
+    ensure_holding_category,
+)
 from backend.services.import_batch_totals import refresh_batch_coverage
 from backend.services.link_kinds import HOLDING_KINDS
 from backend.services.reconciliation_attention import batch_attention
@@ -89,37 +93,23 @@ LINK_KIND = "amazon_order"
 # Import-batch provenance marker (import_batch.source_kind) so the import history groups Amazon batches
 # under an "Amazon" entry rather than "unknown data source". Vendor-qualified for future marketplaces.
 BATCH_SOURCE_KIND = "marketplace:amazon"
-AMAZON_FUNDING_CATEGORY = "Amazon purchase"
 _CHARGE_DATE_WINDOW_DAYS = 3
 # Link metadata: the charges the user unlinked from this order, which no automatic pass offers it again.
 DECLINED_CHARGES_KEY = "declined_charge_ids"
 # Link metadata: the charges the order lost when it or they went to the Trash, as `{txn_id, added}`, for
 # the restore to link again.
 RELEASED_CHARGES_KEY = "released_charges"
-# Global (tenant-wide) setting: which category the matched card charge is moved into. Stored in
-# import_workflow_state; absent = use the seeded default below. A change takes effect on the *next*
-# import only — an already-imported charge keeps the category it was assigned.
-FUNDING_CATEGORY_STATE_KEY = "amazon_funding_category"
-
-
-def _default_funding_category(conn: sqlite3.Connection) -> str:
-    """The seeded default excluded category: a leaf under the ``Transfers`` group (which carries
-    ``exclude_from_totals = 1``, evaluated as ``COALESCE(parent, leaf, 0)``), so the charge drops out of
-    spending totals without a per-row flag. Shared with wallet money-movement suppression via
-    ``ensure_excluded_transfers_leaf``, which also recreates the group if the user deleted it (so the
-    excluded category never lands as a parentless leaf a transaction couldn't be assigned to)."""
-    return ensure_excluded_transfers_leaf(conn, AMAZON_FUNDING_CATEGORY)
 
 
 def find_or_create_funding_category(conn: sqlite3.Connection) -> str:
     """The category the matched card charge is moved into: the user's globally-chosen category if one is
-    set (and still exists), else the seeded default. Read at import time, so changing the choice affects
-    only future imports."""
+    set (and has not been deleted), else the app's own under ``Transfers``. Read at import time, so changing the
+    choice affects only future imports: an already-imported charge keeps the category it was assigned."""
     state = get_tenant_workflow_state(conn, FUNDING_CATEGORY_STATE_KEY)
     chosen = state.get("category_id") if isinstance(state, dict) else None
-    if chosen and conn.execute("SELECT 1 FROM category WHERE id = ?", (chosen,)).fetchone():
+    if chosen and conn.execute("SELECT 1 FROM category WHERE id = ? AND is_active = 1", (chosen,)).fetchone():
         return chosen
-    return _default_funding_category(conn)
+    return ensure_holding_category(conn, AMAZON_PURCHASE_SYSTEM_KEY)
 
 
 def _account_owner(conn: sqlite3.Connection, account_id: str) -> Optional[str]:
@@ -530,19 +520,29 @@ def _park_items(conn: sqlite3.Connection, order: AmazonOrder, batch_id: str) -> 
     file. Upsert by order id so a re-imported items file refreshes the parked detail rather than duplicating
     it, and is waiting again whatever it was before. See :func:`_take_parked_items` (the consume side) and
     ``amazon_pending_item``."""
+    _store_items(conn, order, batch_id, consumed_batch_id=None)
+
+
+def _store_items(conn: sqlite3.Connection, order: AmazonOrder, batch_id: str, *,
+                 consumed_batch_id: Optional[str]) -> None:
+    """Write an order's ``amazon_pending_item`` row: the items ``batch_id`` brought, and the orders import that
+    has them, or None while they wait for one."""
     if not order.items:
         return
+    source = order.items[0] if order.items[0].source_file_hash else order
     payload = [{f: getattr(item, f, None) for f in _PENDING_ITEM_FIELDS} for item in order.items]
     conn.execute(
-        """INSERT INTO amazon_pending_item (order_id, items_json, source_file, source_file_hash, parked_batch_id)
-           VALUES (?, ?, ?, ?, ?)
+        """INSERT INTO amazon_pending_item (order_id, items_json, source_file, source_file_hash, parked_batch_id,
+                                            consumed_batch_id)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(order_id) DO UPDATE SET
                items_json       = excluded.items_json,
                source_file      = excluded.source_file,
                source_file_hash  = excluded.source_file_hash,
                parked_batch_id   = excluded.parked_batch_id,
-               consumed_batch_id = NULL""",
-        (order.order_id, json.dumps(payload), order.source_file, order.source_file_hash, batch_id),
+               consumed_batch_id = excluded.consumed_batch_id""",
+        (order.order_id, json.dumps(payload), source.source_file, source.source_file_hash, batch_id,
+         consumed_batch_id),
     )
 
 
@@ -605,9 +605,10 @@ def apply_amazon_order(
     existing = txn_links.find_link(conn, LINK_KIND, order.order_id)
     if existing:
         if order.has_item_detail and order.items:
-            enriched_txn_id, added = _enrich_order_txn(conn, existing, order)
+            enriched_txn_id, added = _enrich_order_txn(conn, existing, order, batch_id)
             if added:
-                return {"order_id": order.order_id, "status": "enriched", "enriched_txn_id": enriched_txn_id}
+                return {"order_id": order.order_id, "status": "enriched", "enriched_txn_id": enriched_txn_id,
+                        "disposition": (existing.get("metadata") or {}).get("disposition")}
             if enriched_txn_id and not order.has_order_detail:
                 # A re-imported *items* file whose order already had item detail. (A re-imported orders file
                 # — which carries order detail — stays `already_applied` below.)
@@ -675,16 +676,20 @@ def apply_amazon_order(
     }
 
 
-def _enrich_order_txn(conn: sqlite3.Connection, link: dict, order: AmazonOrder) -> tuple[Optional[str], bool]:
+def _enrich_order_txn(conn: sqlite3.Connection, link: dict, order: AmazonOrder,
+                      batch_id: str) -> tuple[Optional[str], bool]:
     """Fold a later items file's per-item detail into an already-imported order transaction's evidence.
     Idempotent: if the order transaction already carries item detail (a prior items import), it's a no-op.
     Returns ``(order_txn_id, added)`` — ``added`` is False when the order was already enriched (or its txn is
-    missing); the txn id is returned either way so the import-detail report can show which order it hit."""
+    missing); the txn id is returned either way so the import-detail report can show which order it hit.
+
+    The items are also kept as taken by the order's own import, as they are when they arrive before it. Their
+    file counts as imported from now on, so if that import is undone this is the only place left to get them."""
     order_txn_ids = [m["txn_id"] for m in link.get("members", []) if m["role"] == "order"]
     if not order_txn_ids:
         return None, False
     txn_id = order_txn_ids[0]
-    row = conn.execute("SELECT import_evidence_json FROM txn WHERE id = ?", (txn_id,)).fetchone()
+    row = conn.execute("SELECT import_evidence_json, import_batch_id FROM txn WHERE id = ?", (txn_id,)).fetchone()
     if not row:
         return txn_id, False
     try:
@@ -705,6 +710,8 @@ def _enrich_order_txn(conn: sqlite3.Connection, link: dict, order: AmazonOrder) 
     conn.execute(
         "UPDATE txn SET import_evidence_json = ? WHERE id = ?", (json.dumps(evidence), txn_id)
     )
+    if row["import_batch_id"]:
+        _store_items(conn, order, batch_id, consumed_batch_id=row["import_batch_id"])
     return txn_id, True
 
 
@@ -816,6 +823,9 @@ def _import_group_to_batch(
     # batches are the orders cards this items-only card belongs with — the mirror of `consumed_sources`, so the
     # orchestrator can fold an enrichment-only items card into the orders card it enriched (orders-then-items).
     enriched_txn_ids: list[str] = []
+    # Those that had no item detail before this batch, less the ones paid without cash, whose category no rule
+    # sets when both files arrive together either.
+    newly_enriched_ids: list[str] = []
     # Distinct instruments seen this run, keyed on (last4, network), each carrying its current map state
     # so the UI can prompt to map the ones that are still `unmapped`.
     instruments: dict[tuple, dict] = {}
@@ -848,6 +858,8 @@ def _import_group_to_batch(
             _note_outcome(order.source_file, order.source_file_hash, "enriched" if status == "enriched" else "already")
             if result.get("enriched_txn_id"):
                 enriched_txn_ids.append(result["enriched_txn_id"])
+                if status == "enriched" and result["disposition"] == "cash":
+                    newly_enriched_ids.append(result["enriched_txn_id"])
             continue
         # Items file rows with no imported order to attach to — discarded, not staged (re-import later).
         if status == "items_discarded":
@@ -883,6 +895,9 @@ def _import_group_to_batch(
 
     if apply_categorization:
         _categorize_batch_orders(conn, batch_id)
+        # An order that gained its items here is categorized as if it had arrived with them.
+        from backend.services.categorizer import recategorize_all    # as in `_categorize_batch_orders`
+        recategorize_all(conn, txn_ids=newly_enriched_ids)
     new_ids = [r["id"] for r in conn.execute("SELECT id FROM txn WHERE import_batch_id = ?", (batch_id,))]
     rule_alerts.record_arrivals(conn, new_ids)
     # Item detail added to an earlier order counts too, since a rule can match on it.
@@ -1411,7 +1426,8 @@ def _split_charge_suggestion(order: dict, meta: dict, pool: list, matcher_candid
     remaining evidence for which charge is the order's). Also covers the lone charge that fell just
     outside the auto-matcher's tighter ±3-day / last-4 window — a single-charge suggestion carries a
     ``reason`` (see :func:`_lone_suggestion_reason`) so the report can say why the pairing needs review
-    instead of having matched automatically."""
+    instead of having matched automatically. A pending charge competes like the others, but a combination
+    holding one is not suggested until it posts, since it cannot be linked."""
     target = meta.get("charge_amount")
     order_day = _parse_day(order.get("date"))
     if not target or target <= 0 or order_day is None:
@@ -1439,6 +1455,8 @@ def _split_charge_suggestion(order: dict, meta: dict, pool: list, matcher_candid
         combo = exact[0]
         reason = (f"Suggested over {len(distinct) - 1} other same-amount candidate"
                   f"{'' if len(distinct) == 2 else 's'} as the only charge dated on the order itself.")
+    if any(c["is_pending"] for c, _ in combo):
+        return None
     days = [day for _, day in combo]
     return {
         "charges": [c for c, _ in combo],
@@ -1457,9 +1475,9 @@ def _added_charge_hint(conn: sqlite3.Connection, charge: dict) -> dict:
     nearest first. ``rewards_credit`` is a credit of the same amount on that card within the match window —
     how a card records the part of an order its rewards paid for. With that credit present and exactly one
     candidate placed on the charge's own date, that order is ``suggested_link_id``; the user confirms it,
-    since a guess at the order should not move money on its own. A split charge is offered none, since it
-    cannot be linked."""
-    if charge["is_split"]:
+    since a guess at the order should not move money on its own. A split or pending charge is offered none,
+    since it cannot be linked."""
+    if charge["is_split"] or charge["is_pending"]:
         return {"order_candidates": [], "rewards_credit": None, "suggested_link_id": None}
     root = effective_account_id(conn, charge["account_id"])
     day = charge["date"]
@@ -1583,13 +1601,14 @@ def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str, *, with_hints
     # Whether a duplicate row can be *merged* (keep one copy, trash the rest) vs. must be resolved per-copy.
     # Merge is refused (see merge_duplicate_charges) when another *unmatched* cash order shares the amount —
     # then the extra copies are distinct purchases, not redundant, so merging would steal a charge. We count
-    # the unmatched cash orders per amount here so the report can offer Merge only where it would succeed.
-    unmatched_by_amount = Counter(
-        round(o["amount"], 2) for o in _unmatched_cash_orders(conn, batch_id) if o.get("amount") is not None)
+    # the unmatched cash orders per amount here, whichever import brought them, so the report can offer Merge
+    # only where it would succeed.
+    amounts = {round(meta["charge_amount"], 2) for _, meta, _, _ in order_rows if meta.get("charge_amount") is not None}
+    unmatched_by_amount = Counter(round(o["amount"], 2) for o in _unmatched_orders_for_amounts(conn, amounts))
 
-    def _is_mergeable(meta, *, has_charge):
+    def _is_mergeable(meta, charges, *, has_charge):
         amt = meta.get("charge_amount")
-        if amt is None:
+        if amt is None or all(c["is_pending"] for c in charges):   # an order is linked to a posted charge only
             return False
         peers = unmatched_by_amount.get(round(amt, 2), 0) - (0 if has_charge else 1)  # exclude self if unmatched
         return peers <= 0
@@ -1606,7 +1625,7 @@ def amazon_reconciliation(conn: sqlite3.Connection, batch_id: str, *, with_hints
             charges.append(_charge_entry(cid, is_matched=False, link_id=link_id))
             consumed.add(cid)
         return {"link_id": link_id, "order": order, "charges": charges,
-                "mergeable": _is_mergeable(meta, has_charge=bool(matched_id))}
+                "mergeable": _is_mergeable(meta, charges, has_charge=bool(matched_id))}
 
     matched, duplicate, duplicate_review, amazon_unmatched, matched_review = [], [], [], [], []
     unmatched_candidates = []   # (link_id, meta, order): cash orders with no charge — try split suggestions
@@ -1864,8 +1883,8 @@ def link_amazon_charges(conn: sqlite3.Connection, link_id: str, charge_txn_ids, 
     excluded category, prior categorization stashed **per charge** in ``charge_priors`` for undo) and
     add it as a ``charge`` member. Reversal flows through the batch-undo path via those stashed priors.
 
-    Guarded: the link must be an Amazon order that has no charge yet, and no charge may already belong to
-    another Amazon link (so one action can't double-exclude or steal a linked charge). ``manually`` is False
+    Guarded: the link must be an Amazon order that has no charge yet, and each charge must be one an order can
+    take (:func:`_require_linkable`). ``manually`` is False
     for the automatic passes that reuse this (equal-amount pairing, the after-ingest match). ``recategorize``
     re-runs the rules over the order once its charge text is in (see `refresh_order_from_charges`); an
     import's own pairing pass passes False, since the import's categorization follows. The automatic passes
@@ -1878,6 +1897,29 @@ def link_amazon_charges(conn: sqlite3.Connection, link_id: str, charge_txn_ids, 
 
 _ORDER_GONE = "This order's transaction is no longer in the ledger."
 _SPLIT_CHARGE = "This charge is split, so its parts would still count. Clear its split first."
+
+
+def _require_linkable(conn: sqlite3.Connection, charge_id: str, order: sqlite3.Row) -> None:
+    """Refuse a charge that cannot be excluded in favour of an order. A pending one is refused because its
+    posted row can arrive under another id, leaving the order linked to a row in the Trash; one held by
+    another link is excluded already, and undoing either would restore the wrong category."""
+    charge = conn.execute(
+        "SELECT account_id, amount, is_pending, is_split FROM txn WHERE id = ? AND trashed_at IS NULL", (charge_id,)
+    ).fetchone()
+    if not charge:
+        raise ValueError("Unknown charge")
+    if charge["is_pending"] or not charge["amount"] or charge["amount"] <= 0:
+        raise ValueError("Only a posted charge can be linked to an order.")
+    if charge["is_split"]:
+        raise ValueError(_SPLIT_CHARGE)
+    if effective_account_id(conn, charge["account_id"]) == effective_account_id(conn, order["account_id"]):
+        raise ValueError("That row is on the Amazon account itself, not a card.")
+    held_by = {r["kind"] for r in conn.execute(
+        "SELECT l.kind FROM txn_link_member m JOIN txn_link l ON l.id = m.link_id WHERE m.txn_id = ?", (charge_id,))}
+    if LINK_KIND in held_by:
+        raise ValueError("That charge is already linked to an Amazon order")
+    if held_by & {kind.name for kind in HOLDING_KINDS}:
+        raise ValueError("That charge is paired with another transaction. Unpair it first.")
 
 
 def _live_order(conn: sqlite3.Connection, link_id: str) -> Optional[sqlite3.Row]:
@@ -1897,20 +1939,11 @@ def _link_charges(conn: sqlite3.Connection, link_id: str, charge_txn_ids, *, man
     ids = list(dict.fromkeys(charge_txn_ids or []))
     if not ids:
         raise ValueError("No charges given")
-    if not _live_order(conn, link_id):
+    order = _live_order(conn, link_id)
+    if not order:
         raise ValueError(_ORDER_GONE)
     for cid in ids:
-        charge = conn.execute("SELECT is_split FROM txn WHERE id = ? AND trashed_at IS NULL", (cid,)).fetchone()
-        if not charge:
-            raise ValueError("Unknown charge")
-        if charge["is_split"]:
-            raise ValueError(_SPLIT_CHARGE)
-        if conn.execute(
-            """SELECT 1 FROM txn_link_member m JOIN txn_link l ON l.id = m.link_id
-               WHERE m.txn_id = ? AND l.kind = ?""",
-            (cid, LINK_KIND),
-        ).fetchone():
-            raise ValueError("That charge is already linked to an Amazon order")
+        _require_linkable(conn, cid, order)
 
     meta = link.get("metadata") or {}
     existing_priors = meta.get("charge_priors")
@@ -2001,23 +2034,7 @@ def add_order_charge(conn: sqlite3.Connection, link_id: str, charge_txn_id: str)
     order = _live_order(conn, link_id)
     if not order:
         raise ValueError(_ORDER_GONE)
-    charge = conn.execute(
-        "SELECT account_id, amount, is_pending, is_split FROM txn WHERE id = ? AND trashed_at IS NULL", (charge_txn_id,)
-    ).fetchone()
-    if not charge:
-        raise ValueError("Unknown charge")
-    if charge["is_pending"] or not charge["amount"] or charge["amount"] <= 0:
-        raise ValueError("Only a posted charge can be added to an order.")
-    if charge["is_split"]:
-        raise ValueError(_SPLIT_CHARGE)
-    if effective_account_id(conn, charge["account_id"]) == effective_account_id(conn, order["account_id"]):
-        raise ValueError("That row is on the Amazon account itself, not a card.")
-    if conn.execute(
-        """SELECT 1 FROM txn_link_member m JOIN txn_link l ON l.id = m.link_id
-           WHERE m.txn_id = ? AND l.kind = ?""",
-        (charge_txn_id, LINK_KIND),
-    ).fetchone():
-        raise ValueError("That charge is already linked to an Amazon order")
+    _require_linkable(conn, charge_txn_id, order)
 
     with _owing_rescan(conn, [link_id], [charge_txn_id]):
         meta.setdefault(BASE_AMOUNT_KEY, round(order["amount"], 2))
@@ -2164,7 +2181,7 @@ def _detach_charge(conn: sqlite3.Connection, link_id: str, charge_id: str) -> No
 
 def _unmatched_cash_orders(conn: sqlite3.Connection, batch_id: str) -> list[dict]:
     """The batch's cash order links that still have no charge, each with its amount, order summary — the
-    working set for both the equal-count pairing pass and the 'distinct purchases share this amount?' check."""
+    working set for the equal-count pairing pass."""
     rows = conn.execute(
         """SELECT DISTINCT l.id AS link_id
            FROM   txn_link l
@@ -2351,8 +2368,8 @@ def _eligible_charges(conn: sqlite3.Connection, meta: dict, order: dict,
 
 def _unmatched_orders_for_amounts(conn: sqlite3.Connection, amounts: set) -> list[dict]:
     """Every cash order in the ledger that still has no charge and expects one of ``amounts`` — the orders a
-    newly arrived charge of that amount could belong to — in the shape :func:`_unmatched_cash_orders`
-    returns."""
+    newly arrived charge of that amount could belong to, and the ones a merge of equal charges could take
+    a charge from — in the shape :func:`_unmatched_cash_orders` returns."""
     if not amounts:
         return []
     rows = conn.execute(
@@ -2623,8 +2640,9 @@ def merge_duplicate_charges(conn: sqlite3.Connection, order_link_id: str, *,
                             review_window: bool = False) -> dict:
     """Merge an order's duplicate charges into one: keep the richest copy, fold the others' detail into it,
     trash the rest, and make it the order's linked+excluded charge. For the 'same purchase imported twice'
-    case. Guarded: if other unmatched orders in the batch share this amount, the copies are *distinct*
-    purchases, not duplicates — merging would steal a charge — so it refuses and steers to per-row Discard.
+    case. Guarded: if other unmatched orders share this amount, from this import or another, the copies may be
+    *distinct* purchases, not duplicates — merging would steal a charge — so it refuses and steers to per-row
+    Discard. A posted copy is kept over a pending one, since only a posted charge is linked to an order.
     ``review_window`` widens the copy derivation to the ±14-day review window so a Duplicate·review group
     merges exactly the set its report row displayed; a plain duplicate merge stays at the matcher's ±3."""
     link = txn_links.get_link(conn, order_link_id)
@@ -2638,9 +2656,7 @@ def merge_duplicate_charges(conn: sqlite3.Connection, order_link_id: str, *,
     if amount is None or not order:
         raise ValueError("Order has no charge amount to match")
 
-    batch_id = _order_batch_id(conn, order_link_id)
-    peers = [o for o in _unmatched_cash_orders(conn, batch_id or "")
-             if o["link_id"] != order_link_id and round(o["amount"], 2) == round(amount, 2)]
+    peers = [o for o in _unmatched_orders_for_amounts(conn, {round(amount, 2)}) if o["link_id"] != order_link_id]
     if peers:
         raise ValueError("Other orders share this amount — these look like distinct purchases; discard the extra copy instead.")
 
@@ -2663,7 +2679,11 @@ def merge_duplicate_charges(conn: sqlite3.Connection, order_link_id: str, *,
         raise ValueError("Nothing to merge")
     copies = [linked[0], *group.copies] if linked else list(group.copies)
 
-    survivor = _richest_charge(conn, copies)
+    pending = _pending_ids(conn, copies)
+    posted = [c for c in copies if c not in pending]
+    if not posted:
+        raise ValueError("These charges are still pending. They can be merged once one posts.")
+    survivor = _richest_charge(conn, posted)
     losers = [c for c in copies if c != survivor]
     with _owing_rescan(conn, [order_link_id], copies):
         _fold_charge_detail(conn, survivor, losers)
@@ -3110,8 +3130,7 @@ def _restore_charge(conn: sqlite3.Connection, charge_id: str, prior: dict) -> No
         return
     conn.execute(
         "UPDATE txn SET category_id = ?, category_source = ?, category_overridden = ? WHERE id = ?",
-        (prior.get("category_id"), prior.get("category_source"),
-         category_lock_for(prior.get("category_source"), prior.get("category_overridden")), charge_id),
+        (*live_categorization(conn, prior), charge_id),
     )
     restore_review_flag(conn, charge_id, prior)
 
@@ -3449,11 +3468,7 @@ def set_funding_category_endpoint(body: FundingCategoryRequest):
     future imports only."""
     with get_db() as conn:
         if body.category_id:
-            row = conn.execute("SELECT parent_id FROM category WHERE id = ?", (body.category_id,)).fetchone()
-            if not row:
-                raise HTTPException(status_code=400, detail="Unknown category")
-            if row["parent_id"] is None:
-                raise HTTPException(status_code=400, detail="Choose a leaf category, not a group")
+            require_assignable_category(conn, body.category_id)
             set_tenant_workflow_state(conn, FUNDING_CATEGORY_STATE_KEY, {"category_id": body.category_id})
         else:
             set_tenant_workflow_state(conn, FUNDING_CATEGORY_STATE_KEY, {})

@@ -129,6 +129,21 @@ class ImportPendingReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["category_id"], self.category_id)  # category preserved
         self.assertIsNone(row["trashed_at"])
 
+    async def test_a_trashed_pending_row_stays_trashed_unless_its_provider_dropped_it(self):
+        # What the user trashed stays out when it posts. A provider dropping a pending row says only that the
+        # pending version is over, so the posted one comes in.
+        for merchant, reason, live in (("Coffee Shop", None, 0), ("Tea House", "provider_removed", 1)):
+            with self.subTest(reason=reason):
+                header = "Date,Description,Account,Amount,Pending\n"
+                await self._import(header + f"2026-08-01,{merchant},Checking,10.00,pending\n")
+                with self._use_db_path(), get_db() as conn:
+                    conn.execute("UPDATE txn SET trashed_at = '2026-08-02', rejection_reason = ?", (reason,))
+                await self._import(header + f"2026-08-01,{merchant},Checking,10.50,posted\n")
+                with self._use_db_path(), get_db() as conn:
+                    count = conn.execute("SELECT COUNT(*) FROM txn WHERE trashed_at IS NULL").fetchone()[0]
+                    conn.execute("DELETE FROM txn")
+                self.assertEqual(count, live)
+
     async def test_a_posted_row_from_another_source_settles_a_held_pending_row(self):
         # The pending copy came from a data connection and names the charge differently, so the same-source
         # conversion above cannot see it, and the ladder skips pending rows. The posted copy is imported

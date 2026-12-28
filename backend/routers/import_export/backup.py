@@ -610,7 +610,7 @@ BACKUP_SECTIONS = (
     # column, so a column added later fails the suite until it is named here.
     ("transactions", "txn",
      "SELECT id, external_transaction_id, source_transaction_id, account_id, "
-     "category_id, amount, merchant_name, display_name, display_name_source, raw_name, date, "
+     "category_id, amount, merchant_name, display_name, display_name_source, raw_name, date, date_source, "
      "posted_date, is_pending, category_overridden, category_source, imported_category, notes, "
      "content_hash, import_evidence_json, needs_review, recurring_series_id, is_split, import_batch_id, "
      "trashed_at, rejection_reason, dedupe_resolved_by, "
@@ -1786,8 +1786,8 @@ def _insert_section(conn, table, rows, transform=None) -> None:
 #
 # Three kinds, and the difference between the last two is a product decision, not a technicality:
 #   nullify   - the reference is optional; a broken one becomes "none" and the row stays.
-#   require   - the row is meaningless without the reference (an attachment with no transaction, a rule
-#               with no category), so it goes. A NULL counts as broken here for the same reason.
+#   require   - the row is meaningless without the reference (an attachment with no
+#               transaction), so it goes. A NULL counts as broken here for the same reason.
 #   drop_link - NULL is a legitimate state but a *broken* reference is not, so the row goes rather than
 #               being silently downgraded to the NULL state, which would mean something different (an
 #               Amazon funding mapping with no account is "untracked", which is not what a lost account
@@ -1823,7 +1823,6 @@ _RESTORE_NULLIFY = (
 # transaction takes its attachments with it, and the sweeps that follow only have to catch children whose
 # parent was never inserted at all.
 _RESTORE_REQUIRE = (
-    ("category_rule", "category_id", "category"),
     ("txn", "account_id", "account"),
     ("import_batch_account", "batch_id", "import_batch"),
     ("import_batch_duplicate", "batch_id", "import_batch"),
@@ -1857,6 +1856,8 @@ _RESTORE_REQUIRE = (
 )
 
 _RESTORE_DROP_LINK = (
+    # A rule with no category renames, tags or alerts. One that named a lost category filed there.
+    ("category_rule", "category_id", "category"),
     ("import_batch_account", "account_id", "account"),
     # order_id is an external Amazon reference and carries no ledger FK; only the batch that parked the
     # item can strand it, and an orphan without its batch is unreachable.

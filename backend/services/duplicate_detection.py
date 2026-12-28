@@ -4997,6 +4997,11 @@ def promote_in_group_suspects_to_confirmed(conn: sqlite3.Connection,
     is promoted the other way round (`promote_posted_over_pending`): the pending row is trashed pointing
     at the posted one, which takes over the user's edits.
 
+    **A pending suspect of a posted row gives it the user's edits too**, except where the posted row has its own.
+    One holding a split or a link stays in the posted row's place, since those cannot move. Where the posted
+    row cannot give way either, because it holds structure of its own or other flags involve it, the flag stays
+    for review.
+
     **A flag whose target has left the ledger is not promoted.** The target can be trashed after the flag
     was raised, and confirming against it would trash the charge's only live copy. The flag stays for
     review.
@@ -5047,8 +5052,20 @@ def promote_in_group_suspects_to_confirmed(conn: sqlite3.Connection,
         promote_posted_over_pending(
             conn, posted_id=r["id"], pending_id=r["target_id"], reason=r["suspect_duplicate_reason"],
         )
-    inverted_ids = {r["id"] for r in inverted}
-    rows = [r for r in rows if r["id"] not in inverted_ids]
+    settled = {r["id"] for r in inverted}
+    suspect_ids = {r["id"] for r in rows}
+    for r in rows:
+        if not r["suspect_pending"] or r["target_pending"]:
+            continue
+        if not carries_structure(conn, r["id"]):
+            carry_user_edits(conn, r["id"], r["target_id"], keep_own=True)
+            continue
+        settled.add(r["id"])
+        if targets[r["target_id"]] == 1 and r["target_id"] not in suspect_ids \
+                and not carries_structure(conn, r["target_id"]):
+            confirm_duplicate(conn, keep_id=r["id"], drop_id=r["target_id"], reason=r["suspect_duplicate_reason"])
+            inverted.append(r)
+    rows = [r for r in rows if r["id"] not in settled]
     ids = [r["id"] for r in rows]
     # `dedupe_resolved_by='auto_merge'` marks this as an automatic, undoable resolution. If the
     # user subsequently detaches the accounts, `restore_auto_merged_after_detach` looks for this
@@ -5140,12 +5157,14 @@ def carries_structure(conn: sqlite3.Connection, txn_id: str) -> bool:
     ).fetchone())
 
 
-def carry_user_edits(conn: sqlite3.Connection, from_id: str, to_id: str, *, category: bool = True) -> None:
+def carry_user_edits(conn: sqlite3.Connection, from_id: str, to_id: str, *, category: bool = True,
+                     keep_own: bool = False) -> None:
     """Copy what the user set by hand on one copy of a charge onto the copy that replaces it: a manual
     category, a manual name, notes the replacement lacks, and manual tag choices. What rules and imports
     set is left alone, since the replacement was categorized and named by the same rules on arrival.
-    `category=False` leaves the category to a caller with its own rule for it. The caller settles the
-    recurring rescan this owes."""
+    `category=False` leaves the category to a caller with its own rule for it. `keep_own` leaves what the user
+    set on the replacement itself, for one that was in the ledger first, and the category of one that is split
+    or linked. The caller settles the recurring rescan this owes."""
     source = conn.execute(
         "SELECT category_id, category_overridden, category_source, display_name, display_name_source, notes"
         " FROM txn WHERE id = ?",
@@ -5154,12 +5173,17 @@ def carry_user_edits(conn: sqlite3.Connection, from_id: str, to_id: str, *, cate
     if not source:
         return
     prior_keys = payee_keys_for_ids(conn, [to_id])
+    name = source["display_name_source"] == "manual"
+    if keep_own:
+        own = conn.execute("SELECT category_overridden, display_name_source FROM txn WHERE id = ?", (to_id,)).fetchone()
+        category = category and not own["category_overridden"] and not carries_structure(conn, to_id)
+        name = name and own["display_name_source"] != "manual"
     if category and source["category_overridden"]:
         conn.execute(
             "UPDATE txn SET category_id = ?, category_overridden = 1, category_source = ? WHERE id = ?",
             (source["category_id"], source["category_source"], to_id),
         )
-    if source["display_name_source"] == "manual":
+    if name:
         conn.execute(
             "UPDATE txn SET display_name = ?, display_name_source = 'manual' WHERE id = ?",
             (source["display_name"], to_id),
@@ -5173,8 +5197,9 @@ def carry_user_edits(conn: sqlite3.Connection, from_id: str, to_id: str, *, cate
         INSERT INTO txn_tag (txn_id, tag_id, rule_present, manual_state)
         SELECT ?, tag_id, 0, manual_state FROM txn_tag WHERE txn_id = ? AND manual_state != 0
         ON CONFLICT(txn_id, tag_id) DO UPDATE SET manual_state = excluded.manual_state
+        WHERE  NOT ? OR txn_tag.manual_state = 0
         """,
-        (to_id, from_id),
+        (to_id, from_id, keep_own),
     )
     owe_recurring_rescan(conn, [to_id], prior_payee_keys=prior_keys)
 

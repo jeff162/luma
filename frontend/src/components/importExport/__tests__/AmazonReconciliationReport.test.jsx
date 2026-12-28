@@ -353,6 +353,14 @@ describe('Amazon reconciliation report — linking charges by hand', () => {
     expect(screen.queryByText('Link charges to this order')).toBeNull()
   })
 
+  it('does not offer a pending charge, which can post under another id', async () => {
+    const [far, near] = PAYLOAD.payment_unmatched
+    renderReport({ data: { ...PAYLOAD, payment_unmatched: [far, { ...near, is_pending: true }] } })
+    await userEvent.click(within(rowFor('Order Unmatched')).getByRole('button', { name: 'Link charges…' }))
+    const options = screen.getAllByRole('checkbox').filter(box => box.closest('label'))
+    expect(options.map(o => o.closest('label').textContent)).toEqual([expect.stringContaining('AMZN far')])
+  })
+
   it('cannot open with nothing to link', () => {
     renderReport({ data: { ...PAYLOAD, payment_unmatched: [] } })
     expect(within(rowFor('Order Unmatched')).getByRole('button', { name: 'Link charges…' }).disabled).toBe(true)

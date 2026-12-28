@@ -60,10 +60,11 @@ from backend.time_utils import utcnow_iso
 from backend.routers.accounts import resolve_default_owner_id
 from backend.routers.import_export import marketplaces
 from backend.services.connection_names import card_title, connection_display_name
+from backend.services.category_assignment import live_categorization
+from backend.services.excluded_categories import MONEY_MOVEMENT_SYSTEM_KEY, find_holding_category_id
 from backend.services.categorizer import (
     FEATURE_OWNED_CATEGORY_SOURCES,
     RulePass,
-    category_lock_for,
     decide_rule_effects,
     hand_edit_protection,
     extract_source_match_text,
@@ -74,6 +75,7 @@ from backend.services.categorizer import (
 from backend.services import ingest_followups, rule_alerts, rule_conflicts
 from backend.services.recurring_detection import owe_full_recurring_scan, owe_recurring_rescan, settle_owed_rescans
 from backend.services.txn_trash import restore_txns
+from backend.services.account_types import require_account_type
 from backend.services.account_groups import group_owner_sql, joined_group_owner_sql, set_account_parent
 from backend.services.import_evidence import (
     EVIDENCE_ROLE_CATEGORICAL,
@@ -157,7 +159,6 @@ from backend.services.money_movement import (
     money_movement_type_proposals_for_profile,
     create_money_movement_rules,
     delete_money_movement_rules,
-    money_movement_category_id_if_exists,
     ensure_paypal_account_type,
     is_balance_hold_type,
     batch_account_ids,
@@ -847,6 +848,7 @@ def _normalize_account_type(value: Optional[str]) -> str:
 
 def insert_csv_account(conn, name: str, account_type: str, owner_id: Optional[str]) -> str:
     """Create a file-import account (`provider='csv'`) and return its id. Callers own name checks."""
+    account_type = require_account_type(str(account_type or "").strip() or "depository")
     account_id = str(uuid.uuid4())
     conn.execute("""
         INSERT INTO account
@@ -945,6 +947,9 @@ def create_mapped_new_accounts(conn, new_accounts: list, owner_id: Optional[str]
 def _insert_imported_transaction(conn, batch_id: str, payload: dict, *, flag_for_review: bool) -> str:
     txn_id = str(uuid.uuid4())
     evidence = held_payload_evidence(payload)
+    # A held duplicate's payload was captured when it was rejected, so its category may have been deleted since,
+    # and it can predate trusted-import rows being unlocked (category_lock_for).
+    category_id, category_source, category_overridden = live_categorization(conn, payload)
     conn.execute("""
         INSERT INTO txn
           (id, account_id, category_id, amount, merchant_name,
@@ -953,7 +958,7 @@ def _insert_imported_transaction(conn, batch_id: str, payload: dict, *, flag_for
     """, (
         txn_id,
         payload.get("account_id"),
-        payload.get("category_id"),
+        category_id,
         payload.get("amount"),
         payload.get("merchant_name"),
         payload.get("display_name"),
@@ -966,10 +971,8 @@ def _insert_imported_transaction(conn, batch_id: str, payload: dict, *, flag_for
         batch_id,
         payload.get("imported_category"),
         payload.get("notes"),
-        # A held duplicate's payload was captured when it was rejected, so it can predate trusted-import
-        # rows being unlocked — see category_lock_for.
-        category_lock_for(payload.get("category_source"), payload.get("category_overridden")),
-        payload.get("category_source"),
+        category_overridden,
+        category_source,
         payload.get("display_name_source") or "import",
         payload.get("source_transaction_id") or None,
         # Present only on a synced row's held payload: "Import anyway" on one must keep the provider id, or
@@ -2828,6 +2831,11 @@ def _remove_imported_batch_categories(conn, batch_id: str) -> None:
         category_ids,
     ).fetchall()
     in_use_ids = {row["id"] for row in usage_rows}
+    # A data source files a label's rows by its saved assignments, so one naming the category uses it too.
+    for profile in conn.execute("SELECT column_map FROM csv_import_profile").fetchall():
+        assigned = safe_json_dict(profile["column_map"]).get("category_assignments")
+        if isinstance(assigned, dict):
+            in_use_ids |= set(assigned.values()).intersection(category_ids)
     removable_ids = [category_id for category_id in category_ids if category_id not in in_use_ids]
     if removable_ids:
         delete_placeholders = ",".join("?" for _ in removable_ids)
@@ -4403,7 +4411,7 @@ def run_import_parsed(
                     (PAYPAL_SOURCE_KIND, profile_id),
                 )
         valid_category_ids = {
-            row["id"] for row in conn.execute("SELECT id FROM category").fetchall()
+            row["id"] for row in conn.execute("SELECT id FROM category WHERE is_active = 1").fetchall()
         }
         category_assignments_cfg = {
             raw_value: category_id
@@ -4425,7 +4433,9 @@ def run_import_parsed(
             ph = ",".join("?" * len(relevant_account_ids))
             for r in conn.execute(
                 f"SELECT id, account_id, content_hash, date, raw_name FROM txn "
-                f"WHERE account_id IN ({ph}) AND is_pending = 1 AND content_hash IS NOT NULL",
+                f"WHERE account_id IN ({ph}) AND is_pending = 1 AND content_hash IS NOT NULL "
+                # Withdrawn by the provider, so what posts is a different charge, not this one settling.
+                f"AND rejection_reason IS NOT 'provider_removed'",
                 list(relevant_account_ids),
             ).fetchall():
                 key = (r["account_id"], r["date"], (r["raw_name"] or "").strip().lower())
@@ -4574,7 +4584,7 @@ def _recategorize_after_money_movement_change(conn, *, created: int, deleted: in
     if not (created or deleted):
         return 0
     if deleted:
-        mm_leaf = money_movement_category_id_if_exists(conn)
+        mm_leaf = find_holding_category_id(conn, MONEY_MOVEMENT_SYSTEM_KEY)
         if mm_leaf:
             ids = [
                 r["id"] for r in conn.execute(

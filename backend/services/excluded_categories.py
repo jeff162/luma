@@ -30,8 +30,12 @@ built by hand under the same name. The key also spares ``Reimbursable`` from the
 which skips system rows: a receivable category is empty exactly when nothing is outstanding, which is
 its healthy state rather than a sign that it is unused.
 
-**Only ``Transfers`` gets leaves from here.** Its two are named by the app because the app is what puts
-rows in them. The reimbursable group's leaves are the user's own, named for what the money is rather
+**Only ``Transfers`` gets leaves from here**, one per entry of ``HOLDING_CATEGORIES``. They are named by the app
+because the app is what puts rows in them, and they carry a ``system_key`` for the reason the groups do: a row is
+given back only while it is still in the category the app put it in, so losing track of that category leaves the
+row excluded for good. A keyed leaf can be renamed and moved to another excluded group. It cannot be deleted, or
+moved to a group that counts, because both records of one payment would then count
+(``routers/categories.py``). The reimbursable group's leaves are the user's own, named for what the money is rather
 than for where it is in its lifecycle, so there is nothing here to create.
 """
 
@@ -62,6 +66,17 @@ TRANSFERS_SYSTEM_KEY = "transfers"
 # `docs/data-model.md` → Reimbursable expenses.
 REIMBURSABLE_GROUP = "Reimbursable"
 REIMBURSABLE_SYSTEM_KEY = "reimbursable"
+
+# The categories the app files money movement into, by key, with the name each is created under.
+MONEY_MOVEMENT_SYSTEM_KEY = "money_movement"
+AMAZON_PURCHASE_SYSTEM_KEY = "amazon_purchase"
+HOLDING_CATEGORIES = {
+    MONEY_MOVEMENT_SYSTEM_KEY: "Money movement",
+    AMAZON_PURCHASE_SYSTEM_KEY: "Amazon purchase",
+}
+
+# Workspace setting: the category the user chose for matched Amazon card charges in place of the one above.
+FUNDING_CATEGORY_STATE_KEY = "amazon_funding_category"
 
 
 def _find_group_id(
@@ -98,31 +113,36 @@ def _ensure_group(
     return group_id
 
 
-def _ensure_leaf(
-    conn: sqlite3.Connection, leaf_name: str, *, group_name: str, group_system_key: Optional[str] = None
-) -> str:
-    """The id of an excluded leaf named `leaf_name` under the named group, creating either the leaf or
-    the group as needed."""
-    parent_id = _ensure_group(conn, group_name, system_key=group_system_key)
-    existing = conn.execute(
-        "SELECT id FROM category WHERE name = ? AND parent_id = ?", (leaf_name, parent_id)
+def find_holding_category_id(conn: sqlite3.Connection, system_key: str) -> Optional[str]:
+    """One of `HOLDING_CATEGORIES`, or None if nothing has needed it yet. The read path, which creates nothing."""
+    row = conn.execute(
+        "SELECT id FROM category WHERE system_key = ? AND parent_id IS NOT NULL", (system_key,)
     ).fetchone()
+    return row["id"] if row else None
+
+
+def ensure_holding_category(conn: sqlite3.Connection, system_key: str) -> str:
+    """One of `HOLDING_CATEGORIES`, created under ``Transfers`` the first time it is needed. A category there
+    that already has its name is adopted, deleted or not, since names are unique."""
+    existing = conn.execute(
+        "SELECT id, is_active FROM category WHERE system_key = ? AND parent_id IS NOT NULL", (system_key,)).fetchone()
     if existing:
+        if not existing["is_active"]:
+            conn.execute("UPDATE category SET is_active = 1 WHERE id = ?", (existing["id"],))
         return existing["id"]
+    name = HOLDING_CATEGORIES[system_key]
+    parent_id = _ensure_group(conn, TRANSFERS_GROUP, system_key=TRANSFERS_SYSTEM_KEY)
+    named = conn.execute("SELECT id FROM category WHERE name = ? AND parent_id = ?", (name, parent_id)).fetchone()
+    if named:
+        conn.execute("UPDATE category SET system_key = ?, is_active = 1 WHERE id = ?", (system_key, named["id"]))
+        return named["id"]
     leaf_id = str(uuid.uuid4())
     conn.execute(
-        """INSERT INTO category (id, parent_id, name, category_type, exclude_from_totals)
-           VALUES (?, ?, ?, 'expense', 1)""",
-        (leaf_id, parent_id, leaf_name),
+        """INSERT INTO category (id, parent_id, name, category_type, exclude_from_totals, system_key)
+           VALUES (?, ?, ?, 'expense', 1, ?)""",
+        (leaf_id, parent_id, name, system_key),
     )
     return leaf_id
-
-
-def ensure_excluded_transfers_leaf(conn: sqlite3.Connection, leaf_name: str) -> str:
-    """An excluded leaf under the ``Transfers`` group — the Amazon charge and money-movement path."""
-    return _ensure_leaf(
-        conn, leaf_name, group_name=TRANSFERS_GROUP, group_system_key=TRANSFERS_SYSTEM_KEY
-    )
 
 
 def find_transfers_group_id(conn: sqlite3.Connection) -> Optional[str]:

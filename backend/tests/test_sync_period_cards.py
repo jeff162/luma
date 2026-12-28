@@ -25,12 +25,15 @@ from backend.routers import sync as sync_module
 from backend.routers import transactions as transactions_module
 from backend.routers.import_export import core as core_module
 from backend.routers import providers as providers_module
+from backend.routers.transactions import _apply_set_date
+from backend.routers.import_export.core import make_hash
 
 from backend.tests._fake_adapter import DONE as _DONE, FakeCursorAdapter as _FakeAdapter
 from backend.services import duplicate_detection, ingest_followups
 from backend.services.connection_mapping import apply_account_mapping
 from backend.services.providers.base import ProviderFeedChanged
 from backend.services.source_capabilities import KEEP_ZERO_AMOUNT, REJECT_ZERO_AMOUNT
+from backend.services.txn_trash import trash_txns
 
 
 class _SyncFixture(unittest.TestCase):
@@ -133,6 +136,58 @@ class _SyncFixture(unittest.TestCase):
                 "FROM connection WHERE id = ?",
                 (self.connection_id,),
             ).fetchone())
+
+
+class HeldRowRevisionTests(_SyncFixture):
+    """What a provider's later word on a row it already sent may change, and what it may not."""
+
+    def _rows(self):
+        with self._use_db_path(), get_db() as conn:
+            return [dict(r) for r in conn.execute(
+                "SELECT id, external_transaction_id AS ext, merchant_name, amount, date, posted_date, is_pending,"
+                " content_hash, trashed_at IS NOT NULL AS trashed FROM txn ORDER BY external_transaction_id")]
+
+    def _sync(self, *rows, **page):
+        with self._driven_sync(pages=[{"added": list(rows), "has_more": False, "update_status": _DONE, **page}]) as result:
+            return result
+
+    def _posted(self, pending_id, *args, **kwargs):
+        return {**self._txn(*args, **kwargs), "pending_external_transaction_id": pending_id}
+
+    def test_a_check_keeps_its_number_however_it_is_sent_again(self):
+        check = {**self._txn("c1", 50, "Check", pending=True), "check_number": "101"}
+        self._sync(check)
+        self._sync({**check, "is_pending": False})
+        self.assertEqual(self._rows()[0]["merchant_name"], "Check #101")
+        self._sync(modified=[{**check, "is_pending": False, "amount": 51}])
+        self.assertEqual((self._rows()[0]["merchant_name"], self._rows()[0]["amount"]), ("Check #101", 51))
+
+        self._sync({**self._txn("c2", 60, "Check", pending=True), "check_number": "102"})
+        self._sync({**self._posted("c2", "c2-posted", 60, "Check"), "check_number": "102"})
+        self.assertEqual(self._rows()[1]["merchant_name"], "Check #102")
+
+    def test_a_pending_row_the_user_trashed_stays_in_the_trash_when_it_posts(self):
+        self._sync(self._txn("p1", 10, "Coffee", pending=True))
+        with self._use_db_path(), get_db() as conn:
+            trash_txns(conn, [self._rows()[0]["id"]])
+        self._sync(self._posted("p1", "t1", 10, "Coffee"))
+        self.assertEqual([(r["ext"], r["is_pending"], r["trashed"]) for r in self._rows()], [("t1", 0, 1)])
+
+    def test_a_pending_row_the_provider_dropped_does_not_take_its_posted_version_with_it(self):
+        self._sync(self._txn("p1", 10, "Coffee", pending=True))
+        self._sync(removed=["p1"])
+        self._sync(self._posted("p1", "t1", 10, "Coffee"))
+        self.assertEqual([(r["ext"], r["trashed"]) for r in self._rows()], [("p1", 1), ("t1", 0)])
+
+    def test_a_date_set_by_hand_outlasts_the_providers(self):
+        self._sync(self._txn("p1", 10, "Coffee", pending=True))
+        with self._use_db_path(), get_db() as conn:
+            _apply_set_date(conn, [self._rows()[0]["id"]], "2026-07-31")
+        self._sync({**self._posted("p1", "t1", 12, "Coffee", day="2026-08-11"), "posted_date": "2026-08-12"})
+        self._sync(modified=[{**self._txn("t1", 13, "Coffee", day="2026-08-11"), "posted_date": "2026-08-12"}])
+        row = self._rows()[0]
+        self.assertEqual((row["date"], row["posted_date"], row["amount"]), ("2026-07-31", "2026-08-12", 13))
+        self.assertEqual(row["content_hash"], make_hash("2026-07-31", 13, "Coffee"))
 
 
 class SyncPeriodCardTests(_SyncFixture):
@@ -1343,6 +1398,25 @@ class LateMappedAccountTests(_SyncFixture):
         with self._driven_sync(adapter=self._adapter([self._late_txn("old", "2026-07-01")])):
             pass
         self.assertEqual(self._state(), ((0, "2026-07-01", "2026-08-10"), {"old"}))
+
+    def test_a_date_set_by_hand_does_not_move_what_was_received(self):
+        # The claim is about the provider's data. The day the user gave a row says nothing about it.
+        from backend.routers.sync import _oldest_received
+        from backend.routers.transactions import _apply_set_date
+        self._first_sync_then_map()
+        with self._driven_sync(adapter=self._adapter([self._late_txn("old", "2026-07-01"),
+                                                      self._late_txn("newer", "2026-07-20")])):
+            pass
+        with self._use_db_path(), get_db() as conn:
+            ids = {r["external_transaction_id"]: r["id"] for r in conn.execute(
+                "SELECT id, external_transaction_id FROM txn")}
+            conn.execute("UPDATE txn SET posted_date = NULL WHERE id = ?", (ids["newer"],))
+            _apply_set_date(conn, [ids["newer"]], "2025-01-01")
+            self.assertEqual(_oldest_received(conn, self.connection_id, self.LATE), "2026-07-01")
+            # Its posting date is still the provider's, so a row moved the other way keeps its place.
+            conn.execute("UPDATE txn SET posted_date = '2026-07-02' WHERE id = ?", (ids["old"],))
+            _apply_set_date(conn, [ids["old"]], "2026-08-01")
+            self.assertEqual(_oldest_received(conn, self.connection_id, self.LATE), "2026-07-02")
 
 
 class _FrozenDate:

@@ -1430,7 +1430,9 @@ export const HELP_TOPICS = [
             This is used by the import logic which pairs spending transactions between accounts (a payment
             to PayPal to fund a PayPal purchase, a credit card payment to clear the charges from the month's
             transactions) so it cannot be deleted or moved
-            inside another group. It can be renamed, and exclude from totals can be turned off.
+            inside another group. It can be renamed, and exclude from totals can be turned off. The categories
+            imports file into, <em>Money movement</em> and <em>Amazon purchase</em>, can be renamed or moved to
+            another excluded group, but not deleted.
           </li>
           <li>
             <strong>Reimbursable</strong> holds <HelpLink to="/help/reimbursable-expenses">categories for money
@@ -2199,7 +2201,7 @@ export const HELP_TOPICS = [
           rule keeps everything its rule matches.
         </p>
         <p>
-          When more than one transaction could be the other half, nothing is paired, and the transfer is
+          When more than one transaction could be the other half, on either side, nothing is paired, and the transfer is
           listed under <strong>Transfers to match</strong> in <strong>Needs attention</strong>. Choosing the
           right one settles it. <strong>Dismiss</strong> leaves it matched by merchant name. Either answer can
           be taken back from the resolved list at the foot of the view.
@@ -3387,7 +3389,8 @@ export const HELP_TOPICS = [
           matched, it is re-categorized using this category. This category should be excluded from totals &mdash;
           {APP_NAME} warns if it is not &mdash; so that
           the spending is not double counted. Changing this category
-          applies to <em>future</em> imports only, already-imported charges keep their category.
+          applies to <em>future</em> imports only, already-imported charges keep their category. Deleting a
+          category that holds these charges requires an excluded category to move them to.
         </p>
         <p>
           <strong>Import into account.</strong> The imported Amazon transactions are tracked in this account which

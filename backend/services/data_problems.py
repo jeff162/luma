@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterable
 from datetime import date, timedelta
 
 from backend.app_logging import log_warning
+from backend.services.providers.base import provider_merchant_name
 from backend.services.recurring_detection import owe_recurring_rescan, payee_keys_for_ids
 from backend.services.reimbursements import reimbursements_for_txn
 from backend.services.txn_trash import trash_txns
@@ -448,10 +449,10 @@ def update_from_source(conn, problem_id: str, entry_id: str) -> None:
         raise ProblemError("The corrected transaction has already arrived as a new one. Trash the wrong one instead.")
     prior_keys = payee_keys_for_ids(conn, [row["id"]])
     conn.execute(
-        "UPDATE txn SET external_transaction_id = ?, amount = ?, date = ?, posted_date = ?, merchant_name = ?,"
+        "UPDATE txn SET external_transaction_id = ?, amount = ?, date = ?, date_source = NULL, posted_date = ?, merchant_name = ?,"
         " raw_name = ?, content_hash = ? WHERE id = ?",
         (latest["external_transaction_id"], latest["amount"], latest["date"], latest["posted_date"],
-         latest["merchant_name"], latest["raw_name"],
+         provider_merchant_name(latest), latest["raw_name"],
          make_hash(latest["date"], latest["amount"], latest["raw_name"] or latest["merchant_name"] or ""), row["id"]),
     )
     recategorize_all(conn, txn_ids=[row["id"]])

@@ -25,10 +25,13 @@ from backend.routers.import_export import list_batches, run_import
 from backend.routers.import_export.core import undo_batch
 from backend.routers.import_export.wallet_pairs import PairRequest, wallet_pair_endpoint
 from backend.services import txn_links, wallet_pairs as pf
-from backend.services.excluded_categories import ensure_excluded_transfers_leaf
-from backend.services.money_movement import LINK_KIND as WALLET_FUNDING_KIND, MONEY_MOVEMENT_CATEGORY
-from backend.services.money_movement import money_movement_category_id_if_exists
-from backend.services.excluded_categories import find_reimbursable_group_id
+from backend.services.money_movement import LINK_KIND as WALLET_FUNDING_KIND
+from backend.services.excluded_categories import (
+    MONEY_MOVEMENT_SYSTEM_KEY,
+    ensure_holding_category,
+    find_holding_category_id,
+    find_reimbursable_group_id,
+)
 from backend.services.reimbursements import create_reimbursement
 from backend.services.txn_splits import SplitValidationError, save_split
 from backend.services.txn_trash import trash_txns
@@ -142,7 +145,7 @@ class WalletPairTests(unittest.IsolatedAsyncioTestCase):
 
     def _money_movement(self):
         with self._db() as conn:
-            return money_movement_category_id_if_exists(conn)
+            return find_holding_category_id(conn, MONEY_MOVEMENT_SYSTEM_KEY)
 
     def _pair_links(self):
         with self._db() as conn:
@@ -451,7 +454,7 @@ class WalletPairTests(unittest.IsolatedAsyncioTestCase):
 
     def _money_movement_leaf(self):
         with self._db() as conn:
-            return ensure_excluded_transfers_leaf(conn, MONEY_MOVEMENT_CATEGORY)
+            return ensure_holding_category(conn, MONEY_MOVEMENT_SYSTEM_KEY)
 
     async def test_paypal_holds_and_authorizations_are_not_imported(self):
         result = await self._import_paypal("\n".join([

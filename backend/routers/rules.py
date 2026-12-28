@@ -16,6 +16,7 @@ from typing import Literal, Optional
 from backend.db.database import get_db, get_shared_owner_id
 from backend.services.account_groups import joined_group_owner_sql
 from backend.services.connection_names import card_title_sql
+from backend.services.category_assignment import live_categorization, require_assignable_category
 from backend.services.link_held_rows import held_txn_ids_sql
 from backend.services.categorizer import (
     _amount_rule_matches,
@@ -937,6 +938,7 @@ def create_rule_core(conn, body: "RuleCreate", on_existing: str = "reject", *,
         raise HTTPException(status_code=400, detail=_NO_ACTION_DETAIL)
     alert_message = rule_alerts.normalize_alert_message(body.alert_message) if body.alert else None
     _refuse_shared_owner(conn, body.owner_id)
+    require_assignable_category(conn, body.category_id)
     keyword, match_expr = _resolve_matcher(body.clauses, body.alternatives, body.keyword)
     _require_matcher_or_scope(keyword, body.owner_id, body.account_id, body.account_type)
     existing = live_rule_with_matcher(conn, {
@@ -1096,6 +1098,7 @@ def update_rule_core(conn, rule_id: str, body: RuleUpdate, *, on_existing: str =
     if not current:
         raise HTTPException(status_code=404, detail="Rule not found")
     _refuse_shared_owner(conn, body.owner_id, current=current["owner_id"])
+    require_assignable_category(conn, body.category_id)
 
     # Capture the rows the *old* rule owned before the edit changes its matcher, so a scoped reconcile
     # below can re-evaluate exactly the rows an edit drops from scope.
@@ -1454,8 +1457,16 @@ def _restore_rule_snapshot(conn, snapshot: dict) -> Optional[str]:
     An upsert rather than an update, because the edit being reversed may have been a collision merge that
     deleted the rule outright. A rule made since can hold the matcher this writes back, so the caller owes
     `refuse_shared_matchers` once every rule is in place: an undo of several rules can pass through a state
-    where two share one."""
+    where two share one.
+
+    Its category may have been deleted since. The delete moved the rule to the replacement, which it keeps, or
+    deleted it, and then it stays deleted."""
     rule = dict(snapshot.get("rule") or {})
+    if rule.get("category_id") and live_categorization(conn, rule)[0] is None:
+        current = conn.execute("SELECT category_id FROM category_rule WHERE id = ?", (rule.get("id"),)).fetchone()
+        if not current:
+            return None
+        rule["category_id"] = current["category_id"]
     if not _write_snapshot_row(conn, "category_rule", rule):
         return None
     rule_id = str(rule["id"])

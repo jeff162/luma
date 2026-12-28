@@ -22,7 +22,9 @@ from backend.db.database import get_db, init_db, reset_current_db_path, set_curr
 from backend.services.excluded_categories import (
     TRANSFERS_GROUP,
     TRANSFERS_SYSTEM_KEY,
-    ensure_excluded_transfers_leaf,
+    AMAZON_PURCHASE_SYSTEM_KEY,
+    MONEY_MOVEMENT_SYSTEM_KEY,
+    ensure_holding_category,
     find_transfers_group_id,
 )
 
@@ -52,7 +54,7 @@ class TransferCategoriesTests(unittest.TestCase):
 
     def test_leaf_is_created_under_the_transfers_group(self):
         with self._use_db() as conn:
-            leaf_id = ensure_excluded_transfers_leaf(conn, "Money movement")
+            leaf_id = ensure_holding_category(conn, MONEY_MOVEMENT_SYSTEM_KEY)
             row = self._row(conn, leaf_id)
             group = conn.execute("SELECT id FROM category WHERE name = ? AND parent_id IS NULL", (TRANSFERS_GROUP,)).fetchone()
         self.assertIsNotNone(row["parent_id"], "the leaf must have a group parent, not be top-level")
@@ -61,8 +63,8 @@ class TransferCategoriesTests(unittest.TestCase):
 
     def test_idempotent(self):
         with self._use_db() as conn:
-            first = ensure_excluded_transfers_leaf(conn, "Money movement")
-            second = ensure_excluded_transfers_leaf(conn, "Money movement")
+            first = ensure_holding_category(conn, MONEY_MOVEMENT_SYSTEM_KEY)
+            second = ensure_holding_category(conn, MONEY_MOVEMENT_SYSTEM_KEY)
         self.assertEqual(first, second)
 
     def test_recreates_the_group_if_the_user_deleted_it(self):
@@ -71,7 +73,7 @@ class TransferCategoriesTests(unittest.TestCase):
         with self._use_db() as conn:
             conn.execute("DELETE FROM category WHERE name = ? AND parent_id IS NULL", (TRANSFERS_GROUP,))
             self.assertIsNone(conn.execute("SELECT 1 FROM category WHERE name = ? AND parent_id IS NULL", (TRANSFERS_GROUP,)).fetchone())
-            leaf_id = ensure_excluded_transfers_leaf(conn, "Amazon purchase")
+            leaf_id = ensure_holding_category(conn, AMAZON_PURCHASE_SYSTEM_KEY)
             row = self._row(conn, leaf_id)
             group = conn.execute("SELECT id, exclude_from_totals FROM category WHERE name = ? AND parent_id IS NULL", (TRANSFERS_GROUP,)).fetchone()
         self.assertIsNotNone(group, "the group must be recreated")
@@ -125,7 +127,7 @@ class TransfersGroupIdentityTests(unittest.TestCase):
             conn.execute(
                 "UPDATE category SET name = 'Money moves' WHERE system_key = ?", (TRANSFERS_SYSTEM_KEY,)
             )
-            leaf_id = ensure_excluded_transfers_leaf(conn, "Money movement")
+            leaf_id = ensure_holding_category(conn, MONEY_MOVEMENT_SYSTEM_KEY)
             parent_id = conn.execute(
                 "SELECT parent_id FROM category WHERE id = ?", (leaf_id,)
             ).fetchone()["parent_id"]
@@ -142,7 +144,7 @@ class TransfersGroupIdentityTests(unittest.TestCase):
             existing = conn.execute(
                 "SELECT id FROM category WHERE name = ? AND parent_id IS NULL", (TRANSFERS_GROUP,)
             ).fetchone()["id"]
-            leaf_id = ensure_excluded_transfers_leaf(conn, "Money movement")
+            leaf_id = ensure_holding_category(conn, MONEY_MOVEMENT_SYSTEM_KEY)
             parent_id = conn.execute(
                 "SELECT parent_id FROM category WHERE id = ?", (leaf_id,)
             ).fetchone()["parent_id"]

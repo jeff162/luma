@@ -217,6 +217,33 @@ class TransferSeriesTests(unittest.TestCase):
         self.assertEqual(len(review["ambiguous"]), 8)
         self.assertEqual(len(review["ambiguous"][0]["candidates"]), 2)
 
+    def test_a_tie_between_two_payments_for_one_receipt_is_refused_too(self):
+        """Two equal payments leaving different accounts and one arriving: either could be its other half. Each
+        payment is asked about, and one answer settles both."""
+        day = date(2026, 3, 1)
+        def row(row_id, account, amount, on=day):
+            return {"id": row_id, "account_id": account, "amount": amount, "date": on, "category_id": "m",
+                    "money_movement": True}
+        rows = [row("o1", "a", 50), row("o2", "c", 50), row("i", "b", -50)]
+        pairs, ambiguous = pair_money_movements(rows)
+        self.assertEqual(pairs, [])
+        self.assertEqual({a["row"]["id"]: [c["id"] for c in a["candidates"]] for a in ambiguous},
+                         {"o1": ["i"], "o2": ["i"]})
+
+        pairs, ambiguous = pair_money_movements(rows, chosen={"o2": "i"})
+        self.assertEqual(([(p["out_id"], p["in_id"]) for p in pairs], ambiguous), ([("o2", "i")], []))
+        pairs, ambiguous = pair_money_movements(rows, dismissed={"o1"})
+        self.assertEqual(([(p["out_id"], p["in_id"]) for p in pairs], ambiguous), ([("o2", "i")], []))
+
+        # A nearer payment decides it, and a payment that pairs elsewhere is no contender.
+        nearer = [row("o1", "a", 50), row("o2", "c", 50, day - timedelta(days=1)), row("i", "b", -50)]
+        self.assertEqual([(p["out_id"], p["in_id"]) for p in pair_money_movements(nearer)[0]], [("o1", "i")])
+        elsewhere = [row("o1", "a", 50), row("o2", "c", 50, day - timedelta(days=2)),
+                     row("i", "b", -50, day - timedelta(days=1)), row("i2", "d", -50, day - timedelta(days=2))]
+        pairs, ambiguous = pair_money_movements(elsewhere)
+        self.assertEqual((sorted((p["out_id"], p["in_id"]) for p in pairs), ambiguous),
+                         ([("o1", "i"), ("o2", "i2")], []))
+
     def test_the_nearest_candidate_wins_before_a_tie_is_declared(self):
         """A closer match is a decision the data supports, so only an actual tie refuses. Resolution is
         global rather than per-row, which is what keeps the outcome independent of pool order."""

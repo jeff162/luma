@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 from backend.db.database import get_db, single_runner
 from backend.routers.rules import _trash_rule
+from backend.services.category_assignment import require_assignable_category
 from backend.services.excluded_categories import money_movement_sql
 from backend.services.recurring_detection import (
     AMOUNT_MODE_FIXED,
@@ -475,11 +476,7 @@ def update_series(series_id: str, body: SeriesUpdate):
 
         category_id = body.category_id if body.category_id is not None else existing["category_id"]
         if category_id is not None:
-            cat = conn.execute("SELECT parent_id FROM category WHERE id = ?", (category_id,)).fetchone()
-            if cat is None:
-                raise HTTPException(status_code=400, detail="Category not found")
-            if cat["parent_id"] is None:
-                raise HTTPException(status_code=400, detail="A recurring series must target a leaf category, not a group")
+            require_assignable_category(conn, category_id)
 
         display_name = body.display_name if body.display_name is not None else existing["display_name"]
         # A name typed here is the user's, and a scan stops renaming the series from its charges. The editor

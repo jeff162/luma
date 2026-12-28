@@ -20,7 +20,7 @@ from pathlib import Path
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
 from backend.routers.rules import RulePreview, _apply_rule_to_existing, preview_rule
 from backend.services import txn_links
-from backend.services.excluded_categories import ensure_excluded_transfers_leaf
+from backend.services.excluded_categories import AMAZON_PURCHASE_SYSTEM_KEY, ensure_holding_category
 from backend.routers.transactions import (
     list_transactions,
     restore_categorization_rows,
@@ -237,7 +237,7 @@ class RuleApplyReconcileTests(unittest.TestCase):
         order = self._txn(account_id=account_id, merchant="Kindle Unlimited;")
         charge = self._txn(account_id=account_id, merchant="Kindle")
         with self._use_db_path(), get_db() as conn:
-            funding = ensure_excluded_transfers_leaf(conn, "Amazon Funding")
+            funding = ensure_holding_category(conn, AMAZON_PURCHASE_SYSTEM_KEY)
             conn.execute("UPDATE txn SET category_id = ?, category_source = 'manual', category_overridden = 1 "
                          "WHERE id = ?", (funding, charge))
             txn_links.create_link(conn, "amazon_order", [(order, "order"), (charge, "charge")])

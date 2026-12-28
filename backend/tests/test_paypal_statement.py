@@ -29,7 +29,7 @@ from backend.routers.import_export.profiles import list_profiles
 from backend.services import wallet_pairs
 from backend.services.wallet_accounts import fill_wallet_match_text
 from backend.services.categorizer import recategorize_all
-from backend.services.money_movement import money_movement_category_id_if_exists
+from backend.services.excluded_categories import MONEY_MOVEMENT_SYSTEM_KEY, find_holding_category_id
 from backend.services.paypal_statement import StatementError, read_statement
 from backend.services.refund_links import refund_map_for
 from backend.services.transaction_attributes import attribute_membership
@@ -269,7 +269,7 @@ class StatementImportTests(unittest.IsolatedAsyncioTestCase):
             links = conn.execute(
                 "SELECT m.txn_id, m.role FROM txn_link l JOIN txn_link_member m ON m.link_id = l.id "
                 "WHERE l.kind = 'wallet_funding'").fetchall()
-            money_movement = money_movement_category_id_if_exists(conn)
+            money_movement = find_holding_category_id(conn, MONEY_MOVEMENT_SYSTEM_KEY)
         by_amount = {(r["date"], r["amount"]): r["id"] for r in self._rows(self.paypal)}
         self.assertEqual({(r["txn_id"], r["role"]) for r in links},
                          {(by_amount[("2026-04-22", -50.0)], "leg"), (by_amount[("2026-04-22", 50.0)], "purchase")})
@@ -312,7 +312,7 @@ class StatementImportTests(unittest.IsolatedAsyncioTestCase):
         payment, deposit = rows[("2026-04-22", 54.95)], rows[("2026-04-22", -54.95)]
         refund, returned = rows[("2026-04-24", -54.95)], rows[("2026-04-24", 54.95)]
         with self._db() as conn:
-            money_movement = money_movement_category_id_if_exists(conn)
+            money_movement = find_holding_category_id(conn, MONEY_MOVEMENT_SYSTEM_KEY)
 
         self.assertEqual(self._links("wallet_funding"),
                          {(deposit, "leg"), (payment, "purchase"), (returned, "leg"), (refund, "refund")})
@@ -425,7 +425,7 @@ class StatementImportTests(unittest.IsolatedAsyncioTestCase):
         fields = {f["header"]: f["value"] for f in json.loads(rows[25.40]["import_evidence_json"])["extra_text_fields"]}
         self.assertEqual(fields["Currency conversion"], "20.00 GBP = 25.40 USD")
         with self._db() as conn:
-            money_movement = money_movement_category_id_if_exists(conn)
+            money_movement = find_holding_category_id(conn, MONEY_MOVEMENT_SYSTEM_KEY)
         self.assertEqual((self._category(rows[-25.40]["id"]), self._category(charge)), (money_movement, money_movement))
         self.assertNotEqual(self._category(rows[25.40]["id"]), money_movement)
 
@@ -482,7 +482,7 @@ class StatementImportTests(unittest.IsolatedAsyncioTestCase):
             fields = {f["header"]: f["value"] for f in json.loads(rows[amount]["import_evidence_json"])["extra_text_fields"]}
             self.assertEqual(fields["Currency conversion"], conversion)
         with self._db() as conn:
-            money_movement = money_movement_category_id_if_exists(conn)
+            money_movement = find_holding_category_id(conn, MONEY_MOVEMENT_SYSTEM_KEY)
         self.assertEqual((self._category(rows[-25.40]["id"]), self._category(charge)), (money_movement, money_movement))
 
     async def test_a_statement_imported_before_is_skipped_however_it_arrives(self):

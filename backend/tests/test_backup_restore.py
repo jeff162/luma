@@ -320,10 +320,10 @@ class BackupFixtureTestCase(unittest.TestCase):
                 # backup that restored confirmed duplicates as live transactions went unnoticed.
                 conn.execute(
                     "INSERT INTO txn (id, account_id, category_id, amount, merchant_name, display_name, "
-                    "display_name_source, raw_name, date, posted_date, is_pending, category_overridden, "
+                    "display_name_source, raw_name, date, date_source, posted_date, is_pending, category_overridden, "
                     "category_source, needs_review, trashed_at, rejection_reason, dedupe_resolved_by, "
                     "suspect_duplicate_of, suspect_duplicate_reason, suspect_resolved_at) "
-                    "VALUES (?, ?, ?, 10.0, 'M', 'Renamed M', 'user', 'M', '2026-04-15', '2026-04-14', 0, 1, "
+                    "VALUES (?, ?, ?, 10.0, 'M', 'Renamed M', 'user', 'M', '2026-04-15', 'manual', '2026-04-14', 0, 1, "
                     "'manual', 1, '2026-04-17T10:00:00Z', 'duplicate_confirmed', 'user', ?, 'cross_account', "
                     "'2026-04-17T10:00:00Z')",
                     (str(uuid.uuid4()), a1, leaf, txn),
@@ -1876,6 +1876,24 @@ class RestoreReferentialRepairTests(BackupFixtureTestCase):
 
         self._restore_with(orphan_a_rule)
         self.assertNotIn(rules["broken"], self._table_ids("category_rule"))
+
+    def test_a_rule_that_sets_no_category_is_kept_and_one_whose_category_is_gone_is_dropped(self):
+        # A rule may only rename, tag or alert. One that named a category would do something else without it.
+        self._seed_complete()
+        rules = {}
+
+        def break_one_rule(payload):
+            plain, broken = payload["category_rules"][:2]
+            plain["category_id"], broken["category_id"] = None, "gone-" + str(uuid.uuid4())
+            plain["clean_name"] = "Corner Cafe"
+            rules.update(plain=plain["id"], broken=broken["id"])
+            payload["rule_tags"] = [{"rule_id": plain["id"], "tag_id": payload["tags"][0]["id"]}]
+
+        self._restore_with(break_one_rule)
+        left = self._table_ids("category_rule")
+        self.assertIn(rules["plain"], left)
+        self.assertNotIn(rules["broken"], left)
+        self.assertEqual(self._counts({"rule_tag"})["rule_tag"], 1)
 
     def test_a_document_whose_transaction_is_gone_is_kept_as_a_stored_one(self):
         self._seed_complete()

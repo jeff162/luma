@@ -109,7 +109,7 @@ one file, not scan a monolith for the paragraph that applies.
 
 - [Periodic code-health audits](code-health-audits.md) — duplicated code (two passes on each side), docs
   checked against code (every topic doc once; next, a second pass on
-  `data-model.md` and `scale-and-limits.md`), and work recomputed on every request at a cost that grows with the ledger (page loads,
+  `scale-and-limits.md`), and work recomputed on every request at a cost that grows with the ledger (page loads,
   `/tasks`, the background catch-up and the passes after an import or a sync done; next scope not chosen).
 - [Small UI cleanups to batch](cleanup-pass.md) — the import card's rejected count, button labels that
   flash for an instant, and dates in the Stored documents dialog.

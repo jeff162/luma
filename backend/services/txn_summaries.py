@@ -22,7 +22,7 @@ def txn_summaries(conn: sqlite3.Connection, txn_ids: Iterable[str]) -> dict[str,
         chunk = ids[start:start + 500]
         rows = conn.execute(
             f"""SELECT t.id, t.date, t.amount, t.display_name, t.merchant_name, t.raw_name, t.account_id,
-                       t.category_source, t.category_id, t.is_split, t.imported_category, t.import_evidence_json,
+                       t.category_source, t.category_id, t.is_split, t.is_pending, t.imported_category, t.import_evidence_json,
                        a.display_name AS account_name,
                        t.import_batch_id           AS source_batch_id,
                        {card_title_sql("ib", "ibconn")} AS source_filename,
@@ -54,6 +54,7 @@ def _summary(row) -> dict:
         "name": row["display_name"] or row["merchant_name"],
         "account_id": row["account_id"], "account": row["account_name"],
         "category_id": row["category_id"], "is_split": bool(row["is_split"]),
+        "is_pending": bool(row["is_pending"]),
         "source": source,
         # Keyed as the ledger's origin-fields hover card expects.
         "display_name": row["display_name"],

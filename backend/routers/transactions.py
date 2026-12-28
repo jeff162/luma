@@ -56,14 +56,16 @@ from backend.services.transaction_tags import (
     set_manual_transaction_tag,
 )
 from backend.services.categorizer import (
-    category_lock_for,
+    FEATURE_OWNED_CATEGORY_SOURCES,
     recategorize_all,
 )
+from backend.services.category_assignment import live_categorization, require_assignable_category
 from backend.services.documents import (
     document_match_excerpts,
     documents_map_for,
     reclaim_unreferenced_files,
 )
+from backend.services.link_held_rows import held_txn_ids_sql
 from backend.services.purchase_links import purchase_for_txn, purchase_map_for
 from backend.services.refund_links import following_refund_ids, refund_map_for
 from backend.services.txn_links import partners_map
@@ -1299,24 +1301,6 @@ def list_transactions(
     }
 
 
-def _reject_group_category_assignment(conn, category_id: Optional[str]) -> None:
-    # Transactions are only ever assigned to leaf categories; a top-level group is a reporting rollup,
-    # not an assignable bucket. This single guard holds across every assignment entry point (manual
-    # override, import re-pin), so a group that shares a leaf's name can never become a txn's category.
-    if not category_id:
-        return
-    row = conn.execute(
-        "SELECT parent_id FROM category WHERE id = ?", (category_id,)
-    ).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Category not found")
-    if row["parent_id"] is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Transactions can only be assigned to a category, not a group.",
-        )
-
-
 def require_calendar_date(value: Optional[str]) -> str:
     # A hand-entered date has to name a real day, not merely look like one: `2026-02-31` passes the shape
     # check and then sorts and buckets as a date that does not exist. `strptime` is the same calendar check
@@ -1428,15 +1412,7 @@ def create_transaction(body: TransactionCreate):
 
         category_id = (body.category_id or "").strip() or None
         if category_id:
-            category = conn.execute(
-                "SELECT id, parent_id, is_active FROM category WHERE id = ?", (category_id,)
-            ).fetchone()
-            if not category:
-                raise HTTPException(status_code=404, detail="Category not found")
-            if category["parent_id"] is None:
-                raise HTTPException(status_code=400, detail="Choose a category, not a group")
-            if "is_active" in category.keys() and not category["is_active"]:
-                raise HTTPException(status_code=400, detail="That category has been deleted")
+            require_assignable_category(conn, category_id)
 
         txn_id = str(uuid.uuid4())
         conn.execute(
@@ -1586,7 +1562,7 @@ def override_category(txn_id: str, body: CategoryOverride):
                 status_code=400,
                 detail="This transaction is split across categories. Remove the split before setting a single category.",
             )
-        _reject_group_category_assignment(conn, body.category_id)
+        require_assignable_category(conn, body.category_id)
         # Moving the row out of the Reimbursable group takes the money a reimbursement has claimed with
         # it; see `receivable_change_refusal` for why that fails silently rather than loudly.
         refusal = receivable_change_refusal(
@@ -1737,10 +1713,18 @@ def set_imported_category(txn_id: str, body: CategoryOverride):
     # trust-flag re-toggle (which re-derives 'import' rows from their file label) can't revert it.
     # Contrast override_category, which marks the row 'manual' — an exception the rules leave alone.
     with get_db() as conn:
-        txn = conn.execute("SELECT id FROM txn WHERE id = ?", (txn_id,)).fetchone()
+        txn = conn.execute("SELECT id, is_split FROM txn WHERE id = ?", (txn_id,)).fetchone()
         if not txn:
             raise HTTPException(status_code=404, detail="Transaction not found")
-        _reject_group_category_assignment(conn, body.category_id)
+        # The file's category is not what files these rows, and writing it over what does would leave a split
+        # with parts it does not report, or count a payment twice.
+        if txn["is_split"] or txn_id in _feature_owned_ids(conn, [txn_id]):
+            raise HTTPException(
+                status_code=400,
+                detail="This transaction's category comes from a split or a linked transaction, so the file's "
+                       "category does not apply.",
+            )
+        require_assignable_category(conn, body.category_id)
         cat = conn.execute("SELECT name FROM category WHERE id = ?", (body.category_id,)).fetchone()
         if not cat:
             raise HTTPException(status_code=404, detail="Category not found")
@@ -1756,6 +1740,19 @@ def set_imported_category(txn_id: str, body: CategoryOverride):
         resolved = _resolved_tags_response(conn, txn_id)
     settle_owed_rescans()
     return {"ok": True, **resolved}
+
+
+def _feature_owned_ids(conn, ids) -> set[str]:
+    """Those of `ids` whose category a split, a refund or a link owns, or that a link keeps out of the totals."""
+    held_sql, held_params = held_txn_ids_sql()
+    sources = ",".join("?" * len(FEATURE_OWNED_CATEGORY_SOURCES))
+    owned: set[str] = set()
+    for chunk in _chunk(list(ids)):
+        placeholders = ",".join("?" * len(chunk))
+        owned.update(row["id"] for row in conn.execute(
+            f"SELECT id FROM txn WHERE id IN ({placeholders}) AND (category_source IN ({sources}) OR id IN ({held_sql}))",
+            [*chunk, *FEATURE_OWNED_CATEGORY_SOURCES, *held_params]))
+    return owned
 
 
 def settle_rejected_suggestion_rows(conn, transaction_ids: list[str], mode: str, category_id: Optional[str] = None) -> list[dict]:
@@ -1776,7 +1773,8 @@ def settle_rejected_suggestion_rows(conn, transaction_ids: list[str], mode: str,
     #             precisely so the re-derivation can tell "user discarded this" from "ordinary uncategorized".
     #
     # All spare a row the user already settled by hand (`category_source = 'manual'`): a deliberate
-    # per-transaction edit is the final say and is never undone here.
+    # per-transaction edit is the final say and is never undone here. All spare a row whose category a split, a
+    # refund or a link owns: a decision about a file's category says nothing about it.
     ids = [str(i) for i in transaction_ids if str(i).strip()]
     mode = (mode or "").strip().lower()
     if mode not in ("keep", "clear"):
@@ -1787,15 +1785,9 @@ def settle_rejected_suggestion_rows(conn, transaction_ids: list[str], mode: str,
     if not ids:
         return []
     if keep_category_id:
-        # Re-pointing requires an assignable leaf (the shared group guard) that is also active — a stale
-        # decision can't park rows on an inactive branch, the same invariant rules/imports honor.
-        _reject_group_category_assignment(conn, keep_category_id)
-        target = conn.execute(
-            "SELECT COALESCE(is_active, 1) AS is_active FROM category WHERE id = ?",
-            (keep_category_id,),
-        ).fetchone()
-        if not target["is_active"]:
-            raise HTTPException(status_code=400, detail="Cannot assign transactions to an inactive category")
+        require_assignable_category(conn, keep_category_id)
+    owned = _feature_owned_ids(conn, ids)
+    ids = [i for i in ids if i not in owned]
     # Snapshot the prior state of exactly the rows we are about to change (the same `IS NOT 'manual'`
     # filter the UPDATE uses) so the caller can stash it for Undo and later hand it to
     # `restore_categorization_rows`. Only the affected rows are returned, so restore touches nothing else.
@@ -1840,7 +1832,7 @@ def restore_categorization_rows(conn, rows: list[dict]) -> list[str]:
     # Undo support: set each row back to a previously captured (category_id, category_source,
     # category_overridden) snapshot — the shape `settle_rejected_suggestion_rows` and a capturing rule
     # apply return, so only the deliberately-changed rows are restored and exactly to their pre-change
-    # state. Returns the restored ids; the caller owns the recurring rescan they need.
+    # state, unless the category has been deleted meanwhile. Returns the restored ids; the caller owns the recurring rescan they need.
     restored: list[str] = []
     for row in rows:
         row_id = str(row.get("id") or "").strip()
@@ -1848,8 +1840,7 @@ def restore_categorization_rows(conn, rows: list[dict]) -> list[str]:
             continue
         conn.execute(
             "UPDATE txn SET category_id = ?, category_source = ?, category_overridden = ? WHERE id = ?",
-            (row.get("category_id"), row.get("category_source"),
-             category_lock_for(row.get("category_source"), row.get("category_overridden")), row_id),
+            (*live_categorization(conn, row), row_id),
         )
         restored.append(row_id)
     return restored
@@ -2046,7 +2037,8 @@ def _resolve_bulk_target_ids(conn, selection: BulkSelection, input_format: Input
 
 
 def _apply_set_date(conn, ids: list[str], date: str) -> None:
-    """Move rows to `date`, keeping each one's `content_hash` true to it.
+    """Move rows to `date`, keeping each one's `content_hash` true to it, and mark the date as the user's, so a
+    data connection sending the row again does not put its own back.
 
     The hash digests the date, so moving a row without restamping leaves it describing a date it no
     longer has — and because that hash is what duplicate detection matches an incoming row against
@@ -2077,9 +2069,10 @@ def _apply_set_date(conn, ids: list[str], date: str) -> None:
                 left_alone.append(row["id"])
         if left_alone:
             ph = ",".join("?" * len(left_alone))
-            conn.execute(f"UPDATE txn SET date = ? WHERE id IN ({ph})", [date, *left_alone])
+            conn.execute(f"UPDATE txn SET date = ?, date_source = 'manual' WHERE id IN ({ph})", [date, *left_alone])
         if restamped:
-            conn.executemany("UPDATE txn SET date = ?, content_hash = ? WHERE id = ?", restamped)
+            conn.executemany(
+                "UPDATE txn SET date = ?, date_source = 'manual', content_hash = ? WHERE id = ?", restamped)
 
 
 # What a bulk action declined, by reason. Two buckets rather than one total because they mean different
@@ -2111,7 +2104,7 @@ def _apply_bulk_action(conn, ids: list[str], action: BulkAction) -> BulkDeclines
     kind = action.type
     if kind == "set_category":
         # None clears the category (a deliberate manual uncategorize); a real id must be a leaf.
-        _reject_group_category_assignment(conn, action.category_id)
+        require_assignable_category(conn, action.category_id)
         # Split rows keep their allocations. A bulk recategorize would replace hand-built allocation
         # work with a single category and leave nothing to restore it from, so those rows are declined
         # and counted for the caller to report — the same contract a full-force rule apply follows.

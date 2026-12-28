@@ -51,11 +51,14 @@ from typing import Iterable, Optional
 
 from backend.services import txn_links
 from backend.services.account_groups import effective_account_ids, group_account_ids
-from backend.services.categorizer import category_lock_for
-from backend.services.excluded_categories import ensure_excluded_transfers_leaf, find_transfers_group_id
+from backend.services.category_assignment import live_categorization
+from backend.services.excluded_categories import (
+    MONEY_MOVEMENT_SYSTEM_KEY,
+    ensure_holding_category,
+    find_holding_category_id,
+)
 
 LINK_KIND = "wallet_funding"
-MONEY_MOVEMENT_CATEGORY = "Money movement"
 # Money-movement rules are scoped by account *type* — one rule per Type covers every PayPal account,
 # rather than one rule per (Type, account). See docs/data-model.md -> "The matcher".
 PAYPAL_ACCOUNT_TYPE = "paypal"
@@ -91,14 +94,6 @@ def is_balance_hold_type(type_value: Optional[str]) -> bool:
     """Whether a PayPal `Type` records a hold rather than a transaction. Matched exactly, unlike the
     money-movement vocabulary: a row this says yes to is not imported at all."""
     return str(type_value or "").strip().casefold() in _BALANCE_HOLD_TYPES
-
-
-def _default_money_movement_category(conn: sqlite3.Connection) -> str:
-    """The excluded category funding legs are moved into: a leaf named "Money movement" under the
-    ``Transfers`` group (which carries ``exclude_from_totals = 1``). Shared with the Amazon importer via
-    ``ensure_excluded_transfers_leaf``, which recreates the group if the user deleted it so the leaf is
-    never a parentless (group-shaped) row."""
-    return ensure_excluded_transfers_leaf(conn, MONEY_MOVEMENT_CATEGORY)
 
 
 def _resolved_name(row) -> str:
@@ -223,11 +218,13 @@ def profile_account_ids(conn: sqlite3.Connection, profile_id: str) -> list[str]:
 def ensure_paypal_account_type(conn: sqlite3.Connection, account_ids: list[str]) -> list[str]:
     """Mark each given account as the PayPal account *type* when its current type is generic — so the
     now-type-scoped money-movement rules actually cover its rows. Called when the user **approves** PayPal
-    money-movement types, which is itself a declaration that these are PayPal accounts. Only generic types
+    money-movement types, which is itself a declaration that these are PayPal accounts. A merged account answers
+    to its group's top account for its type, so that is the one marked. Only generic types
     (`depository`/`other`/`p2p`/NULL) are changed, so a deliberately-set type is never clobbered. Returns
     the ids of the accounts retyped."""
     if not account_ids:
         return []
+    account_ids = sorted(set(effective_account_ids(conn, account_ids).values()))
     placeholders = ",".join("?" for _ in account_ids)
     generic = [r[0] for r in conn.execute(
         f"""SELECT id FROM account
@@ -239,20 +236,6 @@ def ensure_paypal_account_type(conn: sqlite3.Connection, account_ids: list[str])
     conn.executemany("UPDATE account SET type = ?, wallet_match_text = ? WHERE id = ?",
                      [(PAYPAL_ACCOUNT_TYPE, PAYPAL_MATCH_TEXT, i) for i in generic])
     return generic
-
-
-def money_movement_category_id_if_exists(conn: sqlite3.Connection) -> Optional[str]:
-    """The Money movement leaf id if it has been created (read-only — never creates it), else None. Looks
-    only under the ``Transfers`` group, mirroring where ``ensure_excluded_transfers_leaf`` creates it, so a
-    missing group means the leaf can't exist yet. The group is resolved through the shared finder rather
-    than by name, so a renamed group is still found."""
-    transfers_id = find_transfers_group_id(conn)
-    if not transfers_id:
-        return None
-    row = conn.execute(
-        "SELECT id FROM category WHERE name = ? AND parent_id = ?", (MONEY_MOVEMENT_CATEGORY, transfers_id)
-    ).fetchone()
-    return row["id"] if row else None
 
 
 def _ruled_keywords(conn: sqlite3.Connection, category_id: Optional[str]) -> set[str]:
@@ -337,7 +320,7 @@ def _proposals_from_evidence(evidence_rows, ruled: set[str], type_counts: dict[s
 
 def money_movement_type_proposals(conn: sqlite3.Connection, batch_id: str) -> list[dict]:
     """One batch's `Type` proposals (see `_proposals_from_evidence`)."""
-    ruled = _ruled_keywords(conn, money_movement_category_id_if_exists(conn))
+    ruled = _ruled_keywords(conn, find_holding_category_id(conn, MONEY_MOVEMENT_SYSTEM_KEY))
     rows = conn.execute(
         "SELECT import_evidence_json FROM txn WHERE import_batch_id = ? AND trashed_at IS NULL", (batch_id,)
     ).fetchall()
@@ -347,7 +330,7 @@ def money_movement_type_proposals(conn: sqlite3.Connection, batch_id: str) -> li
 def money_movement_type_proposals_for_profile(conn: sqlite3.Connection, profile_id: str) -> list[dict]:
     """`Type` proposals across **all** of a data source's imports — the single, source-level review so the
     user sees every PayPal type at once (not one card at a time), with each type's current rule state."""
-    ruled = _ruled_keywords(conn, money_movement_category_id_if_exists(conn))
+    ruled = _ruled_keywords(conn, find_holding_category_id(conn, MONEY_MOVEMENT_SYSTEM_KEY))
     rows = conn.execute(
         """SELECT t.import_evidence_json
            FROM   txn t JOIN import_batch b ON b.id = t.import_batch_id
@@ -372,7 +355,7 @@ def create_money_movement_rules(conn: sqlite3.Connection, type_values) -> int:
     # a top-level import risks a service→router cycle. Mirrors amazon._categorize_batch_orders.
     from backend.routers.rules import RuleCreate, create_rule_core
 
-    category_id = _default_money_movement_category(conn)
+    category_id = ensure_holding_category(conn, MONEY_MOVEMENT_SYSTEM_KEY)
     changed = 0
     for raw in type_values or []:
         keyword = str(raw or "").strip().lower()
@@ -398,7 +381,7 @@ def delete_money_movement_rules(conn: sqlite3.Connection, type_values) -> int:
     """Remove the money-movement rules for each `Type` (scoped to the PayPal account type) — the "changed my
     mind" path. Returns the count deleted; the caller runs recategorize so the rows fall out of Money
     movement."""
-    category_id = money_movement_category_id_if_exists(conn)
+    category_id = find_holding_category_id(conn, MONEY_MOVEMENT_SYSTEM_KEY)
     if not category_id:
         return 0
     deleted = 0
@@ -477,7 +460,7 @@ def suppress_batch_funding_legs(conn: sqlite3.Connection, batch_id: str, *,
             unrecognized.add(leg_type)
 
         if category_id is None:
-            category_id = _default_money_movement_category(conn)
+            category_id = ensure_holding_category(conn, MONEY_MOVEMENT_SYSTEM_KEY)
         leg_prior = {
             "category_id": leg["category_id"],
             "category_source": leg["category_source"],
@@ -607,8 +590,7 @@ def reverse_batch_money_movement_links(conn: sqlite3.Connection, batch_id: str) 
                 conn.execute(
                     "UPDATE txn SET category_id = ?, category_source = ?, category_overridden = ? "
                     "WHERE id = ? AND category_source = 'enrichment'",
-                    (prior.get("category_id"), prior.get("category_source"),
-                     category_lock_for(prior.get("category_source"), prior.get("category_overridden")), leg_id),
+                    (*live_categorization(conn, prior), leg_id),
                 )
         txn_links.delete_link(conn, link_id)
     owe_recurring_rescan(conn, legs)

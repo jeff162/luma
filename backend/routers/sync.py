@@ -54,7 +54,7 @@ from backend.services.ledger_currency import currency_matches, get_ledger_curren
 from backend.services.wallet_pairs import pair_after_ingest
 from backend.services.pending_supersession import oldest_held_pending_date, settle_vanished_pending
 from backend.services.account_balances import record_provider_balances
-from backend.services.providers.base import ProviderCredentialRejected, ProviderFeedChanged
+from backend.services.providers.base import ProviderCredentialRejected, ProviderFeedChanged, provider_merchant_name
 from backend.services.categorizer import (
     NOTHING_PROTECTED,
     RulePass,
@@ -849,11 +849,13 @@ def _accounts_owed_history(conn, connection_id: str) -> set[str]:
 
 def _oldest_received(conn, connection_id: str, external_account_id: str) -> str | None:
     """The date of the oldest transaction the connection has received for a provider account: a row in the
-    ledger or its Trash, or one held in a duplicate report. None when it has received nothing."""
+    ledger or its Trash, or one held in a duplicate report. None when it has received nothing. The date is the
+    provider's: a row the user has dated counts at its posting date, or not at all where it has none, since
+    claiming too much would refuse other sources' rows."""
     return conn.execute(
         """
         SELECT MIN(received.date) FROM (
-            SELECT t.account_id, t.date
+            SELECT t.account_id, CASE WHEN t.date_source = 'manual' THEN t.posted_date ELSE t.date END AS date
             FROM   txn t JOIN import_batch b ON b.id = t.import_batch_id
             WHERE  b.connection_id = :connection_id
             UNION ALL
@@ -1170,9 +1172,15 @@ def _discover_new_provider_accounts(conn, connection, adapter, app_config, crede
     return len(newly_recorded)
 
 
+def _date_to_keep(conn, txn_id: str, t: dict) -> str:
+    """The date a held row takes when its provider sends it again: the provider's, unless the user set one."""
+    row = conn.execute("SELECT date FROM txn WHERE id = ? AND date_source = 'manual'", (txn_id,)).fetchone()
+    return row["date"] if row else t["date"]
+
+
 def _refresh_provider_fields(conn, txn_id: str, t: dict) -> None:
     """Re-stamp the provider-owned fields of a row already held, leaving the user's category, display-name
-    and tag edits untouched.
+    and tag edits untouched, and a date the user set by hand.
 
     Shared by the two paths that learn something new about a held row — an explicit `modified`, and a
     pending row the provider re-sends once it has settled — because both revise the same facts about the
@@ -1185,15 +1193,16 @@ def _refresh_provider_fields(conn, txn_id: str, t: dict) -> None:
     # Lazy, as in `_insert_added`: core.py pulls in many services.
     from backend.routers.import_export.core import make_hash
 
+    day = _date_to_keep(conn, txn_id, t)
     conn.execute(
         """
         UPDATE txn SET amount = ?, date = ?, posted_date = ?, is_pending = ?, merchant_name = ?,
                        raw_name = ?, content_hash = ?
         WHERE  id = ?
         """,
-        (t["amount"], t["date"], t.get("posted_date"), 1 if t["is_pending"] else 0,
-         t["merchant_name"], t["raw_name"],
-         make_hash(t["date"], t["amount"], t["raw_name"] or t["merchant_name"] or ""), txn_id),
+        (t["amount"], day, t.get("posted_date"), 1 if t["is_pending"] else 0,
+         provider_merchant_name(t), t["raw_name"],
+         make_hash(day, t["amount"], t["raw_name"] or t["merchant_name"] or ""), txn_id),
     )
 
 
@@ -1474,27 +1483,32 @@ def _advance_pending(conn, run: _SyncRun, pull: _ConnectionPull, t: dict) -> boo
     tags, card, and identity — rather than trashing the pending (via the matching `removed`) and
     inserting a fresh posted row. Returns whether it did. Processing all `added` before all `removed`
     (`_run_sync`) makes the subsequent removed of the pending id a no-op, since its provider id has
-    changed to the posted one."""
+    changed to the posted one.
+
+    A row the user put in the Trash is converted there and stays there, or its posted version would come back as
+    a new charge. One the provider itself dropped is over, and what posts is taken as new."""
     from backend.routers.import_export.core import make_hash  # lazy, as in `_vet_incoming`
 
     pending_id = t.get("pending_external_transaction_id")
     if not pending_id:
         return False
     pend = conn.execute(
-        "SELECT id FROM txn WHERE external_transaction_id = ? AND trashed_at IS NULL",
+        "SELECT id FROM txn WHERE external_transaction_id = ?"
+        " AND (trashed_at IS NULL OR rejection_reason IS NOT 'provider_removed')",
         (pending_id,),
     ).fetchone()
     if not pend:
         return False
-    content_hash = make_hash(t["date"], t["amount"], t["raw_name"] or t["merchant_name"] or "")
+    day = _date_to_keep(conn, pend["id"], t)
+    content_hash = make_hash(day, t["amount"], t["raw_name"] or t["merchant_name"] or "")
     conn.execute(
         """
         UPDATE txn SET external_transaction_id = ?, amount = ?, date = ?, posted_date = ?,
                        is_pending = ?, merchant_name = ?, raw_name = ?, content_hash = ?
         WHERE  id = ?
         """,
-        (t["external_transaction_id"], t["amount"], t["date"], t.get("posted_date"),
-         1 if t["is_pending"] else 0, t["merchant_name"], t["raw_name"], content_hash,
+        (t["external_transaction_id"], t["amount"], day, t.get("posted_date"),
+         1 if t["is_pending"] else 0, provider_merchant_name(t), t["raw_name"], content_hash,
          pend["id"]),
     )
     run.updated += 1
@@ -1555,11 +1569,7 @@ def _vet_incoming(pull: _ConnectionPull, t: dict, acc) -> _IncomingRow:
     # truth. core.py is heavy and imports many services, so pull it in only when a sync actually runs.
     from backend.routers.import_export.core import make_hash
 
-    # A check number folded into the merchant as "Check #<n>", matching the CSV convention, so
-    # the check discriminator can tell two same-amount checks apart on synced rows too.
-    merchant_name = t.get("merchant_name")
-    if t.get("check_number"):
-        merchant_name = f"Check #{t['check_number']}"
+    merchant_name = provider_merchant_name(t)
     # The fallback is the provider's opaque account id, and it reaching a card means two lookups
     # disagreed: `_account_for` resolved this row to a local account through the durable
     # `account.external_account_id`, while `label_by_external` — built from `connection_account`,

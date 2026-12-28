@@ -12,7 +12,8 @@ committed, and every stored result that reads those settings is brought up to da
 added in this one place rather than at each settings write. A result worked out when read (account groups,
 the owner lens) needs nothing here. Merging or detaching an account calls it too for the accounts whose rows
 now answer to different settings (`accounts_with_changed_settings`), since a row's owner and match text are
-its group's (`docs/data-model.md` → *Owners*, *Type*).
+its group's (`docs/data-model.md` → *Owners*, *Type*). Rows moved to another account when theirs is removed
+answer to that account's settings, and `settle_moved_rows` does the same for just those rows.
 
 **Wallet pairing runs first**, so a pairing the change releases has its row's category restored before the
 rules see it, and a pairing the change makes has its bank row excluded before the rules would recategorize
@@ -29,7 +30,7 @@ so a failure is logged rather than reported as the change failing.
 from __future__ import annotations
 
 import sqlite3
-from typing import Iterable
+from typing import Callable, Iterable
 
 from backend.app_logging import log_error
 from backend.db.database import get_db
@@ -63,6 +64,22 @@ def settle_account_change(account_ids: Iterable[str]) -> None:
     ids = sorted({i for i in account_ids if i})
     if not ids:
         return
+    placeholders = ",".join("?" * len(ids))
+    _settle(lambda conn: [r["id"] for r in conn.execute(
+        f"""SELECT t.id FROM txn t JOIN account a ON a.id = t.account_id
+            WHERE  a.id IN ({placeholders}) OR a.parent_account_id IN ({placeholders})""",
+        (*ids, *ids),
+    )])
+
+
+def settle_moved_rows(txn_ids: list[str]) -> None:
+    """Re-derive what an account's settings decide for rows that have just moved to it, once the move has
+    committed. The account's other rows already answer to them."""
+    if txn_ids:
+        _settle(lambda conn: txn_ids)
+
+
+def _settle(affected_ids: Callable[[sqlite3.Connection], list[str]]) -> None:
     try:
         with get_db() as conn:
             pair_wallet_rows(conn)
@@ -70,16 +87,10 @@ def settle_account_change(account_ids: Iterable[str]) -> None:
         log_error(f"[account-change] wallet pairing failed: {e}", exc_info=e)
     try:
         with get_db() as conn:
-            placeholders = ",".join("?" * len(ids))
-            txn_ids = [r["id"] for r in conn.execute(
-                f"""SELECT t.id FROM txn t JOIN account a ON a.id = t.account_id
-                    WHERE  a.id IN ({placeholders}) OR a.parent_account_id IN ({placeholders})""",
-                (*ids, *ids),
-            )]
             # A re-applied rule can rename a row as well as recategorize it, and a rename moves a row between
             # payee groups, which a scoped rescan does not re-derive — so, like "Run categorization", a
             # change owes the full scan.
-            if recategorize_all(conn, txn_ids=txn_ids):
+            if recategorize_all(conn, txn_ids=affected_ids(conn)):
                 owe_full_recurring_scan(conn)
     except Exception as e:
         log_error(f"[account-change] re-applying rules failed: {e}", exc_info=e)

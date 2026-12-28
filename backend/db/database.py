@@ -960,6 +960,9 @@ def init_db(db_path: str | None = None):
                 display_name         TEXT,
                 raw_name             TEXT,
                 date                 TEXT NOT NULL,
+                -- 'manual' when the user set `date`, which a data connection then leaves alone when it sends
+                -- the row again. NULL when the source's own date stands.
+                date_source          TEXT,
                 is_pending           INTEGER NOT NULL DEFAULT 0,
                 category_overridden  INTEGER NOT NULL DEFAULT 0,
                 category_source      TEXT,
@@ -1212,11 +1215,11 @@ def init_db(db_path: str | None = None):
                 reviewed_at TEXT NOT NULL
             );
 
-            -- Per-item detail from an Amazon items file imported *before* its orders file: parked here
-            -- (keyed by order id) instead of being discarded, so importing the matching orders file later
-            -- auto-attaches it. `parked_batch_id` ties the row to the orphan import that created it, so
-            -- undoing that import removes its parked items. `consumed_batch_id` names the orders import that
-            -- attached them (NULL while they wait), so undoing *that* import returns them to waiting. See
+            -- Per-item detail from an Amazon items file, keyed by order id. Imported *before* its orders file
+            -- it waits here, so importing the matching orders file later auto-attaches it. `parked_batch_id`
+            -- ties the row to the import that brought the items, so undoing that import removes them.
+            -- `consumed_batch_id` names the orders import that has them (NULL while they wait), so undoing
+            -- *that* import returns them to waiting, whichever file came first. See
             -- routers/import_export/amazon.py.
             CREATE TABLE IF NOT EXISTS amazon_pending_item (
                 order_id          TEXT PRIMARY KEY,

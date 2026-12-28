@@ -31,8 +31,8 @@ chance. Pairing those would invent a relationship; the gate costs nothing and re
 "Money movement" is `excluded_categories.money_movement_sql`, not the exclusion alone: a shared meal filed
 under Reimbursable is excluded too, and its repayment would otherwise pair with it here.
 
-**Ambiguity refuses, and asks.** Where one row's best candidate is a tie, no pairing is recorded and the
-case is surfaced for the user to settle — the app cannot tell which of two identical rows is the other
+**Ambiguity refuses, and asks.** Where one row's best candidate is a tie, seen from either side, no pairing is
+recorded and the case is surfaced for the user to settle — the app cannot tell which of two identical rows is the other
 half, and picking one silently would file real money against the wrong movement. Ties are rare (23 rows
 in 18,400 on the reference ledger) and an unsettled one costs nothing: its rows fall through to
 payee-based detection, which is what they had before any of this existed.
@@ -72,14 +72,15 @@ def pair_money_movements(rows: list[dict], *, window_days: int = PAIR_WINDOW_DAY
     """Pair the money-movement rows in a detection pool. Returns `(pairs, ambiguous)`.
 
     Each pair is one movement: the paying row, the receiving row, and the identity they share. `ambiguous`
-    holds the paying rows whose best candidate was a tie — reported rather than resolved, since nothing in
-    the ledger distinguishes two same-day, same-amount candidates and choosing between them silently
-    would file real money against the wrong movement.
+    holds the paying rows whose best candidate was a tie, and those that tie with each other for one receiving
+    row — reported rather than resolved, since nothing in the ledger distinguishes two same-day, same-amount
+    candidates and choosing between them silently would file real money against the wrong movement. One answer
+    settles a contested receiving row for every payment that wanted it.
 
-    Resolution is **nearest date first**, globally: every candidate edge is considered in order of how
-    far apart its two rows posted, and an edge is taken only if neither row is already spoken for. So a
-    same-day match always wins over a three-day one regardless of which row is examined first, which is
-    what keeps the result independent of pool order.
+    Resolution is **nearest date first**, globally: the candidate edges are taken a distance at a time, among the
+    rows no nearer edge has spoken for, and an edge pairs only when each of its rows is the other's one candidate
+    there. So a same-day match always wins over a three-day one regardless of which row is examined first,
+    which is what keeps the result independent of pool order.
 
     `chosen` and `dismissed` are the user's own answers to ties, and they are applied **before** any of
     that: a chosen pair is taken outright and both its rows leave the field, a dismissed row is withdrawn
@@ -128,7 +129,7 @@ def pair_money_movements(rows: list[dict], *, window_days: int = PAIR_WINDOW_DAY
                 distance = abs((inc["date"] - out["date"]).days)
                 if distance > window_days:
                     continue
-                edges.append((distance, str(out["date"]), out["id"], inc["id"], out, inc, category_id))
+                edges.append((distance, out, inc, category_id))
                 candidates_for[out["id"]].append((distance, inc))
 
     # A tie at the closest distance is undecidable, so the paying row is withdrawn from matching entirely
@@ -140,22 +141,29 @@ def pair_money_movements(rows: list[dict], *, window_days: int = PAIR_WINDOW_DAY
         if len(closest) > 1:
             tied[out_id] = {"candidates": closest, "distance": best}
 
-    pairs, used = list(settled_pairs), set()
-    for distance, _d, out_id, in_id, out, inc, category_id in sorted(edges, key=lambda e: e[:4]):
-        if out_id in tied or out_id in used or in_id in used:
-            continue
-        used.add(out_id)
-        used.add(in_id)
-        pairs.append({
-            "date": out["date"],
-            "amount": abs(float(out["amount"] or 0.0)),
-            "category_id": category_id,
-            "from_account_id": out["account_id"],
-            "to_account_id": inc["account_id"],
-            "out_id": out["id"],
-            "in_id": inc["id"],
-            "day_offset": distance,
-        })
+    # Rows paired, or withdrawn because they are contested.
+    pairs, gone = list(settled_pairs), set(tied)
+    for level in range(window_days + 1):
+        open_edges = [e for e in edges if e[0] == level and e[1]["id"] not in gone and e[2]["id"] not in gone]
+        partners: dict[str, list[dict]] = defaultdict(list)
+        for _distance, out, inc, _category_id in open_edges:
+            partners[out["id"]].append(inc)
+            partners[inc["id"]].append(out)
+        for distance, out, inc, category_id in open_edges:
+            gone.update((out["id"], inc["id"]))
+            if len(partners[out["id"]]) > 1 or len(partners[inc["id"]]) > 1:
+                tied[out["id"]] = {"candidates": partners[out["id"]], "distance": distance}
+                continue
+            pairs.append({
+                "date": out["date"],
+                "amount": abs(float(out["amount"] or 0.0)),
+                "category_id": category_id,
+                "from_account_id": out["account_id"],
+                "to_account_id": inc["account_id"],
+                "out_id": out["id"],
+                "in_id": inc["id"],
+                "day_offset": distance,
+            })
 
     ambiguous = [
         {

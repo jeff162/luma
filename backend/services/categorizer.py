@@ -1051,7 +1051,7 @@ def seed_default_rules(conn: sqlite3.Connection, *, keywords: list[str] | None =
     def cat_id(name: str) -> str | None:
         # Rules target leaf categories; restrict to leaves so a group sharing a leaf's name isn't picked.
         row = conn.execute(
-            "SELECT id FROM category WHERE name = ? AND parent_id IS NOT NULL", (name,)
+            "SELECT id FROM category WHERE name = ? AND parent_id IS NOT NULL AND is_active = 1", (name,)
         ).fetchone()
         return row["id"] if row else None
 

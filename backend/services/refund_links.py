@@ -47,7 +47,8 @@ from typing import Iterable, Optional
 from backend.app_logging import log_error
 from backend.services import txn_links
 from backend.services.account_groups import group_account_ids
-from backend.services.categorizer import FEATURE_OWNED_CATEGORY_SOURCES, category_lock_for
+from backend.services.categorizer import FEATURE_OWNED_CATEGORY_SOURCES
+from backend.services.category_assignment import live_categorization
 from backend.services.money_movement import (
     captured_field,
     captured_reference,
@@ -175,9 +176,7 @@ def _release(conn: sqlite3.Connection, link_id: str) -> list[str]:
             conn.execute(
                 """UPDATE txn SET category_id = ?, category_source = ?, category_overridden = ?
                    WHERE id = ? AND category_source = ?""",
-                (prior.get("category_id"), prior.get("category_source"),
-                 category_lock_for(prior.get("category_source"), prior.get("category_overridden")),
-                 refund_id, REFUND_CATEGORY_SOURCE),
+                (*live_categorization(conn, prior), refund_id, REFUND_CATEGORY_SOURCE),
             )
     txn_links.delete_link(conn, link_id)
     return refund_ids

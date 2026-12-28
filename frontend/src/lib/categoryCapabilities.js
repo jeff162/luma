@@ -24,13 +24,15 @@
 export const UNASSIGNED_CATEGORY_SYSTEM_KEY = 'unassigned'
 export const REIMBURSABLE_SYSTEM_KEY = 'reimbursable'
 export const TRANSFERS_SYSTEM_KEY = 'transfers'
+// The categories imports file money movement into, inside `Transfers` until the user moves them.
+const HOLDING_CATEGORY_SYSTEM_KEYS = ['money_movement', 'amazon_purchase']
 
 /*
  * Whether a selection sits in the reimbursable holding group — the group itself, or a leaf under it.
  *
  * Keys on the group's `system_key` rather than on its name, because the group is the user's to rename
  * and the feature has to keep working when they do. `parent` is the selection's own parent group, which
- * the caller has already resolved; a leaf carries no key of its own.
+ * the caller has already resolved; a leaf in this group carries no key of its own.
  */
 export function isReimbursableSelection(cat, parent) {
   if (!cat) return false
@@ -48,6 +50,8 @@ const CAPABILITIES = {
   reimbursable: { rename: true,  delete: false, move: false, acceptDrop: true,  editExclusion: false, tags: true,  bulkSelect: false, systemMark: true },
   // Its exclusion is a reporting choice, so unlike the group above it stays the user's to change.
   transfers:    { rename: true,  delete: false, move: false, acceptDrop: true,  editExclusion: true,  tags: true,  bulkSelect: false, systemMark: true },
+  // A category, not a group. It moves only to another excluded group, which the server decides on the drop.
+  holding:      { rename: true,  delete: false, move: true,  acceptDrop: true,  editExclusion: true,  tags: true,  bulkSelect: false, systemMark: true },
   ordinary:     { rename: true,  delete: true,  move: true,  acceptDrop: true,  editExclusion: true,  tags: true,  bulkSelect: true,  systemMark: false },
 }
 
@@ -61,6 +65,7 @@ export function categoryKind(cat) {
   // user renames, removes and adds at will, and the group's `exclude_from_totals` covers them anyway.
   if (cat.system_key === REIMBURSABLE_SYSTEM_KEY) return 'reimbursable'
   if (cat.system_key === TRANSFERS_SYSTEM_KEY) return 'transfers'
+  if (HOLDING_CATEGORY_SYSTEM_KEYS.includes(cat.system_key)) return 'holding'
   return 'ordinary'
 }
 

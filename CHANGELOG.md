@@ -140,12 +140,46 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   corrected.
 - An Amazon import no longer links a pending charge, a split charge, or one that two orders of the same amount could
   both have been paid with. A charge already linked to an order can no longer be split, which counted it twice.
+- A pending charge can no longer be linked to an Amazon order by hand. When it posted, the order could be left with no
+  charge, and the money counted twice.
+- Merging duplicate Amazon charges is no longer offered while an order from another import has the same amount and no
+  charge, since the second charge may be that order's.
+- Amazon orders whose items are imported later are categorized by rules that match the items, and keep the items when
+  their import is undone and they are imported again.
+- Changing a card's payment account for an Amazon account that others were merged into takes effect. The old one could
+  stay in use.
 - A card charge paired with a PayPal or other wallet payment can no longer be split, which counted it twice. The
   payment can be split instead.
 - Unlinking an Amazon charge or undoing an import keeps a category chosen since for the charge.
 - A refund follows the copy that was kept when its payment is trashed as a duplicate.
 - An upgrade that fails partway leaves the database as it was and runs again at the next start. It could leave a
   partly upgraded database that Luma could not open.
+- The categories imports file transfers and matched Amazon charges into, **Money movement** and **Amazon purchase**,
+  can no longer be deleted, or moved to a group that counts toward totals, which counted the same payment twice.
+  They can still be renamed, or moved to another excluded group, and unlinking a payment then still puts its
+  category back.
+- Deleting a category no longer leaves a transaction to be filed in it later, when a payment is unlinked, a change
+  to rule suggestions is undone or a refused transaction is brought in. A refund still follows its payment after
+  the payment's category is deleted. Transactions already in a deleted category become uncategorized.
+- A rule, a transaction or a setting can no longer be given a deleted category.
+- A date changed by hand is kept when a data connection updates the transaction. Dates changed before this version
+  are not recognized as changed by hand until they are set again. An earlier date set this way no longer causes
+  transactions from a file to be refused as duplicates.
+- A pending transaction in the Trash stays there when the posted version arrives. It used to come back as new.
+- Notes, categories and tags set on a pending transaction are kept when it is removed as a duplicate of the posted one,
+  and a pending transaction that was split is no longer removed.
+- Pasted text that starts with a line such as "Date:" is attached as it is. It was read as an email, and lost its first
+  lines or was refused.
+- A synced check keeps its number when it posts.
+- Two equal payments that could both match one transfer received are listed under **Transfers to match**. One of
+  them used to be picked.
+- Removing an account and moving its transactions to another applies the rules and wallet pairing of the account
+  they move to.
+- Approving a PayPal source's money-movement types takes effect when its account is merged into another.
+- Rejecting a rule suggestion no longer changes the category of a split transaction, a refund or a payment kept out
+  of totals.
+- Undoing an import no longer removes a category that a data source's settings use.
+- Restoring a backup keeps rules that have no category, such as one that only renames or adds a tag.
 - Restoring a backup from an older version no longer marks duplicates that need review as settled, or drops them
   from the duplicate report.
 

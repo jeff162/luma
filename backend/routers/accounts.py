@@ -77,7 +77,8 @@ from backend.services.group_root_change import move_group_root
 from backend.services.documents import reclaim_unreferenced_files, return_documents_to_stored
 from backend.services.import_batch_totals import delete_transactions
 from backend.services.account_merge import detach_from_group, group_member_ids, merge_into_group, merge_refusal
-from backend.services.account_settings_followups import settle_account_change
+from backend.services.account_settings_followups import settle_account_change, settle_moved_rows
+from backend.services.account_types import require_account_type
 from backend.services.wallet_accounts import (
     MatchTextError,
     clean_match_text,
@@ -448,7 +449,7 @@ def create_account(body: AccountCreate):
     if not name:
         raise HTTPException(status_code=400, detail="Account name is required")
 
-    account_type = (body.type or "other").strip() or "other"
+    account_type = require_account_type((body.type or "").strip() or "other")
     with get_db() as conn:
         owner_id = resolve_default_owner_id(conn, body.owner_id)
 
@@ -489,7 +490,7 @@ def update_account(account_id: str, body: AccountUpdate):
         if body.type is not None and body.type.strip():
             if grouped:
                 raise HTTPException(status_code=400, detail="Ungroup this account before changing its type")
-            next_type = body.type.strip()
+            next_type = require_account_type(body.type)
             settings_changed = next_type != (acc["type"] or "")
             conn.execute(
                 "UPDATE account SET type = ? WHERE id = ?",
@@ -981,6 +982,7 @@ def delete_account(account_id: str, transactions: Optional[str] = None,
                 raise HTTPException(status_code=404, detail="Target account not found")
             if target["trashed_at"]:
                 raise HTTPException(status_code=400, detail="Target account is in the trash")
+            moved_ids = [r["id"] for r in conn.execute("SELECT id FROM txn WHERE account_id = ?", (account_id,))]
             _reassign_account_and_delete(conn, account_id, target_id)
         else:
             # Rows of other accounts refused or removed as duplicates of these come back unless something else
@@ -996,6 +998,8 @@ def delete_account(account_id: str, transactions: Optional[str] = None,
         reclaim_unreferenced_files()
     settle_owed_rescans()
     if disposition == "reassign":
+        # The moved rows answer to the target's type, owner and match text now.
+        settle_moved_rows(moved_ids)
         return {"ok": True, "reassigned": transaction_count, "target_account_id": target_id}
     if transaction_count:
         compact_if_worthwhile(reason="removed an account and its transactions")

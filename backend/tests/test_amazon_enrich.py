@@ -680,6 +680,154 @@ class AmazonOrdersTests(unittest.TestCase):
         self.assertTrue(len(recon["duplicate"]) >= 1)
         self.assertTrue(all(not d["mergeable"] for d in recon["duplicate"]))
 
+    def test_an_unmatched_order_from_another_import_stops_a_merge(self):
+        # Two charges and two orders of one amount, imported apart: the second charge is likely the other
+        # order's, whichever import that order came with.
+        charges = [self._add_card_charge(37.32), self._add_card_charge(37.32)]
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("INSERT INTO import_batch (id, filename) VALUES ('other-import', 'earlier.csv')")
+            order = apply_amazon_order(conn, _cash_order(order_id="A-1"), account_id="amazon",
+                                       batch_id=self.batch_id, flag_for_review=False)
+            apply_amazon_order(conn, _cash_order(order_id="A-2"), account_id="amazon",
+                               batch_id="other-import", flag_for_review=False)
+            recon = amazon_reconciliation(conn, self.batch_id)
+            self.assertEqual([d["mergeable"] for d in recon["duplicate"]], [False])
+            with self.assertRaises(ValueError):
+                merge_duplicate_charges(conn, order["link_id"])
+        self.assertEqual([self._txn(c)["trashed_at"] for c in charges], [None, None])
+
+    def test_a_merge_keeps_the_posted_copy(self):
+        posted, pending = self._add_card_charge(37.32, name="AMZN"), self._add_card_charge(
+            37.32, name="AMZN Mktp Air Widget Ref 7781")
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE txn SET is_pending = 1 WHERE id = ?", (pending,))
+            order = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=False)
+            self.assertTrue(amazon_reconciliation(conn, self.batch_id)["duplicate"][0]["mergeable"])
+            self.assertEqual(merge_duplicate_charges(conn, order["link_id"])["survivor_id"], posted)
+
+    def test_copies_that_are_all_pending_are_not_merged(self):
+        charges = [self._add_card_charge(37.32), self._add_card_charge(37.32)]
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE txn SET is_pending = 1 WHERE account_id = 'card'")
+            order = _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=False)
+            self.assertFalse(amazon_reconciliation(conn, self.batch_id)["duplicate"][0]["mergeable"])
+            with self.assertRaises(ValueError):
+                merge_duplicate_charges(conn, order["link_id"])
+        self.assertEqual([self._txn(c)["trashed_at"] for c in charges], [None, None])
+
+    def test_only_a_free_posted_charge_can_be_linked_or_added_by_hand(self):
+        # A pending charge can post under another id, which would leave the order linked to a row in the Trash.
+        # The others are not a charge, or are already excluded by another link.
+        own = self._add_card_charge(37.32)
+        pending = self._add_card_charge(5.0, date="2020-01-01")
+        credit = self._add_card_charge(-6.0, date="2020-01-01")
+        on_amazon = self._add_card_charge(7.0, date="2020-01-01", account_id="amazon")
+        paired, wallet = self._add_card_charge(8.0, date="2020-01-01"), self._add_card_charge(8.0, date="2020-01-01")
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE txn SET is_pending = 1 WHERE id = ?", (pending,))
+            txn_links.create_link(conn, "wallet_pair", [(wallet, "wallet"), (paired, "counterpart")], metadata={})
+            matched = _apply(conn, _cash_order(order_id="A-1"), account_id="amazon", batch_id=self.batch_id,
+                             flag_for_review=False)
+            self.assertEqual(txn_links.member_txn_ids(conn, matched["link_id"], role="charge"), [own])
+            unmatched = _apply(conn, _cash_order(order_id="A-2", amount=99.0), account_id="amazon",
+                               batch_id=self.batch_id, flag_for_review=False)
+            for label, charge in (("pending", pending), ("credit", credit), ("on the Amazon account", on_amazon),
+                                  ("in a wallet pair", paired)):
+                with self.subTest(label):
+                    with self.assertRaises(ValueError):
+                        manual_link_charge(conn, unmatched["link_id"], charge)
+                    with self.assertRaises(ValueError):
+                        add_order_charge(conn, matched["link_id"], charge)
+
+    def test_a_pending_shipment_charge_is_not_suggested_or_offered_an_order(self):
+        # It still competes, so nothing else is suggested in its place.
+        first, second = self._add_card_charge(20.0), self._add_card_charge(17.32, date="2024-11-21")
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE txn SET is_pending = 1 WHERE id = ?", (second,))
+            amazon_funding.upsert_funding_source(conn, last4="4321", network="Test Card", funding_account_id="card")
+            _apply(conn, _cash_order(), account_id="amazon", batch_id=self.batch_id, flag_for_review=False)
+            waiting = amazon_reconciliation(conn, self.batch_id)
+            self.assertEqual(waiting["matched_review"], [])
+            self.assertEqual({c["id"]: c["is_pending"] for c in waiting["payment_unmatched"]},
+                             {first: False, second: True})
+            conn.execute("UPDATE txn SET is_pending = 0 WHERE id = ?", (second,))
+            posted = amazon_reconciliation(conn, self.batch_id)
+        self.assertEqual({c["id"] for c in posted["matched_review"][0]["charges"]}, {first, second})
+
+    @staticmethod
+    def _orders_file(order_id, name):
+        order = _cash_order(order_id=order_id)
+        order.items, order.has_item_detail = [], False
+        order.items_summary = "Things"
+        order.source_file, order.source_file_hash = name, f"H-{name}"
+        return order
+
+    @staticmethod
+    def _items_file(*order_ids):
+        return merge([], {oid: [AmazonItem(description="Air Widget", asin="B0AAA", source_file="items.csv",
+                                           source_file_hash="H-items.csv")] for oid in order_ids})
+
+    def _gadgets_rule(self, conn):
+        conn.execute("INSERT INTO category (id, name, category_type) VALUES ('g-shop', 'Shop', 'expense')")
+        conn.execute("INSERT INTO category (id, name, parent_id) VALUES ('c-gadgets', 'Gadgets', 'g-shop')")
+        create_rule_core(conn, RuleCreate(keyword="Air Widget", match_source_text=True, category_id="c-gadgets"))
+
+    def test_a_rule_on_item_text_applies_whichever_file_comes_first(self):
+        with self._use_db_path(), get_db() as conn:
+            self._gadgets_rule(conn)
+            for order_id, files in (("A-1", "items first"), ("A-2", "orders first")):
+                steps = [self._items_file(order_id), [self._orders_file(order_id, f"{order_id}.csv")]]
+                for orders in steps if files == "items first" else reversed(steps):
+                    run_amazon_import(conn, orders, account_id="amazon")
+                with self.subTest(files):
+                    self.assertEqual(self._order_row(conn, order_id)["category_id"], "c-gadgets")
+
+    def test_items_leave_a_chosen_category_and_an_import_without_rules_alone(self):
+        with self._use_db_path(), get_db() as conn:
+            self._gadgets_rule(conn)
+            conn.execute("INSERT INTO category (id, name, parent_id) VALUES ('c-gifts', 'Gifts', 'g-shop')")
+            run_amazon_import(conn, [self._orders_file("A-1", "o1.csv"), self._orders_file("A-2", "o2.csv")],
+                              account_id="amazon")
+            conn.execute("UPDATE txn SET category_id = 'c-gifts', category_source = 'manual', category_overridden = 1"
+                         " WHERE id = ?", (self._order_row(conn, "A-1")["id"],))
+            run_amazon_import(conn, self._items_file("A-1"), account_id="amazon")
+            run_amazon_import(conn, self._items_file("A-2"), account_id="amazon", apply_categorization=False)
+            self.assertEqual(self._order_row(conn, "A-1")["category_id"], "c-gifts")
+            self.assertIsNone(self._order_row(conn, "A-2")["category_id"])
+
+    def test_items_leave_an_order_paid_without_cash_excluded(self):
+        with self._use_db_path(), get_db() as conn:
+            self._gadgets_rule(conn)
+            order = self._orders_file("A-1", "o1.csv")
+            order.payment_legs = [PaymentLeg(method="Gift Card", last4=None, date=None, amount=None)]
+            run_amazon_import(conn, [order], account_id="amazon")
+            before = self._order_row(conn, "A-1")["category_id"]
+            self.assertEqual(before, find_or_create_funding_category(conn))
+            run_amazon_import(conn, self._items_file("A-1"), account_id="amazon")
+            self.assertEqual(self._order_row(conn, "A-1")["category_id"], before)
+
+    @staticmethod
+    def _order_row(conn, order_id):
+        return conn.execute(
+            """SELECT t.* FROM txn t JOIN txn_link_member m ON m.txn_id = t.id AND m.role = 'order'
+               JOIN txn_link l ON l.id = m.link_id WHERE l.external_ref = ?""", (order_id,)).fetchone()
+
+    def test_undoing_orders_keeps_the_items_a_later_file_gave_them(self):
+        # The items file keeps its own card, since it fed two orders cards, so it still counts as imported and
+        # could not be read again.
+        from backend.routers.import_export.core import undo_batches
+        with self._use_db_path(), get_db() as conn:
+            first = run_amazon_import(conn, [self._orders_file("A-1", "o1.csv")], account_id="amazon")
+            run_amazon_import(conn, [self._orders_file("A-2", "o2.csv")], account_id="amazon")
+            run_amazon_import(conn, self._items_file("A-1", "A-2"), account_id="amazon")
+            undo_batches(conn, [first["batch_id"]])
+            again = run_amazon_import(conn, [self._orders_file("A-1", "o1.csv")], account_id="amazon")
+            self.assertEqual(again["counts"]["items_attached_from_parked"], 1)
+            self.assertIn("B0AAA", self._order_row(conn, "A-1")["import_evidence_json"])
+            cards = {r["filename"] for r in conn.execute(
+                "SELECT filename FROM import_batch WHERE source_kind = ?", (BATCH_SOURCE_KIND,))}
+        self.assertEqual(cards, {"o1.csv", "o2.csv", "items.csv"})
+
     def test_mapped_instrument_disambiguates_same_amount_charges(self):
         # Two same-amount charges on different accounts would be ambiguous → no auto-match. The funding
         # map names which account this instrument charges, constraining the search to it so it resolves.

@@ -124,13 +124,14 @@ from backend.db.epochs import RULE_REACH_EPOCH_KEY, bump_epoch
 # adds `import_batch_sync_skip`, the skipped rows a sync card already counts, and cuts Plaid coverage back to
 # what each account received. v123 adds `connection_account.history_owed`, set on an account whose
 # transactions were dropped before it was mapped. v124 releases the card charges an Amazon order held when it was
-# trashed or deleted.
+# trashed or deleted. v125 adds `txn.date_source`, whether the user set a transaction's date, gives the two
+# categories the app files money movement into a key, and clears what still named a deleted category.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 124
+CURRENT_VERSION = 125
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports `db.database`
 # and so this module. It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the
@@ -3207,6 +3208,66 @@ def _release_amazon_links_without_orders(conn):
     release_links_without_orders(conn)
 
 
+@migration(125)
+def _add_date_source_and_key_the_holding_categories(conn):
+    if "txn" in _table_names(conn):
+        if "date_source" not in {r["name"] for r in conn.execute("PRAGMA table_info(txn)")}:
+            conn.execute("ALTER TABLE txn ADD COLUMN date_source TEXT")
+    _key_holding_categories_and_clear_deleted_ones(conn)
+
+
+# The links whose held rows show which category is which of the app's two, for one renamed before it had a key.
+_HOLDING_CATEGORY_LINKS = {
+    "money_movement": ("Money movement", ("wallet_pair", "wallet_funding")),
+    "amazon_purchase": ("Amazon purchase", ("amazon_order",)),
+}
+
+
+def _key_holding_categories_and_clear_deleted_ones(conn):
+    """Key the two categories the app files money movement into, found by name or, where one was renamed, by the
+    rows links hold in it. Then clear what still names a deleted category: a transaction or a split part, which
+    reports under a name the Categories page does not show, and the category a link keeps for a row. A deleted
+    category that still keeps linked rows out of the totals comes back instead, since clearing them would count
+    the money twice. Also a restore step, so a backup older than this comes across the same way. A missing table is
+    the partial schema of an older migration test."""
+    if not {"category", "txn", "txn_split", "txn_link", "txn_link_member", "import_workflow_state"} <= _table_names(conn):
+        return
+    if not {"system_key", "is_active", "parent_id", "exclude_from_totals"} <= {
+            r["name"] for r in conn.execute("PRAGMA table_info(category)")}:
+        return
+    from backend.db.database import get_tenant_workflow_state
+    from backend.routers.categories import _rewrite_branch_categorizations
+
+    chosen = get_tenant_workflow_state(conn, "amazon_funding_category").get("category_id")
+    for key, (name, kinds) in _HOLDING_CATEGORY_LINKS.items():
+        if conn.execute("SELECT 1 FROM category WHERE system_key = ?", (key,)).fetchone():
+            continue
+        found = conn.execute(
+            """SELECT c.id FROM category c JOIN category p ON p.id = c.parent_id
+               WHERE  c.name = ? AND p.system_key = 'transfers' AND c.system_key IS NULL""", (name,)).fetchone()
+        found = found or conn.execute(
+            f"""SELECT c.id
+                FROM   txn_link l
+                JOIN   txn_link_member m ON m.link_id = l.id
+                JOIN   txn t ON t.id = m.txn_id AND t.category_source = 'enrichment'
+                JOIN   category c ON c.id = t.category_id AND c.system_key IS NULL
+                JOIN   category p ON p.id = c.parent_id AND p.exclude_from_totals <> 0
+                WHERE  l.kind IN ({",".join("?" * len(kinds))}) AND c.id IS NOT ?
+                GROUP  BY c.id ORDER BY COUNT(*) DESC, c.id LIMIT 1""", (*kinds, chosen)).fetchone()
+        if found:
+            conn.execute("UPDATE category SET system_key = ? WHERE id = ?", (key, found["id"]))
+
+    conn.execute(
+        """UPDATE category SET is_active = 1
+           WHERE  is_active = 0
+             AND  (SELECT p.exclude_from_totals FROM category p WHERE p.id = category.parent_id) <> 0
+             AND  EXISTS (SELECT 1 FROM txn t WHERE t.category_id = category.id
+                                                AND t.category_source = 'enrichment' AND t.is_split = 0)""")
+    deleted = [r["id"] for r in conn.execute("SELECT id FROM category WHERE is_active = 0 AND parent_id IS NOT NULL")]
+    if deleted:
+        _rewrite_branch_categorizations(conn, deleted, None)
+
+
 def get_db_version(conn) -> int:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS db_meta (
@@ -3267,6 +3328,7 @@ POST_RESTORE_DATA_INIT = {
     122: _claim_only_received_history,
     123: _owe_late_accounts_their_history,
     124: _release_amazon_links_without_orders,
+    125: _key_holding_categories_and_clear_deleted_ones,
 }
 
 # Every other migration that changes rows, with why a restored older backup does not need the change made to

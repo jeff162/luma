@@ -237,9 +237,11 @@ class SyncedProblemTests(LedgerCase):
         self.sync()
         with get_db() as conn:
             txn_id = conn.execute("SELECT id FROM txn").fetchone()["id"]
+            conn.execute("UPDATE txn SET date_source = 'manual'")
             problem_id = data_problems.report_by_hand(conn, "wrong_date", txn_id=txn_id, expected_date=NEXT_DAY)
             corrected = {"row": {"external_transaction_id": stored_id("d2"), "amount": 31.10, "date": NEXT_DAY,
-                                 "posted_date": NEXT_DAY, "raw_name": MERCHANT, "merchant_name": MERCHANT.title()},
+                                 "posted_date": NEXT_DAY, "raw_name": MERCHANT, "merchant_name": MERCHANT.title(),
+                                 "check_number": "101"},
                          "record": {"id": "d2"}}
             held = conn.execute("SELECT raw_name FROM txn").fetchone()["raw_name"]
             corrected["row"]["raw_name"] = held
@@ -248,8 +250,9 @@ class SyncedProblemTests(LedgerCase):
         self.assertEqual((problem["status"], entry["can_update"]), ("fixed", True))
         self.act(data_problems.update_from_source, problem["id"], entry["id"])
         with get_db() as conn:
-            (row,) = conn.execute("SELECT date, external_transaction_id FROM txn").fetchall()
-        self.assertEqual(tuple(row), (NEXT_DAY, stored_id("d2")), "a later sync meets the new id as already held")
+            (row,) = conn.execute("SELECT date, external_transaction_id, date_source, merchant_name FROM txn").fetchall()
+        self.assertEqual(tuple(row)[:2], (NEXT_DAY, stored_id("d2")), "a later sync meets the new id as already held")
+        self.assertEqual(tuple(row)[2:], (None, "Check #101"), "the date is the bank's again, and a check keeps its number")
 
     def test_a_check_that_fails_does_not_fail_the_sync(self):
         with mock.patch("backend.services.providers.simplefin.SimpleFinAdapter.fetch_records",

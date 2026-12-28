@@ -100,16 +100,19 @@ from backend.app_logging import log_error
 from backend.db.database import get_shared_owner_id
 from backend.services.account_groups import joined_group_owner_sql, owners_compatible
 from backend.services import txn_links
-from backend.services.categorizer import category_lock_for
+from backend.services.category_assignment import live_categorization
 from backend.services.duplicate_detection import clear_flag_between, in_id_chunks
-from backend.services.excluded_categories import ensure_excluded_transfers_leaf, money_movement_sql
+from backend.services.excluded_categories import (
+    MONEY_MOVEMENT_SYSTEM_KEY,
+    ensure_holding_category,
+    find_holding_category_id,
+    money_movement_sql,
+)
 from backend.services.money_movement import (
-    MONEY_MOVEMENT_CATEGORY,
     captured_type,
     is_money_movement_type,
     is_wallet_funding_type,
     is_wallet_withdrawal_type,
-    money_movement_category_id_if_exists,
 )
 from backend.services.money_movement import LINK_KIND as WALLET_FUNDING_KIND
 from backend.services.reconciliation_attention import ledger_cached
@@ -469,7 +472,7 @@ def _exclude(conn: sqlite3.Connection, row: dict) -> dict:
     conn.execute(
         "UPDATE txn SET category_id = ?, category_source = 'enrichment', category_overridden = 0, "
         "needs_review = 0 WHERE id = ?",
-        (ensure_excluded_transfers_leaf(conn, MONEY_MOVEMENT_CATEGORY), row["id"]),
+        (ensure_holding_category(conn, MONEY_MOVEMENT_SYSTEM_KEY), row["id"]),
     )
     return prior
 
@@ -534,12 +537,12 @@ def funding_pairs(conn: sqlite3.Connection, txn_ids: Optional[Iterable[str]] = N
 def _restore(conn: sqlite3.Connection, txn_id: str, prior: dict) -> None:
     """Put a row's category and review flag back — only while it still holds what the pairing set."""
     row = conn.execute("SELECT category_id, category_source FROM txn WHERE id = ?", (txn_id,)).fetchone()
-    if not row or row["category_source"] != "enrichment" or row["category_id"] != money_movement_category_id_if_exists(conn):
+    if (not row or row["category_source"] != "enrichment"
+            or row["category_id"] != find_holding_category_id(conn, MONEY_MOVEMENT_SYSTEM_KEY)):
         return
     conn.execute(
         "UPDATE txn SET category_id = ?, category_source = ?, category_overridden = ? WHERE id = ?",
-        (prior.get("category_id"), prior.get("category_source"),
-         category_lock_for(prior.get("category_source"), prior.get("category_overridden")), txn_id),
+        (*live_categorization(conn, prior), txn_id),
     )
     restore_review_flag(conn, txn_id, prior)
 

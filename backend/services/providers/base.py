@@ -52,7 +52,7 @@ Optional capture fields, all provider-neutral and all absent-tolerant, declared 
   *different* ones of these, which is what made real duplicates look like near-misses on date.
 - `provider_description`, `counterparties` — identity beyond the descriptor string, which each source
   truncates differently.
-- `check_number` — folded into the merchant as `Check #<n>` on insert, matching the CSV convention, so
+- `check_number` — folded into the merchant as `Check #<n>` whenever the row is written, matching the CSV convention, so
   the check discriminator can tell two same-amount checks apart.
 - `location` — enrichment only; the one field that defaults off.
 
@@ -84,6 +84,13 @@ from backend.services.source_capabilities import CurrencyScope, ZeroAmountPolicy
 # `DEFAULT_LEDGER_CURRENCY` is imported only as the fallback for a caller that passes nothing. Comparing
 # against it *anywhere else* would make the user's setting decorative — and would treat a
 # consistently-AUD ledger as the error case, which is the bug the parameter was introduced to fix.
+
+
+def provider_merchant_name(t: dict) -> str | None:
+    """The merchant to store for a provider's row: a check's number folded in as "Check #<n>", matching the CSV
+    convention, so the check discriminator can tell two same-amount checks apart on synced rows too. Every write of
+    a provider's row reads the name here, or a check would lose its number when it is sent again."""
+    return f"Check #{t['check_number']}" if t.get("check_number") else t.get("merchant_name")
 
 
 class ProviderCredentialRejected(Exception):

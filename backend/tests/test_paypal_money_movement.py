@@ -384,7 +384,8 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
         # A user rule with the same matcher but *no category* (a rename/tag-only source-text rule): routing
         # through create_rule_core folds the Money-movement category into it (mergeable) rather than forking
         # or skipping — the reconciliation upgrade over a plain existence-check skip.
-        from backend.services.money_movement import create_money_movement_rules, _default_money_movement_category
+        from backend.services.money_movement import create_money_movement_rules
+        from backend.services.excluded_categories import MONEY_MOVEMENT_SYSTEM_KEY, find_holding_category_id
         await self._import()
         with self._use_db_path(), get_db() as conn:
             rule_id = str(uuid.uuid4())
@@ -393,7 +394,7 @@ class PaypalMoneyMovementTests(unittest.IsolatedAsyncioTestCase):
                 (rule_id,),
             )
             changed = create_money_movement_rules(conn, ["General Withdrawal"])
-            mm_cat = _default_money_movement_category(conn)
+            mm_cat = find_holding_category_id(conn, MONEY_MOVEMENT_SYSTEM_KEY)
             row = conn.execute("SELECT category_id, clean_name FROM category_rule WHERE id = ?", (rule_id,)).fetchone()
         self.assertEqual(changed, 1, "folding a category into the matcher is a change")
         self.assertEqual(row["category_id"], mm_cat, "the Money-movement category folded into the existing rule")

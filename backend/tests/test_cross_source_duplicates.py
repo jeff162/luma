@@ -556,6 +556,47 @@ class PostedOverPendingTests(_LedgerTestCase):
         self.assertEqual(posted["notes"], "for the drive")
         self.assertEqual(tagged["manual_state"], 1)
 
+    def _flag_pending_against_posted(self):
+        """The posted copy arrived first, so the flag is on the pending one."""
+        self._flag_posted_against_pending()
+        with self._db() as conn:
+            conn.execute("UPDATE txn SET is_pending = (id = 'b1')")
+
+    def test_a_flagged_pending_copy_gives_its_edits_to_the_posted_one(self):
+        self._flag_pending_against_posted()
+        with self._db() as conn:
+            conn.execute("INSERT INTO category (id, name) VALUES ('cat-treats', 'Treats')")
+            conn.execute("INSERT INTO category (id, name) VALUES ('cat-fuel', 'Fuel')")
+            conn.execute("UPDATE txn SET category_id = 'cat-treats', category_overridden = 1,"
+                         " category_source = 'manual', notes = 'for the drive' WHERE id = 'b1'")
+            # What was set on the copy that stays is not replaced.
+            conn.execute("UPDATE txn SET category_id = 'cat-fuel', category_overridden = 1,"
+                         " category_source = 'manual' WHERE id = 'a1'")
+            self.assertEqual(promote_in_group_suspects_to_confirmed(conn, [ACCOUNT]), 1)
+            posted = conn.execute("SELECT * FROM txn WHERE id = 'a1'").fetchone()
+        self.assertIsNone(posted["trashed_at"])
+        self.assertEqual((posted["notes"], posted["category_id"]), ("for the drive", "cat-fuel"))
+        self.assertIsNotNone(self._suspect("b1")["trashed_at"])
+
+    def test_a_flagged_pending_copy_with_a_split_stays(self):
+        self._flag_pending_against_posted()
+        with self._db() as conn:
+            conn.execute("UPDATE txn SET is_split = 1 WHERE id = 'b1'")
+            self.assertEqual(promote_in_group_suspects_to_confirmed(conn, [ACCOUNT]), 1)
+        pending, posted = self._suspect("b1"), self._suspect("a1")
+        self.assertIsNone(pending["trashed_at"])
+        self.assertIsNone(pending["suspect_duplicate_of"])
+        self.assertIsNotNone(posted["trashed_at"])
+        self.assertEqual(posted["suspect_duplicate_of"], "b1")
+
+    def test_two_copies_that_both_have_a_split_are_left_for_review(self):
+        self._flag_pending_against_posted()
+        with self._db() as conn:
+            conn.execute("UPDATE txn SET is_split = 1")
+            self.assertEqual(promote_in_group_suspects_to_confirmed(conn, [ACCOUNT]), 0)
+        self.assertIsNone(self._suspect("a1")["trashed_at"])
+        self.assertEqual(self._suspect("b1")["suspect_duplicate_of"], "a1")
+
     def test_replace_existing_carries_the_users_name_notes_and_tags(self):
         # The report's own "keep the new one" moves the same edits the automatic resolution does.
         self._flag_posted_against_pending()

@@ -99,15 +99,23 @@ def upsert_funding_source(
     """Create or update the mapping for one instrument in one scope. ``untracked`` forces
     ``funding_account_id`` NULL (the explicit "not an account I hold" state). Idempotent per
     ``(last4, network, scope)`` — a repeat updates the funding account rather than inserting a duplicate.
-    Returns the row id."""
+    Returns the row id.
+
+    An override's scope is the Amazon account's **group**, as it is in :func:`resolve_funding_account`. Accounts
+    that merged can each have brought an override for the card, and one left behind could go on winning, so
+    setting the mapping leaves one."""
     net = normalize_network(network)
     resolved_funding = None if untracked else funding_account_id
     if amazon_account_id:
-        existing = conn.execute(
-            """SELECT id FROM amazon_funding_map
-               WHERE last4 = ? AND COALESCE(network, '') = COALESCE(?, '') AND amazon_account_id = ?""",
-            (last4, net, amazon_account_id),
-        ).fetchone()
+        in_scope = conn.execute(
+            f"""SELECT id FROM amazon_funding_map
+                WHERE  last4 = ? AND COALESCE(network, '') = COALESCE(?, '')
+                  AND  {effective_account_id_sql('amazon_account_id')} = ?
+                ORDER  BY amazon_account_id = ? DESC, rowid""",
+            (last4, net, effective_account_id(conn, amazon_account_id), amazon_account_id),
+        ).fetchall()
+        existing = in_scope[0] if in_scope else None
+        conn.executemany("DELETE FROM amazon_funding_map WHERE id = ?", [(r["id"],) for r in in_scope[1:]])
     else:
         existing = conn.execute(
             """SELECT id FROM amazon_funding_map

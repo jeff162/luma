@@ -13,12 +13,16 @@ from collections import Counter
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
-from backend.db.database import get_db, _seed_default_categories
+from backend.db.database import (_seed_default_categories, get_db, get_tenant_workflow_state,
+                                 set_tenant_workflow_state)
 from backend.services.categorizer import DEFAULT_RULE_SEEDS, seed_default_rules
 from backend.json_utils import safe_json_dict
+from backend.services.category_assignment import repoint_saved_categories
 from backend.services.txn_splits import txn_effective_sql
 from backend.routers.rules import delete_rules_permanently
 from backend.services.excluded_categories import (
+    FUNDING_CATEGORY_STATE_KEY,
+    HOLDING_CATEGORIES,
     REIMBURSABLE_SYSTEM_KEY,
     TRANSFERS_SYSTEM_KEY,
     find_reimbursable_group_id,
@@ -56,6 +60,18 @@ TRANSFERS_GROUP_LOCKED = (
     "The Transfers group holds the money-movement categories imports file into, so it cannot be %s. "
     "It can be renamed, and its exclusion from totals can be turned off."
 )
+
+
+# The two categories money movement is filed into. Deleting one, or moving it to a group that counts, would put
+# every row in it back into the totals beside the row that already counts it. An excluded group of the user's own
+# is as good a place as `Transfers`; `Reimbursable` is not, since money there is read as owed back.
+HOLDING_CATEGORY_LOCKED = (
+    "Imports file transfers and matched charges into this category so they are not counted twice, so it cannot be %s."
+)
+
+
+def _is_holding_category(cat) -> bool:
+    return cat["system_key"] in HOLDING_CATEGORIES
 
 
 def _group_name_sort_key(name: str | None) -> tuple[str, str]:
@@ -125,7 +141,7 @@ def _require_group_parent(conn, parent_id: str):
     top-level rules out depth and cycles together, because a row that has a parent can never be one.
     """
     parent = conn.execute(
-        "SELECT id, parent_id, is_active, system_key, COALESCE(category_type, 'expense') AS category_type "
+        "SELECT id, parent_id, is_active, system_key, exclude_from_totals, COALESCE(category_type, 'expense') AS category_type "
         "FROM category WHERE id = ?",
         (parent_id,),
     ).fetchone()
@@ -261,11 +277,13 @@ def _categories_referenced_by_transactions(conn) -> set[str]:
 # altogether when it is None — the write half of `_categories_referenced_by_transactions`, and the one
 # place a category removal rewrites what pointed at it.
 #
-# Three statements rather than one, because a transaction can point at the branch in two different
+# One statement per capacity rather than one in all, because a transaction can point at the branch in two different
 # capacities and they are not rewritten the same way:
 #
 # - **A plain row's `category_id` is its categorization.** It moves to the replacement (or clears) and
-#   is unlocked, so later rule runs are free to classify it again.
+#   is unlocked, so later rule runs are free to classify it again. A refund that follows its payment, and a
+#   charge its Amazon order counts for, keep their source: the link still owns the row, and undoing the link
+#   looks for it.
 # - **A split row's `category_id` is the stashed pre-split prior**, not its categorization. The value is
 #   repointed so un-splitting still lands somewhere real, but `category_source = 'split'` and its lock
 #   bit stay exactly as they are: rewriting them would leave a row flagged `is_split`, with allocations,
@@ -284,7 +302,8 @@ def _rewrite_branch_categorizations(conn, affected_ids: list[str], replacement_c
     source = "rule" if target else None
     conn.execute(
         f"""UPDATE txn
-            SET    category_id = ?, category_overridden = 0, category_source = ?
+            SET    category_id = ?, category_overridden = 0,
+                   category_source = CASE WHEN category_source IN ('enrichment', 'refund') THEN category_source ELSE ? END
             WHERE  is_split = 0 AND category_id IN ({placeholders})""",
         [target, source, *affected_ids],
     )
@@ -297,6 +316,7 @@ def _rewrite_branch_categorizations(conn, affected_ids: list[str], replacement_c
         f"UPDATE txn_split SET category_id = ? WHERE category_id IN ({placeholders})",
         [target, *affected_ids],
     )
+    repoint_saved_categories(conn, affected_ids, target)
 
 
 # What happens to the rules that file into a branch being removed, live or in the trash. A rule has to target
@@ -723,7 +743,7 @@ def create_category(body: CategoryCreate):
         return _insert_category(conn, body)
 
 
-def _refuse_delete(cat) -> None:
+def _refuse_delete(conn, cat) -> None:
     """Why a category cannot be deleted, if it cannot: the delete and its preview both refuse through here,
     so the preview never offers a delete the delete would refuse."""
     if not cat:
@@ -734,6 +754,47 @@ def _refuse_delete(cat) -> None:
         raise HTTPException(status_code=400, detail=REIMBURSABLE_GROUP_LOCKED % "deleted")
     if cat["system_key"] == TRANSFERS_SYSTEM_KEY:
         raise HTTPException(status_code=400, detail=TRANSFERS_GROUP_LOCKED % "deleted")
+    if _is_holding_category(cat):
+        raise HTTPException(status_code=400, detail=HOLDING_CATEGORY_LOCKED % "deleted")
+    held = [row for row in conn.execute("SELECT name, system_key FROM category WHERE parent_id = ?", (cat["id"],))
+            if _is_holding_category(row)]
+    if held:
+        raise HTTPException(
+            status_code=400,
+            detail=f'"{held[0]["name"]}" cannot be deleted. Move it to another excluded group first.')
+
+
+def _is_excluded(conn, category_id: str) -> bool:
+    row = conn.execute(
+        """SELECT COALESCE(p.exclude_from_totals, c.exclude_from_totals, 0) AS excluded
+           FROM   category c LEFT JOIN category p ON p.id = c.parent_id WHERE c.id = ?""", (category_id,)).fetchone()
+    return bool(row and row["excluded"])
+
+
+def _refuse_counting_matched_charges(conn, affected_ids: list[str], replacement_category_id) -> None:
+    """Refuse a delete that would put matched Amazon charges back into the totals beside their orders. The user
+    can choose any category for them, so an ordinary excluded one may hold some."""
+    if replacement_category_id and _is_excluded(conn, replacement_category_id):
+        return
+    for category_id in affected_ids:
+        if _is_excluded(conn, category_id) and conn.execute(
+                "SELECT 1 FROM txn WHERE category_id = ? AND category_source = 'enrichment' AND is_split = 0",
+                (category_id,)).fetchone():
+            raise HTTPException(
+                status_code=400,
+                detail="This category holds card charges already counted by their Amazon orders. Choose another "
+                       "category that is excluded from totals to move them to.")
+
+
+def _repoint_amazon_charge_setting(conn, affected_ids: list[str], replacement_category_id) -> None:
+    """The category chosen for matched Amazon charges follows the replacement. With none, or one that would start
+    counting charges the deleted one kept out, the choice returns to the app's own category."""
+    chosen = get_tenant_workflow_state(conn, FUNDING_CATEGORY_STATE_KEY).get("category_id")
+    if chosen not in affected_ids:
+        return
+    keeps = replacement_category_id and (_is_excluded(conn, replacement_category_id) or not _is_excluded(conn, chosen))
+    set_tenant_workflow_state(conn, FUNDING_CATEGORY_STATE_KEY,
+                              {"category_id": replacement_category_id} if keeps else {})
 
 
 @router.get("/{category_id}/delete-preview")
@@ -742,7 +803,7 @@ def delete_category_preview(category_id: str):
         cat = conn.execute(
             "SELECT id, name, system_key FROM category WHERE id = ?", (category_id,)
         ).fetchone()
-        _refuse_delete(cat)
+        _refuse_delete(conn, cat)
         affected_ids = _get_affected_category_ids(conn, category_id)
         impact = _collect_delete_impact(conn, affected_ids)
     return {
@@ -759,7 +820,7 @@ def delete_category(category_id: str, body: CategoryDelete | None = None):
         cat = conn.execute(
             "SELECT id, parent_id, system_key FROM category WHERE id = ?", (category_id,)
         ).fetchone()
-        _refuse_delete(cat)
+        _refuse_delete(conn, cat)
         affected_ids = _get_affected_category_ids(conn, category_id)
         placeholders = ",".join("?" for _ in affected_ids)
         replacement_category_id = body.replacement_category_id if body else None
@@ -786,6 +847,9 @@ def delete_category(category_id: str, body: CategoryDelete | None = None):
                 raise HTTPException(status_code=400, detail="The replacement category has been deleted. Choose another.")
             if replacement_category_id in affected_ids:
                 raise HTTPException(status_code=400, detail="Replacement category cannot be deleted in the same operation")
+        _refuse_counting_matched_charges(conn, affected_ids, replacement_category_id)
+        _repoint_amazon_charge_setting(conn, affected_ids, replacement_category_id)
+        if replacement_category_id:
             # Replacements are taxonomy maintenance, not manual recategorization, so the
             # affected transactions are unlocked for future rule-based updates.
             _rewrite_branch_categorizations(conn, affected_ids, replacement_category_id)
@@ -1118,6 +1182,10 @@ def _apply_category_update(conn, category_id: str, body: CategoryUpdate) -> None
             raise HTTPException(status_code=400, detail="A category cannot be placed inside itself.")
         target_parent = _require_group_parent(conn, body.parent_id)
     if moving:
+        if _is_holding_category(cat) and target_parent["system_key"] != TRANSFERS_SYSTEM_KEY and (
+                target_parent["system_key"] == REIMBURSABLE_SYSTEM_KEY or not target_parent["exclude_from_totals"]):
+            raise HTTPException(
+                status_code=400, detail=HOLDING_CATEGORY_LOCKED % "moved to a group that is not excluded from totals")
         if conn.execute("SELECT 1 FROM category WHERE parent_id = ? LIMIT 1", (category_id,)).fetchone():
             raise HTTPException(
                 status_code=400,

@@ -236,8 +236,16 @@ const BULK_ACTIONS = [
   { key: 'trash', label: 'Move to trash', title: 'Send each selected unaccounted charge to Trash (recoverable from Settings → Trash)' },
 ]
 
+function addToOrderHint(charge) {
+  if (charge.is_pending) return 'A pending charge can be added to an order once it posts'
+  return charge.order_candidates?.length
+    ? 'Add this charge to the order it was part of, such as the part paid with card rewards'
+    : 'No matched order on this card near this date'
+}
+
 function useColumns({ data, busy, run, reload, openPicker }) {
-  const unaccounted = data?.payment_unmatched || []
+  // A pending charge can post under another id, so it is not linked to an order until it does.
+  const linkable = (data?.payment_unmatched || []).filter(charge => !charge.is_pending)
 
   // Categorizing and splitting an order are offered *here* because this is where orders are reviewed —
   // the alternative is finding the row again in the ledger, which is the same work twice. The order is
@@ -296,10 +304,10 @@ function useColumns({ data, busy, run, reload, openPicker }) {
     targetLabel: 'Order total',
     target: entry.order?.amount,
     targetDate: entry.order?.date,
-    candidates: unaccounted,
+    candidates: linkable,
     multiple: true,
     mismatchNote: "The selection doesn't match the order total — you can still link it.",
-    emptyMessage: 'No unaccounted charges to link.',
+    emptyMessage: 'No posted, unaccounted charges to link.',
     confirmLabel: n => `Link ${n || ''} charge${n === 1 ? '' : 's'}`,
     onConfirm: ids => api.linkAmazonCharges({ link_id: entry.linkId, charge_txn_ids: ids }),
     failMessage: 'Could not link the charges',
@@ -413,7 +421,7 @@ function useColumns({ data, busy, run, reload, openPicker }) {
         // attention count.
         return (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <Tooltip describeTrigger content={entry.charge.order_candidates?.length ? 'Add this charge to the order it was part of, such as the part paid with card rewards' : 'No matched order on this card near this date'}>
+            <Tooltip describeTrigger content={addToOrderHint(entry.charge)}>
               <Button variant="secondary" disabled={busy || !entry.charge.order_candidates?.length} onClick={() => openAddToOrder(entry)}>
                 Add to order…
               </Button>
@@ -473,8 +481,8 @@ function useColumns({ data, busy, run, reload, openPicker }) {
       if (entry.kind !== 'unmatched') return null
       return (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <Tooltip describeTrigger content={unaccounted.length ? 'Pick the card charge(s) that paid for this order' : 'No unaccounted charges to link'}>
-            <Button variant="secondary" disabled={busy || !unaccounted.length} onClick={() => openLink(entry)}>
+          <Tooltip describeTrigger content={linkable.length ? 'Pick the card charge(s) that paid for this order' : 'No posted, unaccounted charges to link'}>
+            <Button variant="secondary" disabled={busy || !linkable.length} onClick={() => openLink(entry)}>
               Link charges…
             </Button>
           </Tooltip>

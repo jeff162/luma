@@ -243,7 +243,7 @@ def _looks_like_text(data: bytes) -> bool:
     return True
 
 
-# Headers that only a real message carries, and which a pasted receipt or a stray text file will not.
+# Headers a message can open with. A receipt's text can open with some of them too (`_may_be_email`).
 # Matched at the very start, where RFC 5322 requires the header block to be — a message quoted *inside*
 # a text file has them indented or prefixed, and must stay a text file.
 _EMAIL_HEADER_PREFIXES = (
@@ -310,7 +310,14 @@ def _email_to_document(data: bytes, filename: Optional[str]) -> tuple[bytes, str
     )
 
 
-def _sniff_mime_type(data: bytes, declared: Optional[str]) -> Optional[str]:
+def _may_be_email(declared: str, filename: Optional[str]) -> bool:
+    """Whether an upload that reads like a message may be taken for one. Pasted text arrives declared as text
+    under a name of its own, and a receipt often opens with a line such as `Date:`, which reading it as a
+    message would drop. A browser may also call an `.eml` text, so its name settles that."""
+    return not declared.startswith("text/") or (filename or "").strip().lower().endswith(".eml")
+
+
+def _sniff_mime_type(data: bytes, declared: Optional[str], filename: Optional[str] = None) -> Optional[str]:
     """The media type to record, decided from the bytes and falling back to what the upload claimed.
 
     The header wins because the declared type is unreliable in both directions: a clipboard paste may
@@ -328,9 +335,9 @@ def _sniff_mime_type(data: bytes, declared: Optional[str]) -> Optional[str]:
             return mime_type
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
-    if _looks_like_email(data):
-        return EMAIL_MIME_TYPE
     declared = (declared or "").split(";")[0].strip().lower()
+    if _may_be_email(declared, filename) and _looks_like_email(data):
+        return EMAIL_MIME_TYPE
     if declared in (TEXT_MIME_TYPE, HTML_MIME_TYPE):
         return declared if _looks_like_text(data) else None
     if declared.startswith("text/"):
@@ -401,7 +408,7 @@ def prepare_document(data: bytes, filename: Optional[str], declared_mime_type: O
         limit_mb = MAX_DOCUMENT_BYTES // (1024 * 1024)
         raise DocumentRejected(f"That file is larger than the {limit_mb} MB limit for an attached document.")
 
-    mime_type = _sniff_mime_type(data, declared_mime_type)
+    mime_type = _sniff_mime_type(data, declared_mime_type, filename)
     if mime_type not in ACCEPTED_UPLOAD_MIME_TYPES:
         raise DocumentRejected("A document has to be a PDF, an image, text, an HTML file, or an exported email.")
     if mime_type == EMAIL_MIME_TYPE:

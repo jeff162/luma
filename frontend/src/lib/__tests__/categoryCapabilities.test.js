@@ -57,6 +57,13 @@ describe('categoryCapabilities', () => {
       .toMatchObject({ rename: true, editExclusion: true, acceptDrop: true, delete: false, move: false })
   })
 
+  it('lets a category imports file into be renamed and moved but never deleted', () => {
+    for (const system_key of ['money_movement', 'amazon_purchase']) {
+      expect(categoryCapabilities({ id: 'l2', parent_id: 'g3', system_key }))
+        .toMatchObject({ rename: true, move: true, tags: true, delete: false, bulkSelect: false })
+    }
+  })
+
   it('holds Unassigned completely still', () => {
     const capabilities = categoryCapabilities(UNASSIGNED)
     expect(Object.entries(capabilities).filter(([key]) => key !== 'systemMark').every(([, value]) => value === false))

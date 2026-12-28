@@ -107,6 +107,22 @@ class AmazonFundingMapTests(unittest.TestCase):
             self.assertEqual(len(amazon_funding.list_funding_map(conn)), 1)
         self.assertEqual(self._resolve("amazon", "4455", "Fablecard").funding_account_id, "card2")
 
+    def test_changing_a_mapping_after_its_amazon_account_was_merged_updates_it(self):
+        with self._use_db_path(), get_db() as conn:
+            for account_id in ("amazon-old", "amazon-older"):
+                conn.execute(
+                    "INSERT INTO account (id, name, display_name, type, parent_account_id)"
+                    " VALUES (?, ?, ?, 'other', 'amazon')", (account_id, account_id, account_id))
+            # Two accounts merged in may each have had their own mapping for the card.
+            for account_id in ("amazon-old", "amazon-older"):
+                conn.execute(
+                    "INSERT INTO amazon_funding_map (id, last4, network, amazon_account_id, funding_account_id)"
+                    " VALUES (?, '4455', 'Fablecard', ?, 'card')", (f"map-{account_id}", account_id))
+            amazon_funding.upsert_funding_source(conn, last4="4455", network="Fablecard",
+                                                 funding_account_id="card2", amazon_account_id="amazon")
+            self.assertEqual(len(amazon_funding.list_funding_map(conn)), 1)
+        self.assertEqual(self._resolve("amazon", "4455", "Fablecard").funding_account_id, "card2")
+
     def test_many_to_one_and_reissue(self):
         # Two instruments (a card reissue: new last-4) both point at the same funding account — a
         # first-class case, not a conflict.

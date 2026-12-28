@@ -106,6 +106,19 @@ class PrepareDocumentTests(DocumentStoreTestCase):
         self.assertEqual(prepared.byte_size, len(PDF_BYTES))
         self.assertEqual(prepared.sha256, hashlib.sha256(PDF_BYTES).hexdigest())
 
+    def test_text_that_opens_like_an_email_header_stays_text(self):
+        for text in (b"Date: 3 March 2026\nOrder: 77\n\nDesk lamp 30.00\n", b"Date: 3 March 2026\nTotal: 30.00\n"):
+            with self.subTest(text):
+                prepared = prepare_document(text, "Pasted receipt.txt", "text/plain")
+                self.assertEqual((prepared.data, prepared.mime_type), (text, "text/plain"))
+
+    def test_an_email_is_recognized_however_the_browser_labels_it(self):
+        message = b"From: shop@example.invalid\nSubject: Desk lamp\n\nDesk lamp 30.00\n"
+        for name, declared in (("saved.eml", "message/rfc822"), ("saved.eml", "text/plain"), ("saved.EML", ""),
+                               ("saved", "application/octet-stream"), ("saved", None)):
+            with self.subTest(name=name, declared=declared):
+                self.assertEqual(prepare_document(message, name, declared).filename, "Desk lamp.txt")
+
     def test_header_beats_a_wrong_declared_content_type(self):
         # A browser labels a file from its extension and a clipboard paste may declare nothing at all,
         # so the bytes decide. Storing the declared type would mean serving a PDF as an image later.

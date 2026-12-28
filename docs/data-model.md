@@ -183,7 +183,8 @@ file import's account step.
 ### Type
 
 `account.type` is one of `depository`, `credit`, `savings`, `loan`, `investment`, `other`, the
-marketplace `amazon`, or one of the two wallets, `paypal` and `p2p`. The user can change it. Rules and
+marketplace `amazon`, or one of the two wallets, `paypal` and `p2p`. Any other is refused, because nothing would
+act on it, and a provider's unfamiliar type becomes `other`. The user can change it. Rules and
 filters read the type of the group's top account, so a member counts as its group's type.
 
 - **A type is set automatically only where the user has not chosen one.** A recognized PayPal import types an
@@ -368,7 +369,8 @@ figure has to follow later edits to the ledger.
   recorded last.
 - **`source` is who stated it, and how it can be removed depends on it.** `provider` figures cannot be,
   since the next sync would state them again. `import` figures come from a file's balance column and go when
-  that import is undone. `manual` ones are entered by hand, are never dated in the future, and are removed
+  that import is undone. When two files state one date, undoing the later one leaves that date without a figure:
+  the earlier file's was replaced, not kept. `manual` ones are entered by hand, are never dated in the future, and are removed
   one at a time.
 - **A file's balance column is used only if it follows the amounts.** Its direction and sign are read from the
   file. A column that does not read as a running balance is refused, and its transactions still import.
@@ -500,6 +502,10 @@ can receive files written both ways. A row blank in both amount columns is a rea
 `date` is when the charge was made, where the source says so, and the posted date otherwise. Every list,
 report and total uses it, because it is the day a charge is remembered by and the month it belongs in.
 
+`date_source` is `manual` once the user has changed `date`, and a data connection sending the row again then
+leaves it, taking its other values. Accepting a provider's corrected transaction from *Data problems* takes its
+date too.
+
 `posted_date` is when the charge settled. NULL means the source gave one date without saying which it is, or
 the charge has not settled. It is there because two sources often date one charge differently, so duplicate
 detection accepts a match on either date. An account's balance also counts a row by when it posted.
@@ -580,8 +586,8 @@ taken back too.
 match it nor which rows it is compared with. Nothing automatic overwrites a `manual` name, except a rule the
 user applies to existing transactions (see [Rules and hand edits](#rules-and-hand-edits)).
 
-A file's separate check number is added to `merchant_name` and `display_name` and not to `raw_name`, so
-duplicate detection is unaffected.
+A separate check number, from a file or a provider, is added to `merchant_name` and `display_name` and not to
+`raw_name`, so duplicate detection is unaffected. A provider's row keeps it when it posts or is sent again.
 
 ### import_evidence_json
 
@@ -710,6 +716,10 @@ and none can be deleted or moved into another group, which would leave the next 
   any other group. It cannot be renamed.
 - **`Transfers`** holds money movement Luma recognizes itself, such as a card charge matched to its order. It
   starts excluded from totals, and the user may change that, since nothing is computed from it.
+  - **The two categories Luma files into have a key too**: *Money movement* and *Amazon purchase*. A row is given
+    back only while it is still where Luma put it, so losing track of the category would leave the row excluded.
+  - **They can be renamed, or moved to another excluded group, and not deleted** or moved to `Reimbursable` or a
+    group that counts, because both records of one payment would then count.
 - **`Reimbursable`** holds money owed back. Its exclusion is locked, because the outstanding balance depends on
   it (see [Reimbursable expenses](#reimbursable-expenses)).
 
@@ -737,6 +747,10 @@ clears it when there is none:
 
 - **Transactions** become uncategorized and keep their `imported_category`. They are unlocked either way, since
   a delete is not a judgment about any one of them.
+- **A row a link or a payment owns** moves too and keeps its `category_source`, so a refund still follows its
+  payment and an unlinked charge still gets back what it held. A delete is refused if it would put matched Amazon
+  charges back into the totals.
+- **What a link keeps to put back**, and the category chosen for Amazon charges, follow in the same way.
 - **A split's parts** follow in the same way and the transaction stays split, because its parts are recorded
   nowhere else. The category from before the split is repointed too.
 - **Rules**, those in the trash included, move to the replacement with the recurring series they define, or are
@@ -1162,8 +1176,8 @@ A recurring transfer between two tracked accounts is one series holding both sid
 - **A transfer has both sides or neither.** Removing one side from a series removes the other.
 - **A transfer takes its transactions from any series matched by name**, which would be reading one payment's
   two descriptions. It does not take them from a rule-backed series.
-- **A tie is left to the user.** When candidates are equally close in date, none is paired and the review
-  asks. `transfer_pair_decision` keeps the answer until it is taken back or one of its transactions is purged.
+- **A tie is left to the user, from either side.** When candidates are equally close in date, or two payments are
+  equally close to one receipt, none is paired and the review asks. `transfer_pair_decision` keeps the answer until it is taken back or one of its transactions is purged.
 
 One obstacle, tracked in [`backlog/recurring-detection.md`](backlog/recurring-detection.md): a pair that
 does not recur is shown nowhere, because pairs are not stored.
@@ -1493,7 +1507,7 @@ happens when accounts are merged, so the order of importing and merging does not
 - **It is left for review among repeats of one purchase**, where only the date tells them apart, unless the two rows
   are on the same day and no other is.
 - **The posted copy stays** when the other is pending, and takes over the user's edits. A pending row with a split or
-  a link stays instead, because those cannot move.
+  a link stays instead, because those cannot move. When both have one, the flag is left for review.
 - **A flag whose match has left the ledger is never confirmed.** It would remove the only copy.
 
 **A change to the matching rules applies to transactions already held.** Raise `DUPLICATE_DETECTION_VERSION` with any
@@ -1577,8 +1591,9 @@ little only leaves a duplicate for review.
 - **A walking provider** reports how far it fetched for each account. Reporting no account means nothing new was
   reached, which is not the same as being unable to report.
 - **A provider with only a change feed** cannot report that, and the depth requested is a limit the bank may not
-  have met. An account's claim starts at the oldest transaction received for it, and is made when the
-  connection's history is complete. An account that received nothing claims nothing.
+  have met. An account's claim starts at the oldest transaction received for it, by the provider's
+  date and not one the user set, and is made when the connection's history is complete. An account that received
+  nothing claims nothing.
 - **An account mapped after a change feed has passed its transactions is owed them** (`history_owed`), because they
   were dropped and the feed does not repeat them. The next sync asks for that account's history by date, and
   nothing is claimed for the account until it has. Reading the feed again from its start would lose the removals
@@ -1605,7 +1620,8 @@ little only leaves a duplicate for review.
 - **`paging_start_cursor`** is where an unfinished run of pages began, `''` for one that began with no cursor. If
   the provider's data changes during a run, the run is fetched again from there. This column and
   `deferred_removals` are kept, reset and backed up with the cursor.
-- **A pending row converts in place when it posts**, from a sync or a file, so the user's edits stay. Where the
+- **A pending row converts in place when it posts**, from a sync or a file, so the user's edits stay. One the user
+  put in the Trash stays there; one the provider dropped does not stop a posted row from arriving. Where the
   provider does not link the two: `building-a-connector.md` → *Pending rows a source stops sending*.
 - **`initial_sync_complete`** is set when the history is complete, not when the provider has nothing more to send
   for now. Setting it early would leave the rest unfetched.
@@ -1825,7 +1841,7 @@ that paid for it is moved to an excluded category and linked to it.
 
 | Table | A row is | Kept |
 | --- | --- | --- |
-| `amazon_pending_item` | an order's items, imported before the order | source of truth, backed up |
+| `amazon_pending_item` | an order's items, from an items file | source of truth, backed up |
 | `amazon_funding_map` | the account one payment card charges | source of truth, backed up |
 | `amazon_charge_reviewed` | a charge with no order that the user has acknowledged | source of truth, backed up |
 
@@ -1833,9 +1849,9 @@ that paid for it is moved to an excluded category and linked to it.
 
 - **The money counts once, on the order.** Only a charge linked to an imported order is excluded, so Amazon
   spending with no order still counts. An order whose card is not tracked is the only record, and counts.
-- **The user can choose the category the charge moves to.** The default is *Amazon purchase* under `Transfers`. One
-  that is not excluded counts the money twice, which the import form warns about and allows. A change applies to
-  later links only.
+- **The user can choose the category the charge moves to.** The default is *Amazon purchase* under `Transfers`, and
+  is used again if the chosen one is deleted without a replacement. One that is not excluded counts the money
+  twice, which the import form warns about and allows. A change applies to later links only.
 - **An order's amount is the cash paid, less any refund.** Points and gift-card balance are left out, because the
   export does not say how much of them was used.
 - **An order paid without cash is recorded in the excluded category at zero.** If it names a card but gives no
@@ -1854,8 +1870,8 @@ that paid for it is moved to an excluded category and linked to it.
   for the same charges. Which charge goes with which order does not change the totals. An extra charge may be a
   duplicate, so those are left for the report.
 - **A charge may be dated long after its order and not long before**, because Amazon bills when it ships.
-- **A pending charge competes but is not linked**. The posted row can arrive under another id, which would
-  leave the order linked to a row in the Trash.
+- **A pending charge competes but is not linked**, by hand either. The posted row can arrive under another id, which
+  would leave the order linked to a row in the Trash.
 - **A split charge is never linked, and a linked charge cannot be split**, because its parts count whatever category
   the row has. The order is the one to split.
 - **The search stays on cards the order's owner could hold, unless the order names the card.** One person's card can
@@ -1880,9 +1896,9 @@ that paid for it is moved to an excluded category and linked to it.
   trashed or linked elsewhere since.
 - **Trashing a charge frees its order**, which is matched again at once, so that it takes the copy that was kept.
   Restoring the charge links it again only if nothing has taken its place.
-- **The items file adds detail to orders and creates no transactions.** Items whose order has not arrived wait in
-  `amazon_pending_item`. `consumed_batch_id` is the import that attached them, and NULL means they are waiting.
-  Undoing that import makes them wait again, and so does deleting the order for good.
+- **The items file adds detail to orders and creates no transactions.** Its items are kept in `amazon_pending_item`.
+  `consumed_batch_id` is the import that brought their order, and NULL means they are waiting for one. Undoing that
+  import makes them wait again, and so does deleting the order for good.
 - **The two files give the same result together or apart, in either order.**
 - **Undoing an import that brought only the charge keeps the order and its link.** The link belongs to the order.
 - **An import's Amazon account is recorded on the batch**, because an items file has no transactions to read it from.
@@ -1901,7 +1917,8 @@ imported accounts rarely have a card number to match.
 
 - **Charges are called copies of each other only when they are on one account.** Equal charges on two accounts are
   two transactions, and merging them would remove a real one.
-- **Copies are not merged while another unmatched order has that amount**, since they may be separate purchases.
+- **Copies are not merged while another unmatched order has that amount**, whichever import it came from, since they
+  may be separate purchases.
 - **An order without a charge, or a charge without an order, needs attention until the user acknowledges it.** Both
   are often harmless, but a real mistake looks the same. Linking clears the acknowledgement.
 
@@ -2049,8 +2066,9 @@ data backup.
 repaired just before it commits, with one of three results:
 
 - An optional reference is cleared.
-- A row that means nothing without its reference is dropped, such as a rule with no category.
-- A row is also dropped when an empty reference would mean something else. A rule limited to an account that is
+- A row that means nothing without its reference is dropped, such as an attachment with no transaction.
+- A row is also dropped when an empty reference would mean something else. A rule whose category is missing would
+  stop filing and keep the rest of what it does, unlike one that never had a category, which is kept. A rule limited to an account that is
   missing would apply to every account, and an Amazon card mapped to no account is one the user marked as
   untracked.
 
@@ -2426,6 +2444,7 @@ record, and the file is stored under `documents/` beside the data database. Both
 
 - **A large photo is reduced when it is added, and the original is not kept.** A PDF is stored unchanged.
 - **A saved email is stored as its HTML or text**, named by its subject, because no browser opens an `.eml`.
+  Pasted text is never read as an email, since a receipt can open with a line that looks like a header.
 - **Formatted text is stored as HTML**, which keeps a receipt's table, unless it is converted to plain text.
 - **Editing a text document replaces it, so its id changes.** Rewriting the file would leave a moment when the
   digest does not match it. Anything holding the id has to take the new one.
@@ -2481,7 +2500,7 @@ repayment that never arrives needs no assumption.
 - **The group stays excluded and stays a group** (see [System groups](#system-groups)). Counting it would bring
   back the overstated month, and moved into another group it would no longer be found.
 - **An empty category here is normal**: nothing is owed at the moment. The empty-category cleanup leaves the
-  group alone.
+  group alone but offers its empty categories like any others.
 - **The outstanding total equals the group's balance**, whatever has happened to the records below.
   *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
   A filter on the report marks matching entries and never changes the total.
