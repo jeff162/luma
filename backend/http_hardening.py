@@ -147,7 +147,10 @@ def inline_script_hashes(html: str) -> tuple[str, ...]:
 def content_security_policy(script_hashes: tuple[str, ...] = ()) -> str:
     """The policy for every response. Inline styles are allowed because the interface is styled inline
     throughout; script is what the policy exists to confine, and only the app's own and Plaid Link's runs.
-    A stored document is served with its own, stricter policy as well, and a browser enforces both."""
+    A stored document is served with its own, stricter policy as well, and a browser enforces both.
+
+    The development server sends the page without this policy, so a change that breaks under it shows only in
+    a built copy."""
     return "; ".join((
         "default-src 'self'",
         " ".join(("script-src 'self'", *script_hashes, _PLAID_LINK)),

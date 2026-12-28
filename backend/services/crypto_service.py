@@ -458,9 +458,9 @@ def _lock_every_other_session(user_id: str) -> None:
 
 # --- Recent proof ---------------------------------------------------------------------------------
 #
-# Holding the DEK is *not* authority to hand out new ways of reaching it. Three operations mint a
-# durable unlock method — writing a passphrase slot, registering a passkey, issuing a recovery code —
-# and each one turns transient access to an unlocked session into permanent independent access that
+# Holding the DEK is *not* authority to hand out new ways of reaching it. Four operations mint a
+# durable unlock method — writing a passphrase slot, registering a passkey, issuing a recovery code,
+# granting someone access — and each one turns transient access to an unlocked session into permanent independent access that
 # survives lock, relock, and the owner trying to get back in. So each requires a secret presented
 # recently, not merely a DEK found in the cache.
 #
@@ -475,9 +475,8 @@ _proved_at: dict[tuple[str, str | None], float] = {}
 def _stamp_proof(user_id: str) -> None:
     """Record that this user has just presented an unlock secret.
 
-    Called only from the five places one is actually verified — `unlock`, `unlock_with_passkey`,
-    `change_passphrase`, `recover_with_code`, `set_passphrase_with_passkey`. Never from a cache read, and never from an operation that
-    merely *uses* the DEK.
+    Called only where one is verified, or chosen in `set_passphrase`. Never from a cache read, and never
+    from an operation that merely *uses* the DEK.
     """
     with _unlock_lock:
         _proved_at[_cache_key(user_id)] = time.monotonic()
@@ -1020,11 +1019,10 @@ def _bring_passphrase_slot_current(slot: dict, passphrase: str, private_key: byt
     happen here, and both are silent when nothing has changed.
 
     - **The verdict is re-taken under the current rule** and stored with what it was taken under
-      (`STRENGTH_BASIS`). A passphrase
-      that no longer passes keeps working — refusing the unlock would stop this member's syncing over a
+      (`STRENGTH_BASIS`). A passphrase that no longer passes keeps working — refusing the unlock would stop this member's syncing over a
       passphrase nobody has shown to be exposed — but its owner is asked to change it (the
       `vault_passphrase_change` task), connecting a data source is refused while it stands
-      (`ready_for_production`), and so is taking a credentials backup, which would carry it.
+      (`ready_for_production`), and an unencrypted backup leaves it out (`passphrase_export_shortfall`).
     - **A slot on an outdated KDF is rewrapped** under the current one, keeping its keypair.
     """
     meets = passphrase_meets_production_min(passphrase)
@@ -1059,9 +1057,9 @@ def _upgrade_slot_to_keypair(slot: dict, secret: str, dek: bytes, *, user_id: st
     return private_key
 
 
-# --- The slots a credentials backup carries -------------------------------------------------------
+# --- The slots a backup carries -------------------------------------------------------------------
 #
-# A credentials backup copies the encrypted credentials and, beside them, the members' slots: their
+# A backup copies the encrypted credentials and, beside them, the members' slots: their
 # passphrases, recovery codes and passkeys. That is what lets the file be restored on another install,
 # where none of this install's slots exist: any of those secrets still held reopens the workspace key the
 # credentials are sealed under.
@@ -1073,8 +1071,7 @@ def _upgrade_slot_to_keypair(slot: dict, secret: str, dek: bytes, *, user_id: st
 # `accounts_backup._carried_slots`.
 #
 # **A passkey answers only at the host name it was registered under**, so each passkey slot carries that
-# name (`rp_id`). A restore offers a passkey only where the page's own name matches it, and a whole restore
-# drops one registered under a name this install is never reached at, since nothing could ever open it
+# name (`rp_id`). A restore drops one registered under a name this install is never reached at, since nothing could ever open it
 # here (`exported_passkey_registered_elsewhere`). The name is in the clear because the restore has to say
 # which name a dropped passkey needs; a host name is not a secret. Files written before carried a salted
 # digest of it (`site`) instead, which can still be matched against a name but cannot be read back.
@@ -1223,7 +1220,7 @@ def export_vault_slots(user_id: str) -> list[dict]:
     exported = []
     for slot in slots:
         entry = {
-            "user_id":              user_id,   # part of every slot's AAD — see `deks_from_exported_slot`
+            "user_id":              user_id,   # part of every slot's AAD (`_private_key_aad`, `_sealed_dek_aad`)
             "id":                   slot["id"],   # likewise, for format 2
             "method":               slot["method"],
             "format":               slot["format"],
@@ -1234,8 +1231,7 @@ def export_vault_slots(user_id: str) -> list[dict]:
             "wrapped_private_key":  slot["wrapped_private_key"],
             "sealed_dek":           slot["sealed_dek"],
             # Set only while a rotation is unfinished, when the credentials copied beside it may still be
-            # under this previous key. Carried so the file reopens them, and so it is never mistaken for
-            # one sealed under the key this install settles on (`exported_slots_hold_live_dek`).
+            # under this previous key. Carried so the file reopens them.
             "sealed_dek_prev":      slot["sealed_dek_prev"],
             **{column: slot[column] for column in cdb.VAULT_SLOT_KDF_COLUMNS},
             # The verdict on the wrap and what it was taken under, so a backup that is restored whole
@@ -1307,46 +1303,6 @@ def exported_slots_fingerprint(exported: list[dict]) -> str | None:
         if slot.get("method", "passphrase") == "passphrase":
             return wrapped_dek_fingerprint(_slot_wrapping({"format": 1, **slot}))
     return None
-
-
-def exported_slots_hold_live_dek(exported: list[dict]) -> bool:
-    """Whether a backup's slots seal the workspace key this install holds now — so its credentials are
-    already valid here and can be restored verbatim, with no secret and with the vault still locked.
-
-    Decided by the seal, not by the wrapping. The wrapping is what a passphrase change or a KDF upgrade
-    replaces, and neither changes the key; rotation changes the key and leaves the wrapping alone. Matching
-    on the wrapping therefore asked for a passphrase after a change that needed none, and restored a
-    pre-rotation backup verbatim — credentials under a key nothing here can open any more.
-
-    A slot exported mid-rotation never matches: the credentials beside it may be under either key."""
-    for exported_slot in exported or []:
-        if exported_slot.get("sealed_dek_prev"):
-            continue
-        seal = _dek_seal({"format": 1, **exported_slot})
-        local = cdb.get_vault_slot_by_id(exported_slot.get("id")) if exported_slot.get("id") else None
-        if seal and local and local["user_id"] == exported_slot.get("user_id") and _dek_seal(local) == seal:
-            return True
-    return False
-
-
-def deks_from_exported_slot(exported: dict, secret: str) -> list[bytes]:
-    """The workspace keys one slot from a credentials backup holds, opened with that slot's own secret —
-    a passphrase, a recovery code, or a passkey's PRF output, by the slot's `method`.
-
-    The AAD binds the material to the user and slot it was written for, so the ids come from the slot
-    itself, never from the caller; that is why the backup carries them. A list, newest first, because a
-    slot exported mid-rotation holds both keys and the credentials beside it may be under either.
-
-    Deliberately does **not** populate the unlock cache. The keys belong to whatever workspace produced
-    the file; caching one under the local user would quietly install a foreign key as this workspace's.
-    """
-    slot = {"format": 1, "method": "passphrase", "sealed_dek_prev": None, **exported}
-    if slot["method"] == "recovery":
-        secret = normalize_recovery_code(secret)
-    _, deks = _open_slot(slot, secret, user_id=slot.get("user_id") or "")
-    if not deks:
-        raise ValueError("this vault key carries no workspace key")
-    return deks
 
 
 def passphrase_export_shortfall(user_id: str) -> str | None:
@@ -1439,18 +1395,6 @@ def encrypt_connection_credential(user: dict, provider: str, external_id: str, s
     return "", payload
 
 
-def decrypt_connection_credential_with_dek(dek: bytes | list[bytes], provider: str, external_id: str,
-                                           credential: str | None, credential_enc: str | None) -> str:
-    """Decrypt under an explicitly supplied DEK rather than the caller's unlocked one — the restore path
-    for a credentials backup taken elsewhere, where the ciphertext belongs to the *backup's* workspace.
-    Keeps the AAD construction in here; a caller reconstructing it would be a second copy of the rule."""
-    if credential_enc:
-        return decrypt_secret(dek, credential_enc, aad=_connection_aad(provider, external_id))
-    # A legacy plaintext row (never encrypted) reads straight through — no DEK needed. New writes never
-    # take this path.
-    return credential or ""
-
-
 def connection_has_credential(credential: str | None, credential_enc: str | None) -> bool:
     """Whether there is anything to decrypt. Callers that only need to *offer* an action — a UI deciding
     whether "Reconnect" can work — ask this rather than attempting a decrypt they would discard."""
@@ -1459,9 +1403,8 @@ def connection_has_credential(credential: str | None, credential_enc: str | None
 
 def decrypt_connection_credential(user: dict, provider: str, external_id: str, credential: str | None, credential_enc: str | None) -> str:
     if credential_enc:
-        return decrypt_connection_credential_with_dek(
-            require_deks(user["id"]), provider, external_id, credential, credential_enc,
-        )
+        return decrypt_secret(require_deks(user["id"]), credential_enc, aad=_connection_aad(provider, external_id))
+    # A legacy plaintext row (never encrypted) reads straight through. New writes never take this path.
     if credential:
         return credential
     # Never `""`. See `MissingCredential` — an empty string reads as a credential to every caller and
@@ -1486,16 +1429,9 @@ def encrypt_app_credential(user: dict, provider: str, secret: str) -> tuple[str,
     return "", payload
 
 
-def decrypt_app_credential_with_dek(dek: bytes | list[bytes], provider: str, secret: str | None, secret_enc: str | None) -> str:
-    """The app-credential twin of `decrypt_connection_credential_with_dek` — see there."""
-    if secret_enc:
-        return decrypt_secret(dek, secret_enc, aad=_app_credential_aad(provider))
-    return secret or ""
-
-
 def decrypt_app_credential(user: dict, provider: str, secret: str | None, secret_enc: str | None) -> str:
     if secret_enc:
-        return decrypt_app_credential_with_dek(require_deks(user["id"]), provider, secret, secret_enc)
+        return decrypt_secret(require_deks(user["id"]), secret_enc, aad=_app_credential_aad(provider))
     return secret or ""
 
 

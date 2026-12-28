@@ -394,7 +394,7 @@ to go on when deciding which entry to keep. The collision is cosmetic, since the
 minted per control database, but `APP_NAME=Luma Demo` is what makes the list readable. A leading colour
 (`APP_NAME=<red>Luma Demo`) also shows the name in that colour in the navigation pane, for telling the two
 apart at a glance; the colour is not part of the name.
-`security-model.md` → *Passkeys and the second factor* covers the labelling rules themselves.
+The labelling rules are in `services/app_passkey.py` (`passkey_account_names`).
 
 **A packaged copy resolves its data directory from how it was distributed, not from its OS** — portable
 keeps it beside the executable, installed uses the per-OS user-data directory (`releasing.md` for which

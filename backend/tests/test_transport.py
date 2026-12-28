@@ -1,10 +1,9 @@
 """
-Transport-security detection: per-request loopback/HTTPS detection, the permissible-HTTP
-rule (`https_expected`), the protected-link gate, and the computed "Set up HTTPS" task.
+Transport-security detection: per-request loopback/HTTPS detection, when HTTPS is recommended
+(`https_expected`), the protected-link gate, and the computed "Set up HTTPS" task.
 
-The rule under test: plain HTTP on a networked bind is fine only with no perimeter to defeat — no
-sign-in protection and no data provider. Either trigger on a non-loopback bind implies HTTPS, and the
-provider case is *required* (not dismissible) while plain client-server is only *recommended*.
+The rule under test: provider secrets and vault secrets are refused from another device over plain HTTP, and
+everything else is allowed, with HTTPS recommended once there is a sign-in to protect.
 """
 
 from __future__ import annotations
@@ -291,6 +290,66 @@ class ProtectedLinkGateTests(unittest.TestCase):
             with api_client(**kwargs) as (client, _):
                 for name, code in self._vault_codes(client).items():
                     self.assertNotEqual(code, self.REFUSED, f"{name} {kwargs}")
+
+
+class EveryVaultSecretIsGatedTests(unittest.TestCase):
+    """Every route that takes a secret that opens the vault refuses it from another device over plain HTTP.
+
+    The calls above are listed by hand, so a new route would be missed by them. This one finds the routes in
+    the app's own schema, by what their request fields are called: a passphrase, a recovery code, or a
+    passkey's output. A secret under any other name is not found, and neither is one a route only returns."""
+
+    SECRET_NAMES = ("passphrase", "recovery_code", "prf_output")
+
+    # Routes with such a field whose secret does not open the vault.
+    NOT_VAULT_SECRETS = {
+        "/api/import-export/backup/keypair": "protects a backup's private key, which may cross plain HTTP",
+        "/api/import-export/restore-file": "protects a backup's private key, which may cross plain HTTP",
+    }
+
+    def _routes_taking_a_secret(self):
+        from fastapi.openapi.utils import get_openapi
+
+        from backend.main import app
+
+        schema = get_openapi(title="routes", version="0", routes=app.routes)
+        found = {}
+        for path, operations in schema["paths"].items():
+            for method, operation in operations.items():
+                fields = {p["name"] for p in operation.get("parameters", [])}
+                content = operation.get("requestBody", {}).get("content", {})
+                for body in content.values():
+                    fields |= self._field_names(body["schema"], schema)
+                if any(name in field for field in fields for name in self.SECRET_NAMES):
+                    found[path] = (method, "application/json" in content)
+        return found
+
+    def _field_names(self, node, schema):
+        if "$ref" in node:
+            node = schema["components"]["schemas"][node["$ref"].rsplit("/", 1)[-1]]
+        names = set(node.get("properties", {}))
+        for option in (*node.get("anyOf", []), *node.get("allOf", [])):
+            names |= self._field_names(option, schema)
+        return names
+
+    def test_every_route_taking_a_vault_secret_is_refused_over_plain_http(self):
+        from backend.tests._api_client import LAN_CLIENT, api_client
+
+        routes = self._routes_taking_a_secret()
+        self.assertIn("/api/auth/vault/unlock", routes, "the search finds the routes it is for")
+        self.assertLessEqual(set(self.NOT_VAULT_SECRETS), set(routes), "an exception names a route that is gone")
+        with api_client(client_host=LAN_CLIENT) as (client, _):
+            for path, (method, takes_json) in routes.items():
+                if path in self.NOT_VAULT_SECRETS:
+                    continue
+                with self.subTest(path):
+                    # An empty body: the gate runs before the body is judged, so only an ungated route
+                    # gets as far as complaining about it.
+                    body = {"json": {}} if takes_json else {"data": {}}
+                    response = client.request(method.upper(), path, **body)
+                    detail = response.json().get("detail")
+                    code = detail.get("code") if isinstance(detail, dict) else None
+                    self.assertEqual(code, "protected_link_required", response.text)
 
 
 class BehindTheProxyTests(unittest.TestCase):

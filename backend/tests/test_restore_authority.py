@@ -2,8 +2,7 @@
 The backup, restore and watched-folder operations that need an admin once sign-in protection is on.
 
 A restore is not a data edit: it replaces every row, the connections and the provider configuration at once.
-Before this, any signed-in member could run one — including the standalone credentials restore, which replaces
-global provider configuration that is otherwise an admin's alone to change. The backup keys are held to the
+The backup keys are held to the
 same bar because they decide who can read a backup at all, and creating a backup is held to it so the
 server agrees with the Settings section that offers it. Pointing a data source at a **watched folder**
 is here for a different reason of the same shape: it names a directory on the server's filesystem, which is
@@ -31,8 +30,6 @@ GUARDED = [
     ("post", "/api/import-export/restore-file", {"files": {"file": ("backup.zip", b"not a backup", "application/zip")}}),
     ("post", "/api/import-export/restore/resume-documents", {}),
     ("post", "/api/import-export/restore/finish-without-documents", {}),
-    ("post", "/api/import-export/restore/credentials", {"json": {"data": {}}}),
-    ("post", "/api/import-export/restore/credentials-file", {"files": {"file": ("credentials.json", b"{}", "application/json")}}),
     ("post", "/api/import-export/backup/recipients", {"json": {"label": "Offsite", "public_key": "not a key"}}),
     ("patch", "/api/import-export/backup/recipients/missing", {"json": {"enabled": False}}),
     ("delete", "/api/import-export/backup/recipients/missing", {}),

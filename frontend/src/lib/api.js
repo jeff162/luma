@@ -1480,25 +1480,6 @@ export const api = {
     signalDataMutated()
     return res.json()
   },
-  restoreCredentialsFile: async (file, secret = null) => {
-    const fd = new FormData()
-    fd.append('file', file)
-    // One secret of the member who PRODUCED the backup — `{ passphrase }`, `{ recovery_code }`, or
-    // `{ passkey_credential_id, passkey_prf_output }` — only needed when the file's ciphertext is not
-    // already valid here and must be reopened before it can be re-keyed under this workspace.
-    for (const [field, value] of Object.entries(secret || {})) {
-      if (value) fd.append(field, value)
-    }
-    const res = await trackedFetch('/api/import-export/restore/credentials-file', { method: 'POST', body: fd })
-    if (!res.ok) {
-      // `buildResponseError` (not a bare Error) so callers can branch on `detail.code` — this endpoint
-      // answers `backup_secret_required` / `incorrect_backup_secret` (both with `unlock_options`) /
-      // `vault_locked`.
-      throw buildResponseError(await res.json().catch(() => ({ detail: res.statusText })), res.status)
-    }
-    signalDataMutated()
-    return res.json()
-  },
 }
 
 // Download a file the API serves as an attachment, WITHOUT navigating.

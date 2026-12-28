@@ -106,6 +106,7 @@ that secret, with the DEK sealed to the slot's public key.
 - `README.md` → *Security* — the same model in user-facing terms.
 - `docs/security-model.md` — the maintainer record: the assumptions this policy is downstream of, what
   is deliberately not defended, and the conditions under which a decision has to be reopened.
-- `docs/architecture.md` — the mechanism as built: the multi-wrap envelope encryption, keypair-based
-  key slots, the enrollment and rotation ceremonies, and the transport-security policy per deployment
-  topology. `docs/data-model.md` covers backups and where the model meets the rest of the system.
+- `backend/services/crypto_service.py` — the vault as built, in its opening comment: the envelope
+  encryption, the keypair-based key slots, enrollment and rotation.
+- `docs/architecture.md` — how the vault, sign-in and transport fit into the rest of the app.
+  `docs/data-model.md` covers backups and where the model meets the rest of the system.

@@ -146,7 +146,7 @@ What a trial should show:
 Other costs to weigh, each already known:
 
 - **The stored Amazon password** is a credential that can spend money, like the provider credentials Luma
-  already encrypts (`security-model.md` → *Why provider credentials are the only things encrypted*). Unlike
+  already encrypts (`security-model.md` → *What the vault encrypts*). Unlike
   those, it cannot be revoked separately: retiring it means changing the password. And whoever holds it can
   change the account's sign-in details and lock the owner out.
 - **Amazon's Conditions of Use** prohibit robots and data-extraction tools, which read strictly covers

@@ -24,10 +24,8 @@ found, one came from a stated goal and caught a real defect (a dropped foreign-c
 nowhere), one from a contract, and six from passages retelling the code. None of those six mattered to a
 caller, because the contract each one illustrated still held.
 
-**Where it stands:** `architecture.md`, `scale-and-limits.md` and `data-model.md` have been through all four steps
-of the method below: rewritten, with what they moved now in code comments and the citations to them repointed.
-
-Left is `security-model.md`.
+**Where it stands:** all four docs in scope have been through the four steps of the method below: rewritten, with
+what they moved now in code comments and the citations to them repointed. What is left is under *Owed*.
 
 ## Scope
 
@@ -58,12 +56,16 @@ rule ("`api.js` is the one API wrapper"; a schema change touches `init_db` and r
 stays as the rule.
 
 1. **If the code changed what this passage says, would that be a bug or a refactor?** A bug: it is a
-   decision, contract or invariant. A refactor: it retells the code, and it goes.
+   decision, contract or invariant. A refactor: it retells the code, and it goes. A deliberate absence
+   ("HSTS is not sent", "the ledger is not encrypted") has no code to compare with: an accepted risk or a
+   deliberate omission stays, with its reason and what would reopen it.
 2. **Does the rule reach beyond one module?** If not, its home is the comment at that code
    (`code-commenting-style.md`: the module's system comment, or the routine's), with its reason, and the
    doc at most names it and points there. The doc holds the larger pattern the code is part of and a
    concern that shows only across modules. A doc copy of a one-module rule goes once anything only the doc
-   said is in the comment.
+   said is in the comment. The exception is a one-module rule that a promise made in the doc rests on, such
+   as a passkey requiring user verification: the doc keeps one sentence with the property and a pointer,
+   and the mechanism stays in the comment.
 3. **Does a retelling carry a contract?** Rewrite it as the contract rather than cutting it. "Every
    apply site and the seed attribute a row through `effect_rule_ids` and `bump_rule_effect_dates`" (as
    `data-model.md` once put it) is the duty that a new apply site credit the rule; "restore refuses with a 409" is "restore never creates a
@@ -122,10 +124,6 @@ Data and code do not talk or decide. Use the literal verb: "nobody has set an ow
 
 A heading names its subject and nothing more: "Attributes", not "Attributes — filtering by what a row is"; "Filter
 facets", not "One facet registry, both halves". Repoint the citations when one is renamed.
-
-### Found so far, for security-model.md
-
-- **`user_recovery_code`** is named in no doc.
 
 Moving a retelling to a comment happens only when it would pass `code-commenting-style.md` at that site,
 after checking the code and its callers agree with it; otherwise it is deleted.

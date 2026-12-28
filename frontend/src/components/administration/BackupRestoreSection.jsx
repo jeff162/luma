@@ -21,8 +21,7 @@
 // identified before any key is asked for), and the flow follows from the
 // answer: an encrypted file wants a private key; restoring accounts that turn
 // sign-in on wants the password of an administrator in the file, asked for only
-// once the server says so; and an older standalone credentials backup may want
-// one of the secrets of the member who made it. Asking the user to choose the
+// once the server says so. Asking the user to choose the
 // right upload control first meant asking them to know how the app is split
 // internally. Every restore routes through the confirm overlay, which names
 // what it replaces.
@@ -41,13 +40,12 @@ import { BackupRecipients } from './BackupRecipients.jsx'
 import { BackupHistoryList } from './BackupHistoryList.jsx'
 import { APP_NAME } from '../../lib/appConfig.js'
 import { useVaultGateContext } from '../../contexts/VaultGateContext.jsx'
-import { runBackupPasskeyCeremony } from '../../lib/vaultPasskey.js'
 import FeatureExplainer from '../../help/FeatureExplainer.jsx'
 import { formatDate, formatTimestamp, localIsoDate, parseTimestamp } from '../../lib/utils.js'
 import FileInput from '../FileInput.jsx'
 import { PICKER_IDS, chooseSaveFile } from '../../lib/filePicker.js'
 import {
-  BACKUP_KEY_PASSWORD_MANAGER_USERNAME, EXISTING_SECRET_PROPS, NO_AUTOFILL_PROPS, VAULT_PASSWORD_MANAGER_USERNAME,
+  BACKUP_KEY_PASSWORD_MANAGER_USERNAME, EXISTING_SECRET_PROPS, NO_AUTOFILL_PROPS,
 } from '../../lib/sensitiveFields.js'
 
 // The name the server suggests (`_dated_backup_filename`), made here as well because the save picker opens
@@ -81,7 +79,6 @@ function describeBackupStatus(status) {
 
 const RESTORE_KIND_TITLES = {
   data: 'ledger backup',
-  credentials: 'credentials backup',
 }
 
 function restoreKindTitle(inspection) {
@@ -211,24 +208,14 @@ export default function BackupRestoreSection() {
   const [recipientChoice, setRecipientChoice] = useState(null)
   // What a backup taken now would leave out (`accounts_backup.backup_status`), or null until asked.
   const [backupStatus, setBackupStatus] = useState(null)
-  // A secret of the member who made a credentials backup — asked for only once the server says the
-  // file's credentials are not valid here as they stand, so the ordinary "my own backup, this machine"
-  // restore never sees a prompt at all. `unlockOptions` is the server's answer to which of that member's
-  // secrets the file carries and this page can use (a passkey only where its host name matches).
-  const [backupPassphrase, setBackupPassphrase] = useState('')
-  const [backupRecoveryCode, setBackupRecoveryCode] = useState('')
-  const [unlockOptions, setUnlockOptions] = useState(null)
-  // Restoring credentials re-keys them under this workspace's DEK, so it needs the vault open. The gate
-  // prompts and the action resumes itself — see lib/useVaultGate.js. It is the App-level one, so an unlock
-  // here is the session's unlock and every other surface sees the vault open.
-  const { vault, ensureVault, openVault, changePassphrase } = useVaultGateContext()
+  // The App-level gate, so an unlock here is the session's unlock and every other surface sees it.
+  const { vault, openVault, changePassphrase } = useVaultGateContext()
   const enabledRecipients = backupRecipients.filter(r => r.enabled)
   const backupNotice = describeBackupStatus(backupStatus)
   // What the chosen file turned out to be. Everything below the picker — which inputs appear, what the
   // button says and how alarming it looks, which endpoint runs — follows from this rather than from
   // which control the file was dropped on.
   const restoreKind = restoreInspection?.kind || null
-  const restoreIsCredentials = restoreKind === 'credentials'
   const restoreHoldsBoth = restoreKind === 'full'
   const restoreReplacesData = restoreKind === 'data' || (restoreHoldsBoth && restoreData)
   const restoreReplacesAccounts = restoreHoldsBoth && restoreAccounts
@@ -236,18 +223,13 @@ export default function BackupRestoreSection() {
   const restoreReplacesCredentials = restoreReplacesAccounts && restoreFileHasCredentials && restoreProviderCredentials
   const restoreReplacesEverything = restoreReplacesData && restoreReplacesAccounts
     && (restoreReplacesCredentials || !restoreFileHasCredentials)
-  // No restore of any kind while demo data is loaded, matching the server. Both kinds bring data in —
-  // a credentials restore creates a live data source, which is precisely the state the demo tenant is
-  // not allowed to reach — and the demo clear is only safe to erase everything because nothing
-  // non-demo can have been added.
+  // No restore while demo data is loaded, matching the server: the demo clear is only safe to erase
+  // everything because nothing non-demo can have been added.
   const restoreBlocked = !restoreFile || restoring || inspectingRestore || !!inspectError || !restoreKind
     || demoLoaded
     || (restoreHoldsBoth && !restoreData && !restoreAccounts)
-    || (!restoreIsCredentials && restoreInspection?.encrypted && !privateKeyFile)
+    || (restoreInspection?.encrypted && !privateKeyFile)
     || (!!adminPrompt && (!adminUsername.trim() || !adminPassword))
-    // Once the file has asked for a secret, Restore means "with this one", so it waits for one typed.
-    // A passkey has its own button, which restores directly.
-    || (restoreIsCredentials && !!unlockOptions && !backupPassphrase && !backupRecoveryCode.trim())
 
   // Re-asked whenever the session's vault state changes, because that is what moves the answer: checking
   // a passphrase settles 'passphrase_unchecked' (or turns it into 'weak_passphrase'), and changing it
@@ -456,9 +438,6 @@ export default function BackupRestoreSection() {
     setPrivateKeyFile(null)
     setPrivateKeyPassphrase('')
     // A new file is a new question: whatever the previous one asked for does not carry over.
-    setUnlockOptions(null)
-    setBackupPassphrase('')
-    setBackupRecoveryCode('')
     setRestoreData(true)
     setRestoreAccounts(true)
     setRestoreProviderCredentials(true)
@@ -487,63 +466,6 @@ export default function BackupRestoreSection() {
     }
   }
 
-  // Whichever typed secret is filled in, passphrase first. A passkey is not typed: its button runs the
-  // ceremony and restores in one press (`restoreWithPasskey`).
-  function typedBackupSecret() {
-    if (backupPassphrase) return { passphrase: backupPassphrase }
-    if (backupRecoveryCode.trim()) return { recovery_code: backupRecoveryCode }
-    return null
-  }
-
-  /** One credentials-restore attempt. Throws so the caller can run the gate's single 423 retry. */
-  async function restoreCredentialsOnce(file, secret) {
-    const r = await api.restoreCredentialsFile(file, secret)
-    setRestoreMsg(null)
-    setUnlockOptions(null)
-    setBackupPassphrase('')
-    setBackupRecoveryCode('')
-    setRestoreSuccess([`Restored ${r.restored} credential(s).`])
-  }
-
-  async function restoreCredentials(file, secret) {
-    setRestoring(true)
-    try {
-      await restoreCredentialsOnce(file, secret)
-    } catch (e) {
-      const code = e.detail?.code
-      if (code === 'backup_secret_required' || code === 'incorrect_backup_secret') {
-        // The file's credentials are sealed under a key this install does not hold, so they have to be
-        // reopened with one of the secrets of the member who made it before they can be re-keyed under
-        // this one. Reveal what the file can be opened with and let the user try again — none of this
-        // is the local vault's own passphrase.
-        setUnlockOptions(e.detail.unlock_options || null)
-        setRestoreMsg(`❌ ${e.message}`)
-      } else if (e.status === 423 && await ensureVault({ force: true })) {
-        // A late 423: the vault flags said unlocked but the server's DEK had already expired (or was
-        // never open). The gate prompts and the one retry runs against the state the unlock produced.
-        try { await restoreCredentialsOnce(file, secret) }
-        catch (retry) { setRestoreFailure(retry.message || 'The credentials could not be restored.') }
-      } else {
-        setRestoreFailure(e.message || 'The credentials could not be restored.')
-      }
-    }
-    setRestoring(false)
-  }
-
-  async function restoreWithPasskey(passkey) {
-    setRestoreMsg(null)
-    const result = await runBackupPasskeyCeremony({
-      rpId: unlockOptions?.rp_id, credentialId: passkey.credential_id, prfSalt: passkey.prf_salt,
-    })
-    if (!result.ok) {
-      if (result.message) setRestoreMsg(`❌ ${result.message}`)
-      return
-    }
-    await restoreCredentials(restoreFile, {
-      passkey_credential_id: result.credentialId, passkey_prf_output: result.prfOutput,
-    })
-  }
-
   // `answers` are the restorer's replies to the server's questions so far (`force`, the retired key, the
   // passkeys left behind). Each refusal that asks one keeps them, so answering it carries every earlier
   // reply into the retry rather than asking again.
@@ -553,10 +475,6 @@ export default function BackupRestoreSection() {
     setRetiredCredentials(null)
     setRetiredConfirmTyped('')
     setPasskeysElsewhere(null)
-    if (type === 'credentials') {
-      await restoreCredentials(file, typedBackupSecret())
-      return
-    }
     setRestoring(true)
     // Before the request rather than on its answer: the restore's own completion fires the app's refetches,
     // and with the accounts replaced each of them is a 401.
@@ -651,26 +569,15 @@ export default function BackupRestoreSection() {
     setRestoring(false)
   }
 
-  const restoreButtonLabel = restoreIsCredentials ? 'Restore credentials'
-    : restoreReplacesEverything ? 'Restore everything'
-      : restoreReplacesAccounts ? (restoreReplacesData ? 'Restore ledger, users & security' : 'Restore users & security')
-        : 'Restore ledger'
+  const restoreButtonLabel = restoreReplacesEverything ? 'Restore everything'
+    : restoreReplacesAccounts ? (restoreReplacesData ? 'Restore ledger, users & security' : 'Restore users & security')
+      : 'Restore ledger'
 
   function requestRestore() {
     if (restoreBlocked) return
     const name = restoreFile?.name ? ` from ${restoreFile.name}` : ''
     const takenAt = formatTimestamp(restoreInspection?.exported_at)
     const taken = takenAt ? ` The backup was taken ${takenAt}.` : ''
-    if (restoreKind === 'credentials') {
-      setPendingConfirm({
-        type: 'credentials',
-        title: 'Restore credentials backup?',
-        message: `This will replace the data provider credentials currently stored in ${APP_NAME}${name}. Your accounts and transactions are not touched.`,
-        confirmLabel: 'Restore credentials',
-        variant: 'warn',
-      })
-      return
-    }
     if (restoreReplacesAccounts) {
       // Only where the file's date is known to precede the reset: a backup taken since holds the
       // reconnected credentials itself.
@@ -944,9 +851,7 @@ export default function BackupRestoreSection() {
                 {restoreHoldsBoth && !restoreInspection.encrypted ? null : (
                   <div style={{ fontSize: 12, color: 'var(--muted)' }}>
                     {[
-                      restoreIsCredentials
-                        ? 'Data provider credentials, still encrypted. Restoring replaces the credentials stored here; accounts and transactions are not touched.'
-                        : restoreHoldsBoth ? null : 'Restoring replaces the ledger.',
+                      restoreHoldsBoth ? null : 'Restoring replaces the ledger.',
                       restoreInspection.encrypted
                         ? `${restoreInspection.cipher || 'Encrypted'}, readable by ${restoreInspection.recipient_count || 0} backup key${restoreInspection.recipient_count === 1 ? '' : 's'}.`
                         : null,
@@ -1053,49 +958,6 @@ export default function BackupRestoreSection() {
                     />
                   </div>
                 )}
-                {/* Only shown once the server says the file's credentials are sealed under a key this
-                  install does not hold: they have to be reopened with one of the secrets of the member
-                  who made it before they can be re-sealed under this one. Restoring your own backup here
-                  never asks. Each field appears only if the file carries that kind of key, and a passkey
-                  only where this page is served at the host name it was registered under. */}
-                {restoreIsCredentials && unlockOptions && (
-                  <div style={{ display: 'grid', gap: 8, maxWidth: 420 }}>
-                    <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                      Open it with a secret of the member who made it, as it was when the backup was taken —
-                      not this system&apos;s own passphrase.
-                    </div>
-                    {unlockOptions.passphrase ? (
-                      <>
-                        <PasswordManagerUsername value={VAULT_PASSWORD_MANAGER_USERNAME} />
-                        <PasswordInput
-                          value={backupPassphrase}
-                          onChange={setBackupPassphrase}
-                          placeholder="Vault passphrase this backup was made with"
-                          autoFocus
-                          {...EXISTING_SECRET_PROPS}
-                        />
-                      </>
-                    ) : null}
-                    {unlockOptions.recovery_code ? (
-                      <Input
-                        value={backupRecoveryCode}
-                        onChange={setBackupRecoveryCode}
-                        placeholder={unlockOptions.recovery_code.issued_at
-                          ? `Or the recovery code issued ${formatDate(String(unlockOptions.recovery_code.issued_at).slice(0, 10))}`
-                          : 'Or the recovery code'}
-                        style={{ fontFamily: 'monospace' }}
-                        {...NO_AUTOFILL_PROPS}
-                      />
-                    ) : null}
-                    {(unlockOptions.passkeys || []).map(passkey => (
-                      <div key={passkey.credential_id}>
-                        <Button variant="secondary" disabled={restoring} onClick={() => restoreWithPasskey(passkey)}>
-                          Restore with passkey “{passkey.label}”
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
             )}
             {restoreMsg && (
@@ -1121,7 +983,7 @@ export default function BackupRestoreSection() {
             )}
             <div style={{ marginTop: 12, display: 'flex', justifyContent: 'flex-start' }}>
               <Button
-                variant={restoreIsCredentials ? 'secondary' : 'danger'}
+                variant="danger"
                 disabled={restoreBlocked}
                 onClick={requestRestore}
               >

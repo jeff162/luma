@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 """
-Backup / restore, credentials, and CSV export.
+Backup / restore and CSV export.
 
 This module covers the "data leaves the app" / "data comes back in" concerns that are otherwise
 independent of the import-run workflow:
@@ -15,8 +15,6 @@ independent of the import-run workflow:
   compatibility guard refuses to replace another system's data without an explicit confirmation. Files in
   every version of `RESTORABLE_PAYLOAD_VERSIONS` are accepted, with the columns renamed since translated.
   What a restore promises is in `docs/data-model.md` → *Backups*.
-- **Standalone credentials restore** (`/restore/credentials`, `/restore/credentials-file`) — for files of
-  the credentials backup that preceded the accounts part. It is no longer written.
 
 Every backup optionally encrypts to one or more saved RSA recipients (`backup_recipient`):
 a random AES-256-GCM content key encrypts the payload and is RSA-OAEP-wrapped per recipient, so a
@@ -182,18 +180,6 @@ class RestoreRequest(BaseModel):
     # Override the compatibility guard (restoring a different system's backup over existing data,
     # or a different access mode). The UI sets this only after an explicit user confirmation.
     force:            bool = False
-
-
-class CredentialsRestoreRequest(BaseModel):
-    data: dict
-    # One secret of the member who *produced* the backup, opening one of the slots it carries. Needed only
-    # when the file's credentials are not already valid here — a backup from another install, or from
-    # before this one's key was replaced — whose ciphertext must be reopened with the key it was sealed
-    # under before being re-keyed under this one. At most one is used, in this order.
-    passphrase: str | None = None
-    recovery_code: str | None = None
-    passkey_credential_id: str | None = None
-    passkey_prf_output: str | None = None
 
 
 # --- Encryption envelope + archive (de)serialization -------------------------------------------
@@ -572,7 +558,7 @@ def _verify_payload_content_hash(payload: dict) -> None:
 BACKUP_SECTIONS = (
     ("owners", "owner", "SELECT * FROM owner ORDER BY rowid"),
     # The non-secret half of each data connection. One row is split across the two backups by what each
-    # column is: the credential rides the credentials backup, and what describes the ledger in *this* file
+    # column is: the credential rides the accounts part, and what describes the ledger in *this* file
     # rides here — that the connection exists (so its accounts, mappings and import cards have something to
     # belong to, whichever backup is restored first), what its last sync did, and how far it had read. The
     # resume point belongs here for the same reason: written in the same export as the rows, it describes
@@ -734,16 +720,12 @@ RESTORED_CURSOR_MAX_AGE_DAYS = 365
 # it which kind they have. A backup is written `full`: the financial data and the accounts (identities, the
 # perimeter, backup keys, and the data-source credentials with the vault that opens them —
 # `services/accounts_backup.py`), and the restore chooses which to apply. `data` is a file of the financial
-# data alone, as every backup was before the accounts part existed, and `credentials` the standalone
-# credentials backup that preceded the accounts part. Neither is written any more, and both still restore.
+# data alone, as every backup was before the accounts part existed; it is no longer written and still
+# restores. `credentials` is the standalone file that preceded the accounts part. It is recognized only so it
+# can be refused by name.
 BACKUP_KIND_DATA = "data"
 BACKUP_KIND_FULL = "full"
 BACKUP_KIND_CREDENTIALS = "credentials"
-
-# The standalone credentials backup's format. 3 carried ciphertext and the exporter's directly-wrapped
-# passphrase slot (`vault`), 4 the same for a keypair slot, and 5 every slot the exporter opens the vault
-# with (`vault_slots`). 1 and 2 held plaintext. All still restore.
-RESTORABLE_CREDENTIALS_VERSIONS = (1, 2, 3, 4, 5)
 
 # Size of the buffer used everywhere bytes are moved between a file, a zip member and a cipher. Big
 # enough that a large archive is not a syscall storm, small enough to be the whole of the memory this
@@ -2857,13 +2839,13 @@ def _read_single_json_member(zf) -> dict:
 
 
 # --- Identifying a backup file --------------------------------------------------------------------
-# The backups are different artifacts with different consequences — the financial data, the accounts, both,
-# or an older standalone credentials file — but to the person holding the file they are all "my backup",
+# The backups are different artifacts with different consequences — the financial data alone, or that and
+# the accounts — but to the person holding the file they are all "my backup",
 # and being asked which kind it is means being asked to know how the app is split internally. So the file
 # says what it is and the app reads it, rather than the choice of upload control deciding.
 #
 # The declaration lives in three places, one per container, and in every case *outside* any ciphertext:
-# `meta.json` for a version-10-or-later archive, the payload itself for a credentials backup, and
+# `meta.json` for a version-10-or-later archive, the payload itself for an older one, and
 # `manifest.json` for an encrypted archive — the last of which is the point, since an encrypted backup
 # has to be identifiable before anyone has produced a private key for it. Naming the kind reveals
 # nothing the filename did not already say.
@@ -2898,6 +2880,19 @@ def _payload_kind(payload: dict, member_name: str = "") -> Optional[str]:
     if "backup" in lowered:
         return BACKUP_KIND_DATA
     return None
+
+
+def _restorable_payload_kind(payload: dict, member_name: str = "") -> str:
+    kind = _payload_kind(payload, member_name)
+    if not kind:
+        raise _unrecognized_backup()
+    if kind == BACKUP_KIND_CREDENTIALS:
+        raise HTTPException(
+            status_code=400,
+            detail="This is an old credentials-only backup, which this version cannot restore. "
+                   "Current backups include the credentials.",
+        )
+    return kind
 
 
 def _unrecognized_backup(detail: str = "") -> HTTPException:
@@ -2936,8 +2931,7 @@ def identify_backup_zip(zf) -> dict:
             "algorithm": wrapped.get("algorithm"),
         } for wrapped in wrapped_keys if isinstance(wrapped, dict)]
         return {
-            # Older manifests predate the field, and only data backups have ever had an encrypted
-            # variant — a credentials payload is already ciphertext and gains nothing from a second layer.
+            # Older manifests predate the field, and every encrypted backup then was of the data alone.
             "kind": manifest.get("kind") or BACKUP_KIND_DATA,
             **_credentials_flag(manifest),
             "exported_at": manifest.get("exported_at"),
@@ -2961,9 +2955,7 @@ def identify_backup_zip(zf) -> dict:
         }
 
     payload = _read_single_json_member(zf)
-    kind = _payload_kind(payload, _single_json_member_name(zf))
-    if not kind:
-        raise _unrecognized_backup()
+    kind = _restorable_payload_kind(payload, _single_json_member_name(zf))
     return {"kind": kind, "exported_at": payload.get("exported_at"), "encrypted": False, "container": "zip",
             "version": payload.get("version")}
 
@@ -2982,36 +2974,9 @@ def identify_backup_file(fileobj) -> dict:
             raise HTTPException(status_code=400, detail=f"Invalid ZIP backup: {exc}")
     fileobj.seek(0)
     payload = _read_bare_json(fileobj)
-    kind = _payload_kind(payload)
-    if not kind:
-        raise _unrecognized_backup()
+    kind = _restorable_payload_kind(payload)
     return {"kind": kind, "exported_at": payload.get("exported_at"), "encrypted": False, "container": "json",
             "version": payload.get("version")}
-
-
-_KIND_NAMES = {
-    BACKUP_KIND_DATA: "data backup",
-    BACKUP_KIND_FULL: "full backup",
-    BACKUP_KIND_CREDENTIALS: "credentials backup",
-}
-
-
-def _require_kind(identification: dict, *expected: str) -> None:
-    """Refuse a backup an endpoint does not handle.
-
-    The unified picker routes by `kind`, so reaching this means an API caller sent the wrong file — but
-    it is also the case a person hits first when the kinds are confusable, and "unexpected file inside ZIP"
-    told them nothing about what they had actually chosen.
-    """
-    found = identification.get("kind")
-    if found in expected:
-        return
-    names = [_KIND_NAMES[kind].removesuffix(" backup") for kind in expected]
-    wanted = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
-    raise HTTPException(
-        status_code=400,
-        detail=f"This is a {_KIND_NAMES.get(found, 'different kind of backup')}, not a {wanted} backup.",
-    )
 
 
 @router.post("/restore-file/inspect")
@@ -3028,223 +2993,6 @@ def _read_bare_json(fileobj) -> dict:
         return json.loads(fileobj.read().decode("utf-8"))
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid JSON backup: {exc}")
-
-
-def _payload_opens_with_local_dek(user, connections: list[dict], provider_configs: list[dict]) -> bool:
-    """Whether this file's secrets are already sealed under the live workspace DEK.
-
-    One sample settles it: every secret in a file was sealed under the same DEK, so if one opens they all
-    do, and if one does not the file belongs to some other workspace key. A file with no ciphertext at all
-    (a v1/v2 plaintext payload) answers False — there is nothing to copy verbatim.
-    """
-    for c in connections:
-        if c.get("credential_enc"):
-            try:
-                crypto_service.decrypt_connection_credential(
-                    user, c["provider"], c["external_id"], c.get("credential"), c["credential_enc"],
-                )
-                return True
-            except Exception:
-                return False
-    for pc in provider_configs:
-        if pc.get("secret_enc"):
-            try:
-                crypto_service.decrypt_app_credential(
-                    user, pc["provider"], pc.get("secret"), pc["secret_enc"],
-                )
-                return True
-            except Exception:
-                return False
-    return False
-
-
-def _foreign_backup_prompt(slots: list[dict], user) -> str:
-    """Whose secret to ask for, said in terms of where the file came from.
-
-    Reaching here means the live DEK does not open this file, so the secret wanted is never simply
-    "yours" — and "enter the passphrase this was created with" leaves someone guessing which of their own
-    passphrases that was. The slots name the account they were written for, which separates the two cases
-    worth telling apart.
-    """
-    if user and any(s.get("user_id") == user.get("id") for s in slots):
-        return ("This backup was made under a different vault key on this account — open it with the "
-                "vault passphrase, recovery code or passkey that was in force when it was created.")
-    return ("This backup came from another install — open it with the vault passphrase, recovery code or "
-            "passkey of the member who made it.")
-
-
-def _exported_slots(d: dict, version: int) -> list[dict]:
-    """The slots a credentials payload carries, whatever its version: v5 lists them, v3/v4 carried one."""
-    if version >= 5:
-        return [dict(s) for s in d.get("vault_slots") or []]
-    return [dict(d["vault"])] if d.get("vault") else []
-
-
-def _unlock_options(slots: list[dict], request: Request) -> dict:
-    """Which of the exporter's secrets this page can use to open the file.
-
-    A passkey is offered only where it can work: a passkey answers at the host name it was registered
-    under and nowhere else, and a ceremony offered anywhere else fails with nothing to say why. So it needs
-    a page the browser will run a ceremony on, at the name recorded with the slot."""
-    context = transport.passkey_context(request) if request is not None else {"available": False, "rp_id": None}
-    recovery = next((s for s in slots if s.get("method") == "recovery"), None)
-    return {
-        "passphrase":    any(s.get("method", "passphrase") == "passphrase" for s in slots),
-        "recovery_code": {"issued_at": recovery.get("issued_at")} if recovery else None,
-        "passkeys": [
-            {"credential_id": s["credential_id"], "prf_salt": s["prf_salt"], "label": s.get("label") or "Passkey"}
-            for s in slots
-            if s.get("method") == "passkey" and context["available"]
-            and crypto_service.exported_passkey_answers_at(s, {context["rp_id"]})
-        ],
-        "rp_id": context["rp_id"],
-    }
-
-
-def _backup_deks(body: CredentialsRestoreRequest, slots: list[dict]) -> list[bytes] | None:
-    """The workspace keys the secret in this request opens from the file's slots, or None when the request
-    carries none. Raises `ValueError` when the secret is wrong or names a slot the file does not hold."""
-    if body.passphrase:
-        method, secret, match = "passphrase", body.passphrase, None
-    elif body.recovery_code:
-        method, secret, match = "recovery", body.recovery_code, None
-    elif body.passkey_credential_id and body.passkey_prf_output:
-        method, secret, match = "passkey", body.passkey_prf_output, body.passkey_credential_id
-    else:
-        return None
-    slot = next(
-        (s for s in slots
-         if s.get("method", "passphrase") == method and (match is None or s.get("credential_id") == match)),
-        None,
-    )
-    if slot is None:
-        raise ValueError("this backup does not carry that kind of vault key")
-    return crypto_service.deks_from_exported_slot(slot, secret)
-
-
-@router.post("/restore/credentials", dependencies=[Depends(require_admin_or_local)])
-def restore_credentials(body: CredentialsRestoreRequest, request: Request):
-    """Restore a standalone credentials backup, the kind written before the accounts part replaced it.
-
-    Such a file carries no identities, so its slots may belong to no one here and are never adopted: the
-    credentials are copied when they are already valid under this install's key, and otherwise reopened
-    with one of the exporter's secrets and re-sealed under it, into whatever vault is here."""
-    # Blocked while demo data is loaded, like every other path that brings data in. This one is not merely
-    # for consistency: it inserts `connection` rows, and a linked connection is exactly what
-    # `is_demo_loadable` treats as disqualifying, so restoring here would produce the one state the demo
-    # design says cannot exist — a demo tenant with a live data source. Since "clear demo data" is allowed
-    # to wipe the whole tenant precisely because nothing non-demo can have been added, anything that
-    # connection then synced would be erased as though it were demo data.
-    with get_db() as conn:
-        require_no_demo_data(conn, "restoring credentials")
-
-    d = body.data
-    version = d.get("version")
-    if version not in RESTORABLE_CREDENTIALS_VERSIONS:
-        raise HTTPException(status_code=400, detail="Unrecognized credentials backup version")
-    _verify_payload_content_hash(d)
-    # v3+ carry ciphertext + the exporting member's own key material (`_exported_slots`); v2 carries
-    # provider-agnostic connections in plaintext; v1 (legacy) carried plaintext Plaid items — fold those
-    # into provider='plaid' connections so an older credentials export still restores after the cutover.
-    encrypted = version >= 3
-    if version >= 2:
-        connections = [dict(c) for c in d.get("connections", [])]
-    else:
-        connections = [
-            {
-                "provider":    "plaid",
-                "external_id": item["item_id"],
-                "credential":  item["access_token"],
-                "institution": item.get("institution"),
-            }
-            for item in d.get("plaid_items", [])
-        ]
-    # App-level provider credentials ride the same credentials backup (v2+; legacy v1 had none).
-    provider_configs = [dict(pc) for pc in d.get("provider_configs", [])] if version >= 2 else []
-    slots = _exported_slots(d, version) if encrypted else []
-    user = getattr(request.state, "user", None)
-    if encrypted and crypto_service.exported_slots_retired(slots):
-        raise HTTPException(status_code=409, detail={
-            "code": "credentials_retired",
-            "message": "These credentials were sealed under a vault key that was replaced or reset after an "
-                       "exposure, so they are not restored. Reconnect the data sources instead.",
-        })
-
-    # A file whose ciphertext is already valid here needs nothing: the rows go back verbatim — no
-    # secret, no re-encryption. Two ways to establish that, and the second exists because the first
-    # answers a narrower question than the one that matters.
-    #
-    #   1. One of the file's slots seals the key this install holds now (`exported_slots_hold_live_dek`).
-    #      Cheap, and works with the vault still locked, since it compares stored material rather than
-    #      using it. The common case: a backup taken here, restored here, whatever has happened to anyone's
-    #      passphrase since — short of the key itself being replaced.
-    #   2. The file's ciphertext opens under the live DEK. Needs the vault unlocked — it uses the key —
-    #      but it tests the property directly, so it also covers a file whose slots no longer exist here.
-    verbatim = False
-    if encrypted:
-        verbatim = crypto_service.exported_slots_hold_live_dek(slots)
-        if not verbatim and user and crypto_service.is_unlocked(user["id"]):
-            verbatim = _payload_opens_with_local_dek(user, connections, provider_configs)
-
-    # Otherwise every secret has to be reopened with the key that sealed it and re-sealed under this
-    # workspace's own. For an encrypted file that key comes from one of the file's slots, opened with the
-    # secret that goes with it; for v1/v2 the payload is already plaintext and there is nothing to reopen.
-    backup_dek = None
-    if encrypted and not verbatim and (connections or provider_configs):
-        if not slots:
-            raise HTTPException(status_code=400, detail={
-                "code": "vault_material_missing",
-                "message": "This credentials backup carries no vault key, so its contents cannot be reopened.",
-            })
-        try:
-            backup_dek = _backup_deks(body, slots)
-        except ValueError:
-            raise HTTPException(status_code=400, detail={
-                "code": "incorrect_backup_secret",
-                "message": "That does not open this backup's vault key.",
-                "unlock_options": _unlock_options(slots, request),
-            })
-        if backup_dek is None:
-            raise HTTPException(status_code=400, detail={
-                "code": "backup_secret_required",
-                "message": _foreign_backup_prompt(slots, user),
-                "unlock_options": _unlock_options(slots, request),
-            })
-
-    # Re-encrypting restored credentials under the workspace DEK needs the local vault unlocked.
-    if not verbatim and (connections or provider_configs) and not (user and crypto_service.extend_unlock(user["id"])):
-        raise HTTPException(status_code=423, detail={
-            "code": "vault_locked",
-            "message": "Unlock the vault to restore credentials.",
-        })
-
-    def _connection_secret(c: dict) -> tuple[str, str | None]:
-        """The (credential, credential_enc) pair to store for one incoming row."""
-        if verbatim:
-            return c.get("credential") or "", c.get("credential_enc")
-        plain = (
-            crypto_service.decrypt_connection_credential_with_dek(
-                backup_dek, c["provider"], c["external_id"], c.get("credential"), c.get("credential_enc"),
-            )
-            if backup_dek else c.get("credential") or ""
-        )
-        return crypto_service.encrypt_connection_credential(user, c["provider"], c["external_id"], plain)
-
-    def _provider_secret(pc: dict) -> tuple[str, str | None]:
-        if verbatim:
-            return pc.get("secret") or "", pc.get("secret_enc")
-        plain = (
-            crypto_service.decrypt_app_credential_with_dek(
-                backup_dek, pc["provider"], pc.get("secret"), pc.get("secret_enc"),
-            )
-            if backup_dek else pc.get("secret") or ""
-        )
-        # Only a non-empty app secret is vaulted; a config with just client_id/env stores no ciphertext.
-        return crypto_service.encrypt_app_credential(user, pc["provider"], plain) if plain else ("", None)
-
-    with get_db() as conn:
-        accounts_backup.write_credentials(conn, connections, provider_configs, _connection_secret, _provider_secret)
-    return {"ok": True, "restored": len(connections) + len(provider_configs)}
 
 
 @router.post("/restore-file", dependencies=[Depends(require_admin_or_local)])
@@ -3300,10 +3048,11 @@ async def restore_backup_file(
 def _restore_staged_file(staged, staged_path, filename: str | None, force: bool, private_key_bytes,
                          private_key_passphrase: str | None, accounts_options: dict) -> dict:
     """The restore of an uploaded data or full backup, once spooled to `staged`."""
-    # Identify before anything else: a credentials backup reaching this endpoint should be told what
-    # it is, not met with a complaint about the names of the members inside it.
+    # Identify before anything else, so a file that is not a backup is told so rather than met with a
+    # complaint about the names of the members inside it.
     identification = identify_backup_file(staged)
-    _require_kind(identification, BACKUP_KIND_DATA, BACKUP_KIND_FULL)
+    if identification["kind"] not in (BACKUP_KIND_DATA, BACKUP_KIND_FULL):
+        raise _unrecognized_backup()
     source = {
         "filename": filename, "total_bytes": staged.seek(0, os.SEEK_END),
         "encrypted": identification.get("encrypted", False),
@@ -3330,29 +3079,3 @@ def _restore_staged_file(staged, staged_path, filename: str | None, force: bool,
                 return _restore_from_zip(inner, force, source=source, **accounts_options)
         finally:
             plaintext.close()
-
-
-@router.post("/restore/credentials-file", dependencies=[Depends(require_admin_or_local)])
-async def restore_credentials_file(request: Request, file: UploadFile = File(...),
-                                   passphrase: str | None = Form(None),
-                                   recovery_code: str | None = Form(None),
-                                   passkey_credential_id: str | None = Form(None),
-                                   passkey_prf_output: str | None = Form(None)):
-    with backup_temp_file() as staged:
-        await _spool_upload(file, staged)
-        payload = await run_in_threadpool(_read_credentials_file, staged)
-    return await run_in_threadpool(restore_credentials, CredentialsRestoreRequest(
-        data=payload, passphrase=passphrase, recovery_code=recovery_code,
-        passkey_credential_id=passkey_credential_id, passkey_prf_output=passkey_prf_output,
-    ), request)
-
-
-def _read_credentials_file(staged) -> dict:
-    _require_kind(identify_backup_file(staged), BACKUP_KIND_CREDENTIALS)
-    staged.seek(0)
-    if zipfile.is_zipfile(staged):
-        staged.seek(0)
-        with zipfile.ZipFile(staged) as zf:
-            return _read_single_json_member(zf)
-    staged.seek(0)
-    return _read_bare_json(staged)

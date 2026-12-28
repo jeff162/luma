@@ -26,9 +26,7 @@ import userEvent from '@testing-library/user-event'
 const downloadUrl = vi.fn()
 const saveUrlToFile = vi.fn()
 const trashBackupHistoryEntry = vi.fn()
-const restoreCredentialsFile = vi.fn()
 const restoreBackupFile = vi.fn()
-const runBackupPasskeyCeremony = vi.fn()
 const unlockVault = vi.fn()
 const resumeRestoreDocuments = vi.fn()
 const finishRestoreWithoutDocuments = vi.fn()
@@ -37,7 +35,7 @@ const changeVaultPassphrase = vi.fn()
 // that it appears only when there is more than one, so both sides of that need a different fixture.
 let recipients = []
 // What the chosen file turns out to be, per test.
-let inspection = { kind: 'credentials', container: 'zip', encrypted: false }
+let inspection = { kind: 'data', container: 'zip', encrypted: false }
 const NOTHING_LEFT_OUT = { credentials_left_out: null, encrypted_credentials_left_out: null, passphrases_left_out: [] }
 let backupStatus = NOTHING_LEFT_OUT
 const PASSED = { ok: true, databases: {} }
@@ -66,19 +64,12 @@ vi.mock('../../../lib/api.js', () => ({
     resumeRestoreDocuments: (...args) => resumeRestoreDocuments(...args),
     finishRestoreWithoutDocuments: (...args) => finishRestoreWithoutDocuments(...args),
     getRestoreTargetStatus: async () => ({ has_data: true }),
-    restoreCredentialsFile: (...args) => restoreCredentialsFile(...args),
     restoreBackupFile: (...args) => restoreBackupFile(...args),
     unlockVault: (...args) => unlockVault(...args),
     changeVaultPassphrase: (...args) => changeVaultPassphrase(...args),
     vaultCredentialsBackups: async () => ({ backups: [] }),
     vaultPassphraseStrength: async () => ({ score: 4, shortfall: null }),
   },
-}))
-
-// WebAuthn, which jsdom cannot run. Under test is what the section does with the ceremony's outcome.
-vi.mock('../../../lib/vaultPasskey.js', async (importOriginal) => ({
-  ...(await importOriginal()),
-  runBackupPasskeyCeremony: (...args) => runBackupPasskeyCeremony(...args),
 }))
 
 const { default: BackupRestoreSection } = await import('../BackupRestoreSection.jsx')
@@ -103,11 +94,11 @@ function Harness({ user }) {
 const renderSection = (user = VAULT_USER) => render(<Harness user={user} />)
 
 afterEach(() => {
-  cleanup(); downloadUrl.mockReset(); restoreCredentialsFile.mockReset(); runBackupPasskeyCeremony.mockReset()
+  cleanup(); downloadUrl.mockReset()
   saveUrlToFile.mockReset(); trashBackupHistoryEntry.mockReset(); delete window.showSaveFilePicker
   restoreBackupFile.mockReset(); unlockVault.mockReset(); changeVaultPassphrase.mockReset()
   recipients = []
-  inspection = { kind: 'credentials', container: 'zip', encrypted: false }
+  inspection = { kind: 'data', container: 'zip', encrypted: false }
   backupStatus = NOTHING_LEFT_OUT
   databaseCheck = PASSED
   checksRun = 0
@@ -126,7 +117,6 @@ describe('the backup', () => {
     renderSection()
     await userEvent.click(await screen.findByRole('button', { name: 'Generate backup' }))
     await waitFor(() => expect(downloadUrl).toHaveBeenCalledWith('/api/import-export/backup'))
-    expect(screen.queryByText('Generate credentials backup')).toBeNull()
   })
 
   it('cannot be encrypted until there is a backup key', async () => {
@@ -351,75 +341,6 @@ describe('section order', () => {
     // Node.compareDocumentPosition: 4 === the argument follows this node in the document.
     expect(backup.compareDocumentPosition(restore) & 4).toBeTruthy()
     expect(restore.compareDocumentPosition(keys) & 4).toBeTruthy()
-  })
-})
-
-// A credentials backup whose credentials are not valid here as they stand has to be opened with one of the
-// secrets of the member who made it. The server says which the file carries and which this page can use;
-// the section offers exactly those, and sends back whichever one is used.
-describe('restoring a credentials backup that needs a secret', () => {
-  const FILE = new File(['{}'], 'luma_credentials.zip', { type: 'application/zip' })
-
-  function secretRequired(options) {
-    return Object.assign(new Error('This backup came from another install.'), {
-      status: 400,
-      detail: { code: 'backup_secret_required', message: 'This backup came from another install.', unlock_options: options },
-    })
-  }
-
-  async function chooseAndAttempt(user) {
-    await user.upload(screen.getByLabelText('Choose backup file to restore'), FILE)
-    await screen.findByText(/Data provider credentials, still encrypted/)
-    await user.click(screen.getByRole('button', { name: 'Restore credentials' }))
-    // The confirmation overlay's own button, which carries the same label.
-    const buttons = await screen.findAllByRole('button', { name: 'Restore credentials' })
-    await user.click(buttons[buttons.length - 1])
-  }
-
-  // Restore again once a secret is typed: the button, then the confirmation's.
-  async function chooseAgain(user) {
-    await user.click(screen.getByRole('button', { name: 'Restore credentials' }))
-    const buttons = await screen.findAllByRole('button', { name: 'Restore credentials' })
-    await user.click(buttons[buttons.length - 1])
-  }
-
-  it('offers the passphrase and the dated recovery code the file carries, and sends the one typed', async () => {
-    const user = userEvent.setup()
-    restoreCredentialsFile
-      .mockRejectedValueOnce(secretRequired({
-        passphrase: true, recovery_code: { issued_at: '2026-09-01T10:00:00Z' }, passkeys: [], rp_id: null,
-      }))
-      .mockResolvedValueOnce({ restored: 2 })
-    renderSection()
-    await chooseAndAttempt(user)
-
-    expect(await screen.findByPlaceholderText('Vault passphrase this backup was made with')).toBeTruthy()
-    const code = screen.getByPlaceholderText(/recovery code issued Sep 1, 2026/)
-    expect(screen.queryByText(/Restore with passkey/)).toBeNull()
-
-    await user.type(code, 'ABCD-EFGH')
-    await chooseAgain(user)
-    await waitFor(() => expect(restoreCredentialsFile).toHaveBeenLastCalledWith(FILE, { recovery_code: 'ABCD-EFGH' }))
-  })
-
-  it('restores with a passkey the server offered, in one press', async () => {
-    const user = userEvent.setup()
-    restoreCredentialsFile
-      .mockRejectedValueOnce(secretRequired({
-        passphrase: true, recovery_code: null, rp_id: 'luma.local',
-        passkeys: [{ credential_id: 'cred-1', prf_salt: 'c2FsdA==', label: 'Laptop' }],
-      }))
-      .mockResolvedValueOnce({ restored: 2 })
-    runBackupPasskeyCeremony.mockResolvedValueOnce({ ok: true, credentialId: 'cred-1', prfOutput: 'cHJm' })
-    renderSection()
-    await chooseAndAttempt(user)
-
-    await user.click(await screen.findByRole('button', { name: 'Restore with passkey “Laptop”' }))
-
-    expect(runBackupPasskeyCeremony).toHaveBeenCalledWith({ rpId: 'luma.local', credentialId: 'cred-1', prfSalt: 'c2FsdA==' })
-    await waitFor(() => expect(restoreCredentialsFile).toHaveBeenLastCalledWith(FILE, {
-      passkey_credential_id: 'cred-1', passkey_prf_output: 'cHJm',
-    }))
   })
 })
 

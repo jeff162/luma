@@ -15,14 +15,10 @@ the network cannot name itself local. The `Host` header is the wrong witness for
 because the client writes it and a proxy may rewrite it. A request whose client cannot be read as an
 address is treated as coming from the network.
 
-The permissible-HTTP rule: plain HTTP on a non-loopback bind is acceptable only when there is no
-perimeter to defeat — no sign-in protection (no login credential / session cookie to sniff) and no
-aggregator/vault configured (no live bank secret on the wire). Enabling sign-in or connecting a
-provider on a networked bind therefore implies HTTPS.
-
-Most of that rule is advice, because running plain HTTP on a network someone trusts is their decision.
-One part is enforced: `require_protected_link` and `require_protected_vault_link` refuse the operations
-that put a provider secret or a vault unlock secret on the wire. `docs/security-model.md` -> "Transport security" lists them, and what is left out and why.
+Running plain HTTP on a network someone trusts is their decision, so HTTPS is only recommended, once there is
+a sign-in to protect (`https_expected`). One part is enforced: `require_protected_link` and
+`require_protected_vault_link` refuse the operations that put a provider secret or a vault unlock secret on
+the wire. What is left out, and why, is in `docs/security-model.md` -> "Transport security".
 """
 
 import ipaddress

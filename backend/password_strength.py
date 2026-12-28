@@ -4,7 +4,7 @@
 """
 How hard a secret would be to guess: the one estimator behind both the vault passphrase floor
 (`services/crypto_service.py`) and the "Strong" sign-in password policy (`db/control_database.py`), so the
-app has a single meaning of strong (`docs/security-model.md` -> *Best practices*).
+app has a single meaning of strong (`docs/security-model.md` -> *Identity and the network perimeter*).
 
 zxcvbn scores 0-4 from its own dictionaries, offline. It catches what a length or character-class rule
 cannot — dictionary words, repeats, keyboard runs, substitutions — and a character-class rule, which NIST

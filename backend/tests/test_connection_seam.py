@@ -4,8 +4,7 @@ Provider-agnostic connection seam: the plaid_item -> connection cutover.
 Pins the three edges of the seam that must hold for a second provider to plug in:
   1. the migration backfill folds legacy plaid_item rows into provider='plaid' connections (idempotently);
   2. the adapter registry resolves a provider and normalizes its SDK dicts to provider-neutral keys;
-  3. the credentials backup exports/restores connections (new shape) and still accepts the legacy
-     plaid_items shape — all round-tripping the vault-encrypted credential.
+  3. a backup's credentials export and restore as connections, round-tripping the vault-encrypted credential.
 """
 
 from __future__ import annotations
@@ -771,27 +770,6 @@ class CredentialBackupTests(unittest.TestCase):
             client.post("/api/auth/vault/unlock", json={"passphrase": STRONG_PASSPHRASE})
             self.assertEqual(self._stored_token(client), "access-sandbox-xyz",
                              "the restored credential still decrypts to the original secret")
-
-    def test_restore_accepts_legacy_v1_plaid_items(self):
-        with api_client() as (client, _):
-            client.post("/api/auth/vault/set-passphrase", json={"passphrase": STRONG_PASSPHRASE})
-            # A pre-6a credentials export: version 1, plaid_items shape. The content hash is only verified
-            # when present, so a hand-built legacy payload without it restores (matching old exports that
-            # predate the hash field).
-            legacy = {"version": 1, "plaid_items": [{"item_id": "item-legacy", "access_token": "tok-legacy"}]}
-            restored = client.post("/api/import-export/restore/credentials", json={"data": legacy})
-            self.assertEqual(restored.status_code, 200, restored.text)
-            self.assertEqual(restored.json()["restored"], 1)
-            again = exported_credentials(client)
-            self.assertEqual(again["connections"][0]["provider"], "plaid")
-            self.assertEqual(self._stored_token(client, "item-legacy"), "tok-legacy",
-                             "a legacy plaintext payload is vaulted on the way in")
-            self.assertEqual(again["connections"][0]["external_id"], "item-legacy")
-            # Round-tripping a v1 file UPGRADES it: what was plaintext on the way in comes back out as
-            # ciphertext, so the legacy artifact is not reproduced.
-            self.assertEqual(again["connections"][0]["credential"], "")
-            self.assertTrue(again["connections"][0]["credential_enc"])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -218,8 +218,8 @@ def passkeys_elsewhere(part: dict, passkey_hosts: set[str]) -> dict | None:
     }
 
 
-def write_credentials(conn, connections, provider_configs, connection_secret, provider_secret) -> int:
-    """Make the stored credentials exactly the given set. `conn` is the data database, inside the caller's
+def write_credentials(conn, connections: list[dict], provider_configs: list[dict]) -> int:
+    """Make the stored credentials exactly the given set, copied as they were exported. `conn` is the data database, inside the caller's
     transaction.
 
     Credentials are written onto the connection rows rather than the rows being replaced: a row is shared
@@ -227,13 +227,10 @@ def write_credentials(conn, connections, provider_configs, connection_secret, pr
     `connection_account` cascades from it — so replacing it would erase every account mapping. A row is
     matched by id, then by provider handle; one the install never had is created. A connection the set does
     not hold keeps its row and loses its credential, flagged for reconnection, as a vault reset leaves one.
-
-    `connection_secret(c)` and `provider_secret(pc)` give the `(plaintext column, ciphertext column)` pair to
-    store for one incoming row, which is where a caller decides between copying and re-keying.
     """
     restored_ids: list[str] = []
     for c in connections:
-        credential, credential_enc = connection_secret(c)
+        credential, credential_enc = c.get("credential") or "", c.get("credential_enc")
         local = None
         if c.get("id"):
             local = conn.execute("SELECT id FROM connection WHERE id = ?", (c["id"],)).fetchone()
@@ -275,13 +272,13 @@ def write_credentials(conn, connections, provider_configs, connection_secret, pr
     )
     conn.execute("DELETE FROM provider_config")
     for pc in provider_configs:
-        secret, secret_enc = provider_secret(pc)
         conn.execute(
             """
             INSERT OR IGNORE INTO provider_config (provider, client_id, secret, secret_enc, env)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (pc["provider"], pc.get("client_id") or "", secret, secret_enc, pc.get("env") or "sandbox"),
+            (pc["provider"], pc.get("client_id") or "", pc.get("secret") or "", pc.get("secret_enc"),
+             pc.get("env") or "sandbox"),
         )
     return len(connections) + len(provider_configs)
 
@@ -306,11 +303,7 @@ def apply(part: dict, passkey_hosts: set[str]) -> dict:
     with get_db() as conn:
         if credentials is not None:
             restored = write_credentials(
-                conn,
-                [dict(c) for c in credentials.get("connections") or []],
-                [dict(pc) for pc in credentials.get("provider_configs") or []],
-                lambda c: (c.get("credential") or "", c.get("credential_enc")),
-                lambda pc: (pc.get("secret") or "", pc.get("secret_enc")),
+                conn, credentials.get("connections") or [], credentials.get("provider_configs") or [],
             )
         else:
             restored = 0

@@ -5,8 +5,7 @@
 
 This is authentication, and that is the whole difference from the vault's passkeys. A vault slot is
 self-verifying — a wrong PRF output fails at the AEAD tag exactly as a wrong passphrase does, so
-`crypto_service` deliberately verifies no assertion and stores no public keys (`architecture.md` →
-*Token vault & transport security*). Signing in has no such backstop: nothing downstream would notice a forged
+`crypto_service` deliberately verifies no assertion and stores no public keys. Signing in has no such backstop: nothing downstream would notice a forged
 assertion, so the signature is the only thing standing between a request and a session. Hence stored
 public keys, server-issued challenges, and real verification here.
 
@@ -80,7 +79,9 @@ def passkey_account_names(user: dict, purpose: str) -> tuple[str, str]:
     """The name and display name a passkey is registered under, which is what a device's passkey chooser
     and its saved-passkey list show. Every Luma install served on one host shares that host's passkey
     list, and both the vault and sign-in keep one per person, so a bare username leaves several identical
-    entries and no way to tell which one to pick or delete. `purpose` is "sign-in" or "vault"; the vault's
+    entries and no way to tell which one to pick or delete. The app's name is the server's `app_name()`, not
+    the interface's build-time name, so both kinds still name an installation renamed by `APP_NAME` alike.
+    `purpose` is "sign-in" or "vault"; the vault's
     params call this too, so the two always read as a pair."""
     username = user["username"]
     display = user.get("display_name") or username

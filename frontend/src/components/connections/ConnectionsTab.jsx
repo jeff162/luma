@@ -1700,7 +1700,7 @@ export default function ConnectionsTab({ onShowHistory }) {
         {disconnectTarget ? (() => {
           const label = providerLabel(disconnectTarget.provider)
           // Ending a connection at the provider is housekeeping, not a security step, so the choice is
-          // stated without a reason (`security-model.md` → *Revocation, in both directions*).
+          // stated without a reason (`security-model.md` → *Revocation*).
           const description = disconnectTarget.revokes
             ? `Revoke and remove ends this connection at ${label}. Remove from this install only leaves it in place. Accounts and transactions are kept.`
             : 'This removes the connection from this install. Accounts and transactions are kept.'

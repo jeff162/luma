@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // The credential-vault passphrase dialog — the surface `useVaultGate` asks the host to render for its
-// `mode` ('set' to mint the workspace vault, 'unlock' to open it for this session). Extracted from the
-// Connections tab when Backup / Restore became its second host: restoring an older standalone credentials
-// backup re-keys secrets under the workspace DEK, so it needs the same gate and the same prompt.
+// `mode` ('set' to mint the workspace vault, 'unlock' to open it for this session). Apart from
+// any one page because every surface that needs the vault open shows the same prompt.
 //
 // A third mode, 'change', rewraps the DEK under a new passphrase. It is not a gate mode — nothing awaits
 // it — but it asks for the same fields against the same floor, and a separate dialog would be the same
@@ -142,7 +141,7 @@ export function VaultPassphraseDialog({ mode, onSubmit, onClose, onUnlockedByPas
   //               their passphrase but held a passkey had no way to set a new one at all.
   //
   // This is the fix for a gap that made the feature nearly unreachable: the ceremony existed and worked,
-  // but every gated action — disconnect, sync, a credentials restore, and the 423 re-prompt that fires when
+  // but every gated action — disconnect, sync, and the 423 re-prompt that fires when
   // the server drops the key on its idle timeout — raises this dialog, which offered the passphrase and
   // nothing else. So a user who had set up a passkey specifically to stop typing their passphrase was
   // asked for it every time.

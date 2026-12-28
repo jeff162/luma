@@ -8,7 +8,7 @@ batch-history/undo/duplicate-report core lives together in `core`. Only the clea
 concerns are split out as leaf modules that depend on `core` (never the reverse):
 
 - `profiles` — saved data-source / import-profile CRUD
-- `backup`   — data/credentials backup + restore and CSV export
+- `backup`   — backup + restore and CSV export
 - `preview`  — the CSV preview entry point
 - `watch`    — watched import folders: the unattended scan and the settings behind it
 - `rule_suggestion_actions` — the transactional Generate Rules review actions and their undo

@@ -30,7 +30,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import HTTPException, Request, UploadFile
 
 from backend.db import control_database
-from backend.services import backup_history, database_health
+from backend.services import accounts_backup, backup_history, database_health
 from backend.db.control_database import auth_required
 from backend.time_utils import utcnow_iso
 from backend.db.database import SHARED_OWNER_ID, _seed_default_categories, get_db, get_db_instance_id, init_db, reset_current_db_path, set_current_db_path
@@ -42,7 +42,6 @@ from backend.routers.import_export.backup import (
     _RESTORE_NULLIFY,
     _RESTORE_REQUIRE,
     BACKUP_PAYLOAD_VERSION,
-    CredentialsRestoreRequest,
     BackupKeypairRequest,
     BackupRecipientCreate,
     BackupRecipientUpdate,
@@ -60,8 +59,6 @@ from backend.routers.import_export.backup import (
     inspect_backup_file,
     restore_backup,
     restore_backup_file,
-    restore_credentials,
-    restore_credentials_file,
     restore_backup_history_entry,
     restore_from_archive,
     trash_backup_history_entry,
@@ -1257,11 +1254,11 @@ class BackupArchiveTests(BackupFixtureTestCase):
                     "SELECT connection_id FROM import_batch WHERE id = 'sync-card'").fetchone()[0], "fixture-conn")
             husk = self._connection(db_path=fresh)
             self.assertEqual((husk["credential"], husk["credential_enc"]), ("", None),
-                             "no credential until the credentials backup is restored")
+                             "no credential until the accounts part is restored")
             self.assertEqual(husk["last_sync_outcome"], "ok")
             self.assertEqual(husk["reauth_required"], 1, "flagged, so the card does not read as healthy")
 
-            self._restore_credentials_file([{"id": "fixture-conn", "provider": "plaid",
+            self._restore_credentials([{"id": "fixture-conn", "provider": "plaid",
                                              "external_id": "item-fixture", "credential": "",
                                              "credential_enc": "sealed-token", "institution": "Fixture Bank"}])
             with get_db() as conn:
@@ -1273,18 +1270,14 @@ class BackupArchiveTests(BackupFixtureTestCase):
         self.assertEqual(row["credential_enc"], "sealed-token")
         self.assertEqual(row["last_synced_at"], "2026-04-15T08:00:00Z")
 
-    def _restore_credentials_file(self, connections):
-        """A credentials restore of an already-local file, so the rows go back verbatim with no vault work."""
-        payload = {"version": 5, "connections": connections, "provider_configs": [], "vault_slots": [{"format": 2}]}
-        request = SimpleNamespace(state=SimpleNamespace(user={"id": "u1"}))
-        with mock.patch("backend.routers.import_export.backup.crypto_service.exported_slots_hold_live_dek",
-                        return_value=True):
-            return restore_credentials(CredentialsRestoreRequest(data=payload), request)
+    def _restore_credentials(self, connections):
+        with get_db() as conn:
+            accounts_backup.write_credentials(conn, connections, [])
 
     def test_restoring_credentials_keeps_every_mapping_hanging_off_the_connection(self):
         self._seed_complete()
         with self._use_db_path():
-            self._restore_credentials_file([{"id": "fixture-conn", "provider": "plaid",
+            self._restore_credentials([{"id": "fixture-conn", "provider": "plaid",
                                              "external_id": "item-fixture", "credential": "",
                                              "credential_enc": "fresh-token", "institution": None}])
             with get_db() as conn:
@@ -1300,7 +1293,7 @@ class BackupArchiveTests(BackupFixtureTestCase):
         # part and the row is what a re-link lands on.
         self._seed_complete()
         with self._use_db_path():
-            self._restore_credentials_file([])
+            self._restore_credentials([])
         row = self._connection()
         self.assertEqual((row["credential"], row["credential_enc"], row["reauth_required"]), ("", None, 1))
         with self._use_db_path(), get_db() as conn:
@@ -1715,10 +1708,9 @@ class BackupArchiveTests(BackupFixtureTestCase):
         self.assertFalse(encrypted["credentials_included"])
 
 
-# --- Telling the two backups apart -----------------------------------------------------------------
+# --- Identifying a backup file ---------------------------------------------------------------------
 # The restore surface routes a file by what it *is*, so this is the seam that decides which flow the
-# user gets — and the one that used to answer "Unexpected backup file inside ZIP" when someone picked
-# their credentials file in the data restore.
+# user gets.
 
 
 class BackupIdentificationTests(BackupFixtureTestCase):
@@ -1733,8 +1725,15 @@ class BackupIdentificationTests(BackupFixtureTestCase):
         payload.update(overrides)
         return _zip_json_bytes(member, payload)
 
-    def test_a_credentials_backup_is_identified_as_one(self):
-        self.assertEqual(self._identify(self._credentials_file())["kind"], "credentials")
+    def test_an_old_credentials_only_backup_is_refused_by_name(self):
+        # No release wrote one, but the shape is still recognized, declared or not, so whoever holds one
+        # learns what it is instead of being told it is no backup at all.
+        undeclared = _zip_json_bytes("export.json", {"version": 4, "connections": [], "provider_configs": []})
+        for content in (self._credentials_file(), undeclared):
+            with self.assertRaises(HTTPException) as ctx:
+                self._identify(content)
+            self.assertEqual(ctx.exception.status_code, 400)
+            self.assertIn("credentials-only backup", ctx.exception.detail)
 
     def test_a_data_archive_is_identified_as_one(self):
         self._seed_complete()
@@ -1747,11 +1746,6 @@ class BackupIdentificationTests(BackupFixtureTestCase):
     def test_older_files_without_a_kind_are_identified_by_shape(self):
         # Every backup written before the declaration existed still has to land in the right flow, and
         # the member name is not what decides it — the payload's own sections are.
-        credentials = self._credentials_file(member="export.json")
-        payload = json.loads(zipfile.ZipFile(io.BytesIO(credentials)).read("export.json"))
-        payload.pop("kind")
-        self.assertEqual(self._identify(_zip_json_bytes("export.json", payload))["kind"], "credentials")
-
         self._seed_complete()
         with self._use_db_path():
             with get_db() as conn:
@@ -1766,7 +1760,7 @@ class BackupIdentificationTests(BackupFixtureTestCase):
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertIn("does not look like", ctx.exception.detail)
 
-    def test_the_wrong_backup_in_the_data_restore_names_what_it_is(self):
+    def test_restoring_a_credentials_only_backup_is_refused_by_name(self):
         with self._use_db_path():
             with self.assertRaises(HTTPException) as ctx:
                 asyncio.new_event_loop().run_until_complete(restore_backup_file(
@@ -1774,19 +1768,7 @@ class BackupIdentificationTests(BackupFixtureTestCase):
                     file=self._upload(self._credentials_file(), "luma_credentials.zip"),
                     private_key_file=None, private_key_passphrase=None, force=False))
         self.assertEqual(ctx.exception.status_code, 400)
-        self.assertEqual(ctx.exception.detail, "This is a credentials backup, not a data or full backup.")
-
-    def test_the_wrong_backup_in_the_credentials_restore_names_what_it_is(self):
-        self._seed_complete()
-        with self._use_db_path():
-            with get_db() as conn:
-                buf = io.BytesIO()
-                write_backup_archive(conn, buf)
-            with self.assertRaises(HTTPException) as ctx:
-                asyncio.new_event_loop().run_until_complete(restore_credentials_file(
-                    request=None, file=self._upload(buf.getvalue(), "luma_backup.zip"), passphrase=None))
-        self.assertEqual(ctx.exception.status_code, 400)
-        self.assertEqual(ctx.exception.detail, "This is a data backup, not a credentials backup.")
+        self.assertIn("credentials-only backup", ctx.exception.detail)
 
     def test_restore_endpoint_is_bound_to_the_restore_handler(self):
         # The decorator for POST /restore once sat on the wipe helper directly above the handler, which

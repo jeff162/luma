@@ -2164,8 +2164,6 @@ The rest is here:
   one and gives nothing away. It also records what else opens that file and which vault key it is under, for the
   vault reset. While the backup's history row is in the trash the row is skipped, since that is how the user
   reports a backup that was never saved.
-- **A standalone credentials backup is an older file, no longer written.** It has no people in it, so its slots are
-  never adopted: its credentials go into the vault already here.
 
 ### Backup keys
 

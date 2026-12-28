@@ -46,8 +46,8 @@ statement requests, and a `scan` for servers whose OFX version and quirks are un
 ## Settle the disclosure first
 
 Every provider credential is already protected as though it carried full account and identity access
-([`../security-model.md`](../security-model.md) → *Why provider credentials are the only things
-encrypted*), so storage does not change. What changes is what the user must be told:
+([`../security-model.md`](../security-model.md) → *What the vault
+encrypts*), so storage does not change. What changes is what the user must be told:
 
 - **The credential is the bank login.** Not a scoped read-only token, but the username and password for
   full web banking. Some institutions issue a separate Direct Connect PIN; many do not.
@@ -85,5 +85,5 @@ left is a `ProviderAdapter` over `ofxtools`, normalizing to the contract in
 
 - [`import-input-formats.md`](import-input-formats.md) — OFX / QFX / QBO **file** import, a separate and
   much cheaper track with no credential custody (`ofxtools` is a parser candidate there too).
-- [`../security-model.md`](../security-model.md) → *Revocation, in both directions* — the disclosure this
+- [`../security-model.md`](../security-model.md) → *Revocation* — the disclosure this
   owes.
