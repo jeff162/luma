@@ -5346,7 +5346,7 @@ def _rejudge_context(conn, batch, entries: list[dict], pending_batch_ids: list[s
     return context, _held_row_label
 
 
-def rejudge_orphaned_rejections(conn) -> list[int]:
+def rejudge_orphaned_rejections(conn, removed_txn_ids=()) -> list[int]:
     """Judge again every held rejection whose verdict rests on an import that is gone
     (`orphaned_rejections`), as a fresh import of its file would judge it against today's ledger, and act
     on the answer. The user made no decision here, so none is asked for: a rejection is a judgement
@@ -5359,17 +5359,19 @@ def rejudge_orphaned_rejections(conn) -> list[int]:
       funding legs are paired as a fresh import pairs them.
 
     Run wherever an import's rows leave the ledger (Undo, a re-import replacing a file, a connection's
-    Remove synced transactions), inside that operation's transaction, and once as the app-load catch-up
+    Remove synced transactions, an account deleted with its transactions), inside that operation's transaction, and once as the app-load catch-up
     (`DUPLICATE_DETECTION_VERSION`). Files are taken oldest first, each against a context built after the
     previous file's rows came in and without the coverage claims of the files still to come, which do not
     hold until their own rows are dealt with: two such files would otherwise each keep the other's row out.
+    A row whose own account has been removed stays held, since there is nowhere to put it.
     An enrichment the row no longer stands behind (it is being
     imported, or now names a different match) is reversed.
 
     The rows it imports are owed the checks a fresh import's are (`ingest_followups`): held back until now,
     they have had none of them. Returns those debts, for `finish_restored_rejections` once the caller has committed."""
     owed: list[int] = []
-    orphaned = orphaned_rejections(conn)
+    orphaned = orphaned_rejections(conn, removed_txn_ids)
+    live_accounts = {r["id"] for r in conn.execute("SELECT id FROM account")}
     for position, (batch_id, row_numbers) in enumerate(orphaned):
         batch = conn.execute(
             "SELECT id, profile_id, connection_id, config_snapshot FROM import_batch WHERE id = ?", (batch_id,),
@@ -5380,7 +5382,7 @@ def rejudge_orphaned_rejections(conn) -> list[int]:
             entry for entry in all_entries
             if int(entry.get("row") or 0) in wanted
             and isinstance(entry.get("txn_payload"), dict)
-            and entry["txn_payload"].get("account_id")
+            and entry["txn_payload"].get("account_id") in live_accounts
             and entry["txn_payload"].get("date")
             and entry["txn_payload"].get("amount") is not None
         ]
@@ -6045,6 +6047,26 @@ def update_batch_imported_category_usage(batch_id: str, body: BatchImportedCateg
     )
 
 
+def restore_confirmed_duplicates_of(conn, txn_ids: list[str]) -> list[str]:
+    """Bring back the rows trashed as confirmed duplicates of rows about to be deleted, while those rows are
+    still there to be named. Returns the ids restored. Run by whatever deletes transactions without judging
+    them: `undo_batches`, which has the reasoning, and deleting an account with its transactions."""
+    twin_ids = [row["id"] for row in conn.execute(
+        """
+        SELECT id FROM txn
+        WHERE  rejection_reason = 'duplicate_confirmed'
+          AND  suspect_duplicate_of IN (SELECT value FROM json_each(?))
+        """,
+        (json.dumps(txn_ids),),
+    ).fetchall()]
+    conn.executemany(
+        "UPDATE txn SET rejection_reason = NULL, dedupe_resolved_by = NULL, suspect_duplicate_of = NULL WHERE id = ?",
+        [(i,) for i in twin_ids],
+    )
+    restore_txns(conn, twin_ids)
+    return twin_ids
+
+
 def undo_batches(conn, batch_ids) -> dict:
     """Reverse the ledger effect of one or more import batches: delete the transactions they imported and
     the per-batch dedupe state they left behind, and undo everything those rows did to rows *outside* the
@@ -6085,29 +6107,15 @@ def undo_batches(conn, batch_ids) -> dict:
         reverse_batch_refund_links(conn, batch_id)
         marketplaces.reverse_batch_links(conn, batch_id)
 
-    twin_ids = [row["id"] for row in conn.execute(
-        f"""
-        SELECT id FROM txn
-        WHERE  rejection_reason = 'duplicate_confirmed'
-          AND  suspect_duplicate_of IN (
-                   SELECT id FROM txn WHERE import_batch_id IN ({placeholders})
-               )
-        """,
-        ids,
-    ).fetchall()]
-    conn.executemany(
-        "UPDATE txn SET rejection_reason = NULL, dedupe_resolved_by = NULL, suspect_duplicate_of = NULL WHERE id = ?",
-        [(i,) for i in twin_ids],
-    )
-    restore_txns(conn, twin_ids)
+    batch_row_ids = [
+        row["id"] for row in conn.execute(f"SELECT id FROM txn WHERE import_batch_id IN ({placeholders})", ids)
+    ]
+    twin_ids = restore_confirmed_duplicates_of(conn, batch_row_ids)
 
     # The balances a file stated go with it; the batch row itself may stay as a tombstone, so its cascade
     # cannot be relied on to take them.
     conn.execute(f"DELETE FROM account_balance WHERE import_batch_id IN ({placeholders})", ids)
 
-    batch_row_ids = [
-        row["id"] for row in conn.execute(f"SELECT id FROM txn WHERE import_batch_id IN ({placeholders})", ids)
-    ]
     release_rule_suggestion_rows(conn, batch_row_ids)
     # Owed while the rows still exist, since a payee is read off the row.
     owe_recurring_rescan(conn, batch_row_ids)

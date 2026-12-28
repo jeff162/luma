@@ -23,12 +23,14 @@ from typing import Optional
 from backend.db.database import compact_if_worthwhile, get_db
 from backend.routers.accounts import resolve_default_owner_id
 from backend.routers.sync import SYNC_SOURCE_KIND
+from backend.services.account_settings_followups import settle_account_change
 from backend.services.connection_dedupe import rescan_connection_duplicates
 from backend.services.documents import reclaim_unreferenced_files
 from backend.services.recurring_detection import settle_owed_rescans
 from backend.services.connection_names import connection_display_name, normalize_nickname
 from backend.services.connection_mapping import (
     MAPPING_MODES,
+    MappingRefused,
     SharedAccountClaim,
     apply_account_mapping,
     captured_field_keys,
@@ -192,10 +194,13 @@ def set_connection_account_map(connection_id: str, body: AccountMappingRequest):
             # One local account takes one provider account; with two newly pointed at it there is no telling
             # which replaces the other, so the user is asked to choose rather than one being picked.
             raise HTTPException(status_code=409, detail=f"{exc}. Map one, save, then the other.") from exc
+        except MappingRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         rescan = rescan_connection_duplicates(conn, connection) if result["changed"] else None
         awaiting_history = _accounts_awaiting_history(conn, connection_id)
         accounts = list_connection_accounts(conn, connection_id)
         remaining = unmapped_count(conn, connection_id)
+    settle_account_change(result.pop("to_settle"))
     settle_owed_rescans()
 
     # `awaiting_history` names accounts with no history yet, so the caller knows a pull is worth running

@@ -142,6 +142,16 @@ class NeedsReviewTests(unittest.TestCase):
         self.assertEqual(self._needs_review(imported), 0)
         self.assertEqual(self._flagged_ids(), [])
 
+    def test_a_category_edit_leaves_the_note(self):
+        imported = self._import_txn()
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE txn SET notes = 'split with Sam' WHERE id = ?", (imported,))
+        with self._use_db_path():
+            override_category(imported, CategoryOverride(category_id=self.leaf))
+        with self._use_db_path(), get_db() as conn:
+            row = conn.execute("SELECT category_id, notes FROM txn WHERE id = ?", (imported,)).fetchone()
+        self.assertEqual((row["category_id"], row["notes"]), (self.leaf, "split with Sam"))
+
     def test_bulk_mark_reviewed_clears_flag(self):
         imported = self._import_txn()
         with self._use_db_path():

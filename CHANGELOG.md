@@ -28,6 +28,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Changing a transaction's category no longer erases its note. Notes already lost this way cannot be recovered.
+- **Refresh accounts** no longer puts a detached account back in the group it was mapped to, or hides the whole
+  group after one of its accounts was made the primary.
+- Grouping an existing account from a connection's account mapping follows the same rules as merging it on the
+  Accounts page. It could put an account in a group of another type or owner, or a group inside a group.
+- Deleting an account with its transactions brings back transactions on other accounts that had been left out or
+  removed as duplicates of the deleted ones.
+- Emptying the Trash no longer lets a duplicate of a deleted transaction be imported later. It could when the
+  Trash held the last transaction of a sync.
+- Choosing a new account for one that a connection's mapping had grouped takes it out of the group.
+- Merging or detaching a wallet account pairs its transactions with their bank and card charges straight away.
 - A vault that locks partway through connecting a bank, adding a passkey, replacing the vault key or
   replacing connection credentials asks to be unlocked and then finishes, rather than having to start over.
 - A sync that fails partway no longer leaves behind transactions the provider had removed, or part of a page of

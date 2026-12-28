@@ -17,8 +17,11 @@ from pathlib import Path
 from fastapi import UploadFile
 
 from backend.db.database import SHARED_OWNER_ID, get_db, init_db, reset_current_db_path, set_current_db_path
-from backend.routers.accounts import rescan_duplicates_for_detection_change
+from backend.routers.accounts import delete_account, rescan_duplicates_for_detection_change
 from backend.routers.import_export import run_import, undo_batch
+from backend.routers.import_export.core import rejudge_orphaned_rejections
+from backend.routers.sync import SYNC_SOURCE_KIND
+from backend.routers.transactions import empty_transaction_trash
 
 # CORNER DELI on the 3rd is inside the covered range the file claims: the last date it carries, the 20th,
 # opens the trailing window the default leaves uncovered, and the 3rd is the last date before it.
@@ -191,6 +194,93 @@ class RejudgeOrphanedRejectionsTests(unittest.IsolatedAsyncioTestCase):
             suspects = [r["amount"] for r in conn.execute(
                 "SELECT amount FROM data_problem_txn WHERE role = 'suspect'")]
         self.assertEqual([abs(amount) for amount in suspects], [14.0])
+
+    async def _group_member_with_the_deli_charge(self) -> str:
+        member_id = str(uuid.uuid4())
+        with self._use_db_path(), get_db() as conn:
+            conn.execute(
+                """INSERT INTO account
+                       (id, external_account_id, provider, name, display_name, type, owner_id, parent_account_id)
+                   VALUES (?, ?, 'fixture_import', 'Old Checking', 'Everyday Checking', 'depository', ?, ?)""",
+                (member_id, f"test_{member_id}", SHARED_OWNER_ID, self.account_id),
+            )
+        await self._import("old.csv", AGGREGATOR_EXPORT, account_id=member_id)
+        return member_id
+
+    async def _refused_against(self) -> str:
+        """A file for a new account of the group, whose one row the group already holds."""
+        batch_id = await self._import(
+            "mine.csv", "Account,Date,Description,Amount\nNew,2025-11-03,CORNER DELI,-14.50\n",
+            account_id=None,
+            column_map={"date": "Date", "description": "Description", "amount": "Amount", "account": "Account"},
+            new_accounts=[{"csv_value": "New", "name": "New Checking", "type": "depository",
+                           "group_with_account_id": self.account_id}])
+        self.assertEqual(len(self._held(batch_id)), 1)
+        return batch_id
+
+    async def test_deleting_an_account_imports_what_was_refused_against_it(self):
+        member_id = await self._group_member_with_the_deli_charge()
+        mine = await self._refused_against()
+
+        with self._use_db_path():
+            delete_account(member_id, transactions="delete")
+
+        self.assertEqual(self._deli_rows(), [("CORNER DELI", mine)])
+        self.assertEqual(self._held(mine), [])
+
+    async def test_deleting_an_account_restores_what_was_removed_as_its_duplicate(self):
+        member_id = await self._group_member_with_the_deli_charge()
+        mine = await self._import("mine.csv", "Date,Description,Amount\n2025-11-03,CORNER DELI,-14.50\n")
+        self.assertNotIn(("CORNER DELI", mine), self._deli_rows())
+
+        with self._use_db_path():
+            delete_account(member_id, transactions="delete")
+
+        self.assertEqual(self._deli_rows(), [("CORNER DELI", mine)])
+
+    async def test_deleting_an_account_does_not_bring_back_a_charge_the_user_had_trashed(self):
+        member_id = await self._group_member_with_the_deli_charge()
+        mine = await self._refused_against()
+        with self._use_db_path(), get_db() as conn:
+            conn.execute("UPDATE txn SET trashed_at = datetime('now') WHERE account_id = ?", (member_id,))
+
+        with self._use_db_path():
+            delete_account(member_id, transactions="delete")
+
+        self.assertEqual(self._deli_rows(), [])
+        self.assertEqual(len(self._held(mine)), 1)
+
+    async def test_emptying_the_trash_of_a_sync_s_last_row_does_not_bring_its_duplicate_back(self):
+        # Unlike a file's, a sync's card goes with its last row, by the Trash or with the account.
+        for remove in ("trash", "account"):
+            with self.subTest(remove):
+                self.setUp()
+                member_id = await self._group_member_with_the_deli_charge()
+                mine = await self._refused_against()
+                with self._use_db_path(), get_db() as conn:
+                    conn.execute("UPDATE import_batch SET source_kind = ? WHERE filename = 'old.csv'", (SYNC_SOURCE_KIND,))
+                    conn.execute("UPDATE txn SET trashed_at = datetime('now') WHERE account_id = ?", (member_id,))
+                with self._use_db_path():
+                    if remove == "trash":
+                        empty_transaction_trash(scope="all", older_than="all")
+                    else:
+                        delete_account(member_id, transactions="delete")
+                    with get_db() as conn:
+                        self.assertIsNone(conn.execute(
+                            "SELECT 1 FROM import_batch WHERE filename = 'old.csv'").fetchone())
+                        rejudge_orphaned_rejections(conn)
+                self.assertEqual(self._deli_rows(), [])
+                self.assertEqual(len(self._held(mine)), 1)
+
+    async def test_a_refused_row_of_the_deleted_account_itself_stays_out(self):
+        await self._import("aggregator.csv", AGGREGATOR_EXPORT)
+        bank = await self._import("bank.csv", BANK_EXPORT)
+        self.assertEqual(len(self._held(bank)), 1)
+
+        with self._use_db_path():
+            delete_account(self.account_id, transactions="delete")
+
+        self.assertEqual(self._deli_rows(), [])
 
     async def test_a_purged_match_does_not_bring_its_duplicate_back(self):
         # The aggregator is still imported; the user deleted its deli row outright. That is a decision

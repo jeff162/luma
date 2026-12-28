@@ -10,8 +10,9 @@ reads account type, owner and wallet match text). A later edit to those settings
 ingest will revisit the rows. Every write that changes an account's type, owner or match text calls `settle_account_change` once it has
 committed, and every stored result that reads those settings is brought up to date here — so a new one is
 added in this one place rather than at each settings write. A result worked out when read (account groups,
-the owner lens) needs nothing here. Merging or detaching an account calls it too when the account's group
-owner changes, since a row's owner is its group's (`docs/data-model.md` → *Owners*).
+the owner lens) needs nothing here. Merging or detaching an account calls it too for the accounts whose rows
+now answer to different settings (`accounts_with_changed_settings`), since a row's owner and match text are
+its group's (`docs/data-model.md` → *Owners*, *Type*).
 
 **Wallet pairing runs first**, so a pairing the change releases has its row's category restored before the
 rules see it, and a pairing the change makes has its bank row excluded before the rules would recategorize
@@ -27,13 +28,34 @@ so a failure is logged rather than reported as the change failing.
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Iterable
 
 from backend.app_logging import log_error
 from backend.db.database import get_db
+from backend.services.account_groups import group_owner_sql
 from backend.services.categorizer import recategorize_all
+from backend.services.wallet_accounts import match_text_sql
 from backend.services.wallet_pairs import pair_wallet_rows
 from backend.services.recurring_detection import owe_full_recurring_scan, settle_owed_rescans
+
+
+def applied_settings(conn: sqlite3.Connection, account_ids: Iterable[str]) -> dict[str, tuple]:
+    """The settings the rows of each account answer to now, some of them its group's rather than its own."""
+    ids = list(dict.fromkeys(account_ids))
+    return {r["id"]: tuple(r)[1:] for r in conn.execute(
+        f"""SELECT a.id, COALESCE(p.type, a.type), {group_owner_sql('a.id')}, {match_text_sql('a', 'p')}
+            FROM   account a LEFT JOIN account p ON p.id = a.parent_account_id
+            WHERE  a.id IN ({",".join("?" * len(ids))})""",
+        ids,
+    )}
+
+
+def accounts_with_changed_settings(conn: sqlite3.Connection, before: dict[str, tuple]) -> list[str]:
+    """The accounts whose rows answer to different settings than when `before` was read, for
+    `settle_account_change` once the regrouping that changed them has committed."""
+    after = applied_settings(conn, before)
+    return [account_id for account_id in before if after.get(account_id) != before[account_id]]
 
 
 def settle_account_change(account_ids: Iterable[str]) -> None:

@@ -42,7 +42,9 @@ _HOLD_FLOOR_SECONDS = 1.0
 _BLOCK_FLOOR_SECONDS = 3.0
 _REQUEST_FLOOR_SECONDS = 1.0
 
-# What takes the write lock. `BEGIN` is absent: sqlite3 defers it to the first real write.
+# What a hold is counted from. The lock is taken by the `BEGIN IMMEDIATE` that Python issues itself just before
+# the first of these (`get_db`), which never reaches this trace. `BEGIN` is absent, so in a block that writes its
+# own `BEGIN IMMEDIATE` the reads before the first write are not counted.
 _WRITE_VERBS = ("INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP", "ALTER")
 
 

@@ -18,7 +18,7 @@ Account records serve two related lifecycle models.
 Attach / detach also coordinates with dedupe state — see
 `backend/services/duplicate_detection.py`:
 - attach declares two accounts as the same physical account, so it drops any prior
-  "these accounts are distinct" assertion (`clear_account_pair_distinct_for_merge`) and
+  "these accounts are distinct" assertion (`services/account_merge.py`) and
   promotes pre-existing cross-account soft-flags between the merged accounts to confirmed
   duplicates (`promote_in_group_suspects_to_confirmed`, tagged `dedupe_resolved_by='auto_merge'`).
 - detach reverses the merge promotion: rows on the detaching account that were tagged
@@ -41,7 +41,6 @@ from backend.services.connection_mapping import (
 )
 from backend.services.duplicate_detection import (
     account_skipped_duplicate_summary,
-    clear_account_pair_distinct_for_merge,
     forget_account_pair_distinct,
     forget_suspect_pair_distinct,
     list_suspect_pair_distinct,
@@ -51,7 +50,6 @@ from backend.services.duplicate_detection import (
     list_distinct_account_pairs,
     promote_in_group_suspects_to_confirmed,
     record_account_pair_distinct,
-    restore_auto_merged_after_detach,
     scan_scope_for_cross_account_duplicates,
 )
 from backend.services.account_references import (
@@ -64,7 +62,7 @@ from backend.services.account_balances import (
     current_balances, delete_manual_balance, manual_balances, record_manual_balance,
 )
 from backend.services.account_groups import (
-    effective_account_id, group_account_ids, group_owner_sql, make_root, set_account_parent,
+    effective_account_id, group_account_ids, make_root,
 )
 from backend.services.balance_totals import (
     HISTORY_FLAG_KIND, account_history_flag, any_balance_stated, balance_totals_by_day, balance_totals_by_month,
@@ -75,9 +73,10 @@ from backend.services.balance_reconciliation import (
 )
 from backend.services.closed_accounts import CLOSED_BALANCE_KIND, closed_balance_flags, closed_balance_key
 from backend.services.signal_dismissals import dismiss as dismiss_signal
-from backend.services.group_root_change import move_group_root, move_series_keys
+from backend.services.group_root_change import move_group_root
 from backend.services.documents import reclaim_unreferenced_files, return_documents_to_stored
 from backend.services.import_batch_totals import delete_transactions
+from backend.services.account_merge import detach_from_group, group_member_ids, merge_into_group, merge_refusal
 from backend.services.account_settings_followups import settle_account_change
 from backend.services.wallet_accounts import (
     MatchTextError,
@@ -246,13 +245,6 @@ def _get_child_count(conn, account_id: str) -> int:
     ).fetchone()[0]
 
 
-def _group_owner(conn, account_id: str) -> Optional[str]:
-    """The owner of the account's group, which owns its rows."""
-    row = conn.execute(f"SELECT {group_owner_sql('a.id')} AS owner_id FROM account a WHERE a.id = ?",
-                       (account_id,)).fetchone()
-    return row["owner_id"] if row else None
-
-
 def _assert_owner_exists(conn, owner_id: Optional[str]) -> Optional[str]:
     owner_val = owner_id.strip() if owner_id else None
     if not owner_val:
@@ -272,19 +264,6 @@ def _set_root_display_name(conn, account_id: str, display_name: str):
         "UPDATE account SET display_name = ? WHERE parent_account_id = ?",
         (display_name, account_id),
     )
-
-
-def _list_group_member_ids(conn, account_id: str) -> list[str]:
-    rows = conn.execute(
-        """
-        SELECT id
-        FROM account
-        WHERE id = ? OR parent_account_id = ?
-        ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, id
-        """,
-        (account_id, account_id, account_id),
-    ).fetchall()
-    return [row["id"] for row in rows]
 
 
 def _delete_account_and_import_history(conn, source_account_id: str):
@@ -861,62 +840,23 @@ def forget_distinct_account_pair(account_id_a: str, account_id_b: str):
 @router.post("/{account_id}/attach")
 def attach_account(account_id: str, body: AccountAttachRequest):
     with get_db() as conn:
-        account = _get_account_row(conn, account_id)
-        parent = _get_account_row(conn, body.parent_account_id)
-        if not account or not parent:
+        if not _get_account_row(conn, account_id) or not _get_account_row(conn, body.parent_account_id):
             raise HTTPException(status_code=404, detail="Account not found")
-        if account["trashed_at"] or parent["trashed_at"]:
-            raise HTTPException(status_code=400, detail="Restore trashed accounts before regrouping them")
-        if account["id"] == parent["id"]:
-            raise HTTPException(status_code=400, detail="An account cannot be merged into itself")
-        if parent["parent_account_id"]:
-            raise HTTPException(status_code=400, detail="Only top-level accounts can accept merged children")
-
-        # Owners are compatible if they match exactly, or if either account belongs to the shared owner.
-        source_owner = (account["owner_id"] or "").strip()
-        parent_owner = (parent["owner_id"] or "").strip()
-        owners_compatible = (
-            source_owner == parent_owner
-            or source_owner == SHARED_OWNER_ID
-            or parent_owner == SHARED_OWNER_ID
-        )
-        if not owners_compatible:
-            raise HTTPException(status_code=400, detail="Only accounts with the same owner can be merged")
-        if _normalize_match_value(account["type"]) != _normalize_match_value(parent["type"]):
-            raise HTTPException(status_code=400, detail="Only accounts with the same type can be merged")
-
-        group_member_ids = _list_group_member_ids(conn, account["id"])
-        if parent["id"] in group_member_ids:
-            raise HTTPException(status_code=400, detail="An account group cannot be merged into itself")
-
-        target_display_name = parent["display_name"] or parent["name"]
-        owner_before = _group_owner(conn, account["id"])
-        set_account_parent(conn, group_member_ids, parent["id"])
-        # A whole group merged in takes the target's root, and its series keys go with it. A member moved out
-        # of another group takes none: they stay with the group it left (`services/group_root_change.py`).
-        if not account["parent_account_id"]:
-            move_series_keys(conn, account["id"], parent["id"])
-        conn.executemany(
-            "UPDATE account SET display_name = ? WHERE id = ?",
-            [(target_display_name, member_id) for member_id in group_member_ids],
-        )
-        # On merge we have three responsibilities:
+        refusal = merge_refusal(conn, account_id, body.parent_account_id)
+        if refusal:
+            raise HTTPException(status_code=400, detail=refusal)
+        affected_ids = [*group_member_ids(conn, account_id), body.parent_account_id]
+        to_settle = merge_into_group(conn, account_id, body.parent_account_id)
+        # The merge is the user's statement that the two are one physical account, so:
         #   1. Fresh-scan the newly-unified group for cross-account duplicates that were never compared at
         #      import time (existing-vs-existing) — e.g. a pre-existing synced row that ran no detection.
         #      This soft-flags them so step 2 can graduate them alongside any pre-existing soft-flags.
         #   2. Promote any in-group soft-flag (fresh or pre-existing) whose two sides now share an effective
-        #      root to a confirmed duplicate. The merge is the user's assertion that the two accounts are the
-        #      same physical account; a same (date, amount, payee) match across them is the same case that
-        #      exact_hash_linked_group would have hard-rejected at import time.
-        #   3. Delete any `account_pair_distinct` rows between the merging accounts. The user may have
-        #      previously asserted these accounts were distinct; the merge contradicts that, so it wins.
-        affected_ids = group_member_ids + [parent["id"]]
+        #      root to a confirmed duplicate. A same (date, amount, payee) match across them is the same case
+        #      that exact_hash_linked_group would have hard-rejected at import time.
         scan_scope_for_cross_account_duplicates(conn, affected_ids)
         promote_in_group_suspects_to_confirmed(conn, affected_ids)
-        clear_account_pair_distinct_for_merge(conn, affected_ids)
-    # The moved rows now belong to the target group's owner, which a shared group can make a different one.
-    if owner_before != parent["owner_id"]:
-        settle_account_change(group_member_ids)
+    settle_account_change(to_settle)
     settle_owed_rescans()
     return {"ok": True}
 
@@ -940,25 +880,8 @@ def detach_account(account_id: str):
         account = _get_account_row(conn, account_id)
         if not account:
             raise HTTPException(status_code=404, detail="Account not found")
-        # Capture the remaining-group accounts BEFORE clearing parent_account_id, so we know
-        # which canonicals the auto-promoted rows on the detaching account were promoted
-        # against. Group = parent + all of parent's children except the one being detached.
-        remaining_group_ids: list[str] = []
-        parent_id = account["parent_account_id"]
-        if parent_id:
-            remaining_group_ids.append(parent_id)
-            sibling_rows = conn.execute(
-                "SELECT id FROM account WHERE parent_account_id = ? AND id != ?",
-                (parent_id, account_id),
-            ).fetchall()
-            remaining_group_ids.extend(str(row["id"]) for row in sibling_rows)
-        owner_before = _group_owner(conn, account_id)
-        set_account_parent(conn, [account_id], None)
-        conn.execute("UPDATE account SET display_name = name, trashed_at = NULL WHERE id = ?", (account_id,))
-        restored = restore_auto_merged_after_detach(conn, account_id, remaining_group_ids)
-    # Out of the group its rows are its own owner's again.
-    if owner_before != account["owner_id"]:
-        settle_account_change([account_id])
+        to_settle, restored = detach_from_group(conn, account_id)
+    settle_account_change(to_settle)
     settle_owed_rescans()
     return {"ok": True, "restored_count": restored}
 
@@ -1010,6 +933,11 @@ def delete_account(account_id: str, transactions: Optional[str] = None,
     accident is prevented at the point of action instead — removal lives behind the row's ⋯ menu, not a
     one-press ×.
     """
+    # Lazy, as elsewhere for this module, which pulls in many services.
+    from backend.routers.import_export.core import (
+        finish_restored_rejections, rejudge_orphaned_rejections, restore_confirmed_duplicates_of,
+    )
+
     with get_db() as conn:
         acc = _get_account_row(conn, account_id)
         if not acc:
@@ -1055,8 +983,16 @@ def delete_account(account_id: str, transactions: Optional[str] = None,
                 raise HTTPException(status_code=400, detail="Target account is in the trash")
             _reassign_account_and_delete(conn, account_id, target_id)
         else:
+            # Rows of other accounts refused or removed as duplicates of these come back unless something else
+            # accounts for them. One already in the trash is left out: the user decided about that transaction,
+            # not about its account.
+            removed_ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM txn WHERE account_id = ? AND trashed_at IS NULL", (account_id,))]
+            restore_confirmed_duplicates_of(conn, removed_ids)
             _delete_account_and_import_history(conn, account_id)
+            restored = rejudge_orphaned_rejections(conn, removed_ids)
     if disposition == "delete":
+        finish_restored_rejections(restored)
         reclaim_unreferenced_files()
     settle_owed_rescans()
     if disposition == "reassign":

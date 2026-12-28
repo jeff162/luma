@@ -200,11 +200,27 @@ def set_account_parent(conn: sqlite3.Connection, account_ids: Iterable[str], par
     reads that twice: as a series' account scope, and as the test that a movement runs between two
     different accounts. Neither is confined to payees a scoped rescan could name, so a change to an
     account that holds transactions owes a full recurring scan, which the caller settles after commit.
+
+    Raises when the result would not be one level deep. Every scope is `COALESCE(parent_account_id, id)`, so an
+    account that is its own parent, or a member with members, drops out of the lists that start from the roots.
+
+    A connection's stored choice to group the account follows it (`_mapping_follows_group`).
     """
     ids = [i for i in dict.fromkeys(account_ids) if i]
     if not ids:
         return []
     placeholders = ",".join("?" * len(ids))
+    if parent_id is not None:
+        if parent_id in ids:
+            raise ValueError(f"account {parent_id} cannot be its own parent")
+        if conn.execute("SELECT 1 FROM account WHERE id = ? AND parent_account_id IS NOT NULL",
+                        (parent_id,)).fetchone():
+            raise ValueError(f"account {parent_id} is a group member and cannot have members")
+        if conn.execute(
+            f"SELECT 1 FROM account WHERE parent_account_id IN ({placeholders}) AND id NOT IN ({placeholders})",
+            [*ids, *ids],
+        ).fetchone():
+            raise ValueError("a group's root cannot become a member while its own members stay under it")
     changed = [
         r["id"] for r in conn.execute(
             f"SELECT id FROM account WHERE id IN ({placeholders}) AND parent_account_id IS NOT ?",
@@ -214,11 +230,24 @@ def set_account_parent(conn: sqlite3.Connection, account_ids: Iterable[str], par
     if not changed:
         return []
     conn.executemany("UPDATE account SET parent_account_id = ? WHERE id = ?", [(parent_id, i) for i in changed])
+    _mapping_follows_group(conn, changed, parent_id)
     placeholders = ",".join("?" * len(changed))
     if conn.execute(f"SELECT 1 FROM txn WHERE account_id IN ({placeholders}) LIMIT 1", changed).fetchone():
         from backend.services.recurring_detection import owe_full_recurring_scan  # lazy: it imports this module
         owe_full_recurring_scan(conn)
     return changed
+
+
+def _mapping_follows_group(conn: sqlite3.Connection, account_ids: list[str], parent_id: Optional[str]) -> None:
+    """Keep a connection's `group` choice true to where its account now is, whichever page moved it. The choice
+    is what rebuilds the account after a restore and what the mapping screen shows and saves again, so one left
+    naming a group the account has since left would put it back there."""
+    placeholders = ",".join("?" * len(account_ids))
+    conn.execute(
+        f"""UPDATE connection_account SET mapping_mode = ?, target_account_id = ?
+            WHERE  mapping_mode = 'group' AND account_id IN ({placeholders})""",
+        ["group" if parent_id else "new", parent_id, *account_ids],
+    )
 
 
 # The group's own settings. Each is read from the root, so a member's copy lies dormant until it is the root

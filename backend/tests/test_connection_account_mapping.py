@@ -16,10 +16,15 @@ import unittest
 from contextlib import contextmanager
 from pathlib import Path
 
+from fastapi import HTTPException
+
 from backend.db import control_database as cdb
 from backend.db import database
 from backend.routers import connections as connections_router
-from backend.routers.accounts import upsert_connection_accounts
+from backend.routers.accounts import (
+    AccountAttachRequest, attach_account, detach_account, list_accounts, make_primary, upsert_connection_accounts,
+)
+from backend.services.account_groups import set_account_parent
 from backend.services.connection_mapping import (
     MAPPING_MODES,
     SharedAccountClaim,
@@ -354,6 +359,152 @@ class ConnectionAccountMappingTests(_MappingFixture):
             result = self._apply(conn, {"ext-nope": {"mode": "new", "name": "Ghost"}})
             self.assertEqual(result["created"], [])
             self.assertEqual(conn.execute("SELECT COUNT(*) AS n FROM account").fetchone()["n"], 0)
+
+
+class GroupingAnExistingAccountTests(_MappingFixture):
+    """Grouping an account Luma already has is a merge, and a group choice is acted on once: applying the
+    stored mapping again leaves the account wherever the user has since put it."""
+
+    def _parents(self):
+        with database.get_db() as conn:
+            return {r["id"]: r["parent_account_id"] for r in conn.execute("SELECT id, parent_account_id FROM account")}
+
+    def _stored(self):
+        with database.get_db() as conn:
+            row = conn.execute("SELECT mapping_mode, target_account_id FROM connection_account"
+                               " WHERE external_account_id = 'ext-card'").fetchone()
+            return row["mapping_mode"], row["target_account_id"]
+
+    def _refresh(self):
+        with database.get_db() as conn:
+            upsert_connection_accounts(
+                conn, connection_id="conn-1", provider="plaid", institution="Northgate",
+                accounts=PROVIDER_ACCOUNTS, default_owner_id=self.owner_id,
+            )
+
+    def _save(self, mode, target=None):
+        return connections_router.set_connection_account_map("conn-1", connections_router.AccountMappingRequest(
+            mappings={"ext-card": {"mode": mode, "target_account_id": target}}))
+
+    def _created_in_a_group(self):
+        with database.get_db() as conn:
+            self._existing_account(conn, "acct-parent", "Northgate Voyager")
+            self._record(conn)
+            return self._apply(
+                conn, {"ext-card": {"mode": "group", "target_account_id": "acct-parent"}})["created"][0]
+
+    def _synced_account(self, **kw):
+        """`acct-own`, already fed by the connection, beside `acct-parent`."""
+        with database.get_db() as conn:
+            self._existing_account(conn, "acct-own", "CREDIT CARD", provider="plaid", **kw)
+            conn.execute("UPDATE account SET external_account_id = 'ext-card', connection_id = 'conn-1'"
+                         " WHERE id = 'acct-own'")
+            self._existing_account(conn, "acct-parent", "Northgate Voyager")
+            self._record(conn)
+
+    def test_a_refresh_leaves_a_detached_account_detached(self):
+        account = self._created_in_a_group()
+        detach_account(account)
+        self._refresh()
+        self.assertIsNone(self._parents()[account])
+        self.assertEqual(self._stored(), ("new", None))
+
+    def test_a_refresh_keeps_a_group_whose_primary_was_changed(self):
+        account = self._created_in_a_group()
+        make_primary(account)
+        self._refresh()
+        self.assertEqual(self._parents(), {account: None, "acct-parent": account})
+        self.assertEqual([a["id"] for a in list_accounts(include_children=False, include_trashed=False)], [account])
+
+    def test_a_choice_stored_before_the_account_moved_does_not_move_it_back(self):
+        # A ledger from before the stored choice followed the account still names the old group.
+        account = self._created_in_a_group()
+        make_primary(account)
+        with database.get_db() as conn:
+            conn.execute("UPDATE connection_account SET mapping_mode = 'group', target_account_id = 'acct-parent'"
+                         " WHERE external_account_id = 'ext-card'")
+        self._refresh()
+        self._save("group", "acct-parent")
+        self.assertEqual(self._parents(), {account: None, "acct-parent": account})
+
+    def test_a_detached_account_can_be_grouped_again(self):
+        account = self._created_in_a_group()
+        detach_account(account)
+        self._save("group", "acct-parent")
+        self.assertEqual(self._parents()[account], "acct-parent")
+
+    def test_choosing_an_account_of_its_own_instead_takes_it_out_of_the_group(self):
+        account = self._created_in_a_group()
+        with database.get_db() as conn:
+            # Removed by the group as a duplicate, which the detach reverses.
+            for txn_id, on in (("kept", "acct-parent"), ("copy", account)):
+                conn.execute("INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date)"
+                             " VALUES (?, ?, 20, 'Hardware Depot', 'HARDWARE DEPOT', '2026-05-01')", (txn_id, on))
+            conn.execute("UPDATE txn SET trashed_at = datetime('now'), rejection_reason = 'duplicate_confirmed',"
+                         " dedupe_resolved_by = 'auto_merge', suspect_duplicate_of = 'kept' WHERE id = 'copy'")
+        self._save("new")
+        self.assertIsNone(self._parents()[account])
+        with database.get_db() as conn:
+            self.assertIsNone(conn.execute("SELECT trashed_at FROM txn WHERE id = 'copy'").fetchone()[0])
+
+    def test_saving_the_mapping_leaves_a_merge_made_on_the_accounts_page(self):
+        self._synced_account()
+        self._save("new")
+        attach_account("acct-own", AccountAttachRequest(parent_account_id="acct-parent"))
+        self._save("new")
+        self.assertEqual(self._parents()["acct-own"], "acct-parent")
+
+    def test_grouping_an_account_with_members_brings_them_along(self):
+        self._synced_account()
+        with database.get_db() as conn:
+            self._existing_account(conn, "acct-member", "Old card")
+            set_account_parent(conn, ["acct-member"], "acct-own")
+        self._save("group", "acct-parent")
+        self.assertEqual(self._parents(),
+                         {"acct-own": "acct-parent", "acct-member": "acct-parent", "acct-parent": None})
+
+    def test_what_a_merge_refuses_is_refused_and_changes_nothing(self):
+        self._synced_account(type="depository")
+        before = self._parents(), self._stored()
+        for target in ("acct-parent", "acct-own"):    # another type; the account itself
+            with self.assertRaises(HTTPException) as refused:
+                self._save("group", target)
+            self.assertEqual(refused.exception.status_code, 400)
+            self.assertEqual((self._parents(), self._stored()), before)
+
+    def test_it_drops_a_distinct_accounts_answer(self):
+        from backend.services.duplicate_detection import record_account_pair_distinct
+        self._synced_account()
+        with database.get_db() as conn:
+            record_account_pair_distinct(conn, "acct-own", "acct-parent")
+        self._save("group", "acct-parent")
+        with database.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM account_pair_distinct").fetchone()[0], 0)
+
+    def test_joining_another_owner_s_group_applies_that_owner_s_rules(self):
+        self._synced_account()
+        with database.get_db() as conn:
+            conn.execute("INSERT INTO owner (id, name) VALUES ('sam', 'Sam')")
+            conn.execute("UPDATE account SET owner_id = 'sam' WHERE id = 'acct-own'")
+            conn.execute("UPDATE account SET owner_id = ? WHERE id = 'acct-parent'", (database.SHARED_OWNER_ID,))
+            conn.execute("INSERT INTO category (id, name) VALUES ('household', 'Household')")
+            conn.execute("INSERT INTO category (id, parent_id, name) VALUES ('supplies', 'household', 'Supplies')")
+            conn.execute("INSERT INTO category_rule (id, category_id, keyword, owner_id)"
+                         " VALUES ('r', 'supplies', 'hardware', ?)", (database.SHARED_OWNER_ID,))
+            conn.execute("INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date)"
+                         " VALUES ('t', 'acct-own', 20, 'Hardware Depot', 'HARDWARE DEPOT', '2026-05-01')")
+        self._save("group", "acct-parent")
+        with database.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT category_id FROM txn").fetchone()["category_id"], "supplies")
+
+    def test_groups_are_kept_one_level_deep(self):
+        with database.get_db() as conn:
+            for account_id in ("a", "b", "c"):
+                self._existing_account(conn, account_id, account_id)
+            set_account_parent(conn, ["b"], "a")
+            for moving, parent in ((["a"], "a"), (["c"], "b"), (["a"], "c")):
+                with self.assertRaises(ValueError):
+                    set_account_parent(conn, moving, parent)
 
 
 class ReplacedProviderAccountTests(_MappingFixture):

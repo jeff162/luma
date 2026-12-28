@@ -152,12 +152,18 @@ file import's account step.
 | mode | effect | what duplicate detection gets |
 | --- | --- | --- |
 | `existing` | the chosen account is fed by the connection | exact matches and coverage apply directly |
-| `group` | a new account in the chosen account's group | exact matches across the group. A sibling is a different physical account, so coverage does not span the pair |
+| `group` | an account of its own in the chosen account's group | exact matches across the group. A sibling is a different physical account, so coverage does not span the pair |
 | `new` | a plain new account | possible duplicates are flagged for review only |
 | `skip` | no local account, and the choice is remembered | the rows are counted as skipped, and refreshing the accounts does not bring the account back |
 
 - **Mapping can be repeated at any time**, right after linking or months later, because linking again to start
   over may not be possible with a metered provider.
+- **Grouping an account Luma already has is a merge**, with the same refusals and the same effects
+  (`services/account_merge.py`).
+- **A `group` choice is acted on once, and then follows the account.** Detaching the account or making it the
+  primary turns the stored choice into `new`, and moving it to another group changes the target. Refreshing the
+  accounts or saving another row's mapping therefore never moves an account back. Choosing `new` in place of
+  `group` detaches the account.
 - **A provider account whose handle a local account already holds is adopted as `existing`.** Disconnecting
   removes the mapping but not the handle, so without this a reconnect would start a second copy of every
   account. It only fills a blank decision and never replaces one the user made.
@@ -226,7 +232,9 @@ of the new one.
 **Merging sets `parent_account_id` and moves nothing**, which is what lets a detach reverse it.
 
 - **Every change to `parent_account_id` goes through `set_account_parent`.** It changes which account every
-  row counts as being on, so it owes a full recurring scan, which the caller settles after its commit.
+  row counts as being on, so it owes a full recurring scan, which the caller settles after its commit. It
+  refuses an account as its own parent and a second level, either of which would drop accounts from every list
+  that starts from the roots.
 - **The group's settings are the root's** (`ROOT_SETTINGS`). A member's own copies lie dormant until it is
   detached. A close date is the exception (see [Closing an account](#closing-an-account)).
 - **Making a member the primary swaps it with the root and changes nothing else** (`make_root`): the group
@@ -271,7 +279,8 @@ index that serves these reads is on account and date.
 Some results are worked out once, when a row arrives, from the settings of its account, and then stored: a
 rule's category, and a wallet pairing. **A write that changes an account's type, owner or wallet match text
 calls `settle_account_change` after it commits** (`services/account_settings_followups.py`), or those results
-go stale with no sign of it. A new stored result that reads an account's settings is settled
+go stale with no sign of it. A merge or a detach calls it too, for the accounts whose group's settings differ
+from the ones they had. A new stored result that reads an account's settings is settled
 there as well.
 
 ### Removing an account
@@ -1366,7 +1375,9 @@ is found by `date` alone.
 **Two different check numbers are two checks**, however alike the rows are.
 
 **A verdict lasts as long as what it rests on.** When the import a row was refused against leaves the ledger, the
-row is judged again, and imported if nothing else accounts for it.
+row is judged again, and imported if nothing else accounts for it. The same happens when the account holding the
+match is deleted with its transactions, and a row removed as a confirmed duplicate of one of them is restored.
+Neither happens for a match that was already in the Trash, because that was a decision about the transaction.
 
 ### The duplicate report
 

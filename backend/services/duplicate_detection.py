@@ -3615,7 +3615,7 @@ def matched_existing_txn_ids(matched) -> list[str]:
     return ids
 
 
-def orphaned_rejections(conn: sqlite3.Connection) -> list[tuple[str, list[int]]]:
+def orphaned_rejections(conn: sqlite3.Connection, removed_txn_ids: Iterable[str] = ()) -> list[tuple[str, list[int]]]:
     """The stored hard-rejects whose verdict rests on an import that is no longer in the ledger, as
     `(batch_id, row_numbers)` per holding file, oldest file first.
 
@@ -3627,11 +3627,16 @@ def orphaned_rejections(conn: sqlite3.Connection) -> list[tuple[str, list[int]]]
     named row still exists, because a row the user purged from the Trash is a decision about that
     transaction, and must not bring its duplicate back.
 
+    `removed_txn_ids` adds the rejections that named one of these rows, for a removal that is no judgement of
+    the transactions themselves: deleting an account takes them all, and the file they came from stays.
+
     Oldest first because rejections chain: a row restored from an earlier file is ledger data by the time
     a later file's rows are judged, and may be exactly what still accounts for them."""
     rows = conn.execute(
         """
-        WITH held AS (
+        WITH removed AS (
+            SELECT value FROM json_each(?)
+        ), held AS (
             SELECT d.batch_id, d.row_number, d.matched_transaction_json AS matched
             FROM   import_batch_duplicate d
             JOIN   import_batch b ON b.id = d.batch_id AND b.status = 'completed'
@@ -3655,11 +3660,19 @@ def orphaned_rejections(conn: sqlite3.Connection) -> list[tuple[str, list[int]]]
                        WHERE  ca.connection_id = json_extract(matched, '$.covered.source_connection_id')
                          AND  ca.coverage_start_date IS NOT NULL
                    )
+            UNION
+            SELECT batch_id, row_number FROM held
+            WHERE  json_extract(matched, '$.id') IN (SELECT value FROM removed)
+            UNION
+            SELECT h.batch_id, h.row_number
+            FROM   held h, json_each(h.matched, '$.candidates') c
+            WHERE  json_extract(c.value, '$.id') IN (SELECT value FROM removed)
         )
         SELECT o.batch_id, o.row_number
         FROM   orphaned o JOIN import_batch holder ON holder.id = o.batch_id
         ORDER  BY holder.imported_at, holder.rowid, o.row_number
-        """
+        """,
+        (json.dumps(list(removed_txn_ids)),),
     ).fetchall()
     by_batch: dict[str, list[int]] = {}
     for row in rows:

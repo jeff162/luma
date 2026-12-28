@@ -38,6 +38,27 @@ def _batch_has_duplicates(conn, batch_id: str) -> bool:
     ).fetchone() is not None
 
 
+def _forget_dropped_card(conn, batch_id: str) -> None:
+    """Take a card about to be dropped off the refused rows that name it as their match's import. An import that
+    is gone has its refusals judged again (`orphaned_rejections`), but this card goes because its last rows were
+    deleted one by one, and purging a transaction must not bring its duplicate back."""
+    for held in conn.execute(
+        """SELECT batch_id, row_number, matched_transaction_json FROM import_batch_duplicate
+           WHERE  json_valid(matched_transaction_json) AND instr(matched_transaction_json, ?)""",
+        (batch_id,),
+    ).fetchall():
+        matched = json.loads(held["matched_transaction_json"])
+        if not isinstance(matched, dict):
+            continue
+        for match in (matched, *(matched.get("candidates") or []), *(matched.get("possible") or [])):
+            if isinstance(match, dict) and match.get("import_batch_id") == batch_id:
+                match["import_batch_id"] = None
+        conn.execute(
+            "UPDATE import_batch_duplicate SET matched_transaction_json = ? WHERE batch_id = ? AND row_number = ?",
+            (json.dumps(matched), held["batch_id"], held["row_number"]),
+        )
+
+
 def refresh_batch_totals(conn, batch_ids, *, drop_emptied_sync_cards: bool = False) -> None:
     """Re-derive each card's totals from the rows it still holds.
 
@@ -120,6 +141,7 @@ def refresh_batch_totals(conn, batch_ids, *, drop_emptied_sync_cards: bool = Fal
 
         if (drop_emptied_sync_cards and total_rows == 0 and batch["source_kind"] == SYNC_SOURCE_KIND
                 and not _batch_has_duplicates(conn, batch_id)):
+            _forget_dropped_card(conn, batch_id)
             conn.execute("DELETE FROM import_batch WHERE id = ?", (batch_id,))
             continue
 

@@ -19,7 +19,8 @@ The four mapping modes and what each buys the ladder:
              apply with no alias needed.
   group    — a new account created beneath an existing one (`parent_account_id`), which is the same
              end state as creating it and then merging on the Accounts page — one step instead of
-             two. Linked-group rules apply (exact-hash across the group); the caller runs the same
+             two. An account Luma already has is merged into the group (`services/account_merge.py`).
+             Linked-group rules apply (exact-hash across the group); the caller runs the same
              merge sweeps the Accounts page does. Deliberately NOT an alias: a sibling is a
              *different* physical account, so the coverage rules must not fire across the pair.
   new      — a plain new account. Soft-flag sweep only.
@@ -42,7 +43,7 @@ import uuid
 from datetime import date
 from typing import Optional
 
-from backend.services.account_groups import effective_account_id, set_account_parent
+from backend.services.account_groups import effective_account_id
 from backend.services.import_evidence import EVIDENCE_ROLE_CATEGORICAL
 from backend.services.ledger_currency import currency_matches, get_ledger_currency
 from backend.services.wallet_accounts import fill_wallet_match_text
@@ -243,6 +244,10 @@ def _create_local_account(conn, *, name: str, account_type: Optional[str], subty
     return account_id
 
 
+class MappingRefused(ValueError):
+    """The mapping asks for something the accounts do not allow. The message is for the user."""
+
+
 class SharedAccountClaim(ValueError):
     """Two provider accounts were newly mapped onto one local account in the same request, so neither can
     be taken as replacing the other."""
@@ -390,10 +395,19 @@ def apply_account_mapping(conn: sqlite3.Connection, *, connection_id: str, provi
     loser becomes a `skip` that records what replaced it, and the winner is made to hold the account's
     handle. Without that the outcome was whichever row this loop happened to reach last.
 
-    Returns {"created": [...], "linked": [...], "skipped": [...], "distinct_pairs": int, "changed": bool}
-    — `changed` drives whether the caller re-runs duplicate detection, since a mapping change can newly
+    Grouping an account Luma already has is a merge, so it passes the merge's checks and does what a merge
+    does (`services/account_merge.py`), and `MappingRefused` is raised before anything is written when it
+    cannot be done. Choosing `new` in place of `group` detaches the account. Only a **new** choice of group does it. The same choice arriving again, from Refresh
+    accounts or from saving the dialog with another row changed, leaves the account where it is, since it may
+    have been detached or made its group's primary in between.
+
+    Returns {"created": [...], "linked": [...], "skipped": [...], "distinct_pairs": int, "changed": bool,
+    "to_settle": [...]} — `to_settle` is for `settle_account_change` once the caller has committed, and `changed` drives whether the caller re-runs duplicate detection, since a mapping change can newly
     qualify rows for the cross-account rules.
     """
+    # Lazy: the merge needs `duplicate_detection`, which imports this module.
+    from backend.services.account_merge import detach_from_group, merge_into_group, merge_refusal
+
     existing = {r["external_account_id"]: r for r in conn.execute(
         "SELECT * FROM connection_account WHERE connection_id = ?", (connection_id,)
     ).fetchall()}
@@ -406,6 +420,22 @@ def apply_account_mapping(conn: sqlite3.Connection, *, connection_id: str, provi
             decisions[external_account_id] = (mode, target)
 
     replaced, winners, held_back = _resolve_shared_claims(conn, existing=existing, decisions=decisions)
+    regrouped: dict[str, str] = {}
+    for external_account_id, (mode, target) in decisions.items():
+        row = existing[external_account_id]
+        own_id = _own_account(conn, row)
+        if mode != "group" or not target or not own_id or external_account_id in replaced:
+            continue
+        root = effective_account_id(conn, target)
+        if row["mapping_mode"] == "group" and effective_account_id(conn, row["target_account_id"]) == root:
+            continue
+        if root != own_id and root == effective_account_id(conn, own_id):
+            continue     # already in that group
+        refusal = merge_refusal(conn, own_id, root)
+        if refusal:
+            raise MappingRefused(f"{provider_account_label(row)}: {refusal}")
+        regrouped[external_account_id] = own_id
+
     held_before = {
         winner for winner, account_id in winners.items()
         if conn.execute(
@@ -422,6 +452,7 @@ def apply_account_mapping(conn: sqlite3.Connection, *, connection_id: str, provi
     distinct_from: list[tuple[str, str]] = []
     changed = False
     moved: list[str] = []
+    to_settle: list[str] = []
 
     for external_account_id in order:
         row = existing[external_account_id]
@@ -479,9 +510,15 @@ def apply_account_mapping(conn: sqlite3.Connection, *, connection_id: str, provi
                         conn, account_id=already, connection_id=connection_id,
                         provider=provider, external_account_id=external_account_id,
                     )
-                # 'group' still has to place it, since the parent may be newly chosen (or cleared).
-                if mode == "group":
-                    set_account_parent(conn, [account_id], target_account_id)
+                # Resolved again above, so two accounts grouped with each other in one request meet here as
+                # one group already.
+                if external_account_id in regrouped and target_account_id != effective_account_id(conn, already):
+                    to_settle += merge_into_group(conn, already, target_account_id)
+                    changed = True
+                # Taken back only when the group came from this choice: an account mapped as `new` and merged
+                # on the Accounts page is sent as `new` again whenever the dialog is saved.
+                elif mode == "new" and prior_mode == "group" and effective_account_id(conn, already) != already:
+                    to_settle += detach_from_group(conn, already)[0]
             else:
                 _clear_stale_external_id(conn, external_account_id=external_account_id, keep_account_id=None)
                 name = str((choice or {}).get("name") or "").strip() or provider_account_label(row)
@@ -570,7 +607,7 @@ def apply_account_mapping(conn: sqlite3.Connection, *, connection_id: str, provi
                 pairs += 1
 
     return {"created": created, "linked": linked, "skipped": skipped,
-            "distinct_pairs": pairs, "changed": changed}
+            "distinct_pairs": pairs, "changed": changed, "to_settle": to_settle}
 
 
 def record_listed_accounts(conn: sqlite3.Connection, connection_id: str, listings: list[dict] | None) -> None:

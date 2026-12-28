@@ -550,10 +550,10 @@ export const api = {
     })
     return request(`/transactions/summary/range-trend?${q}`)
   },
-  overrideCategory: (txnId, category_id, notes) =>
+  overrideCategory: (txnId, category_id) =>
     request(`/transactions/${txnId}/category`, {
       method: 'PATCH',
-      body: JSON.stringify({ category_id, notes }),
+      body: JSON.stringify({ category_id }),
     }),
 
   // Re-pin an imported transaction's category as a corrected *file* categorization (keeps it driving

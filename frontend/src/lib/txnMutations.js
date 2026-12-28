@@ -40,8 +40,8 @@ function notifyTransactionsChanged() {
 export const RULE_NOT_APPLIED_TITLE = 'The rule was saved, but not applied to existing transactions'
 
 export const txnMutations = {
-  async setCategory(txnId, categoryId, notes) {
-    const result = await api.overrideCategory(txnId, categoryId, notes)
+  async setCategory(txnId, categoryId) {
+    const result = await api.overrideCategory(txnId, categoryId)
     notifyTransactionsChanged()
     return result
   },

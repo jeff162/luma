@@ -116,9 +116,7 @@ UNASSIGNED_CATEGORY_SYSTEM_KEY = "unassigned"
 
 
 class CategoryOverride(BaseModel):
-    # Category edits from the transaction UI can also persist the note field in the same save gesture.
     category_id: str
-    notes: Optional[str] = None
 
 
 class SplitPartInput(BaseModel):
@@ -1600,11 +1598,11 @@ def override_category(txn_id: str, body: CategoryOverride):
         conn.execute(
             """
             UPDATE txn
-            SET category_id = ?, category_overridden = 1, category_source = 'manual', notes = ?,
+            SET category_id = ?, category_overridden = 1, category_source = 'manual',
                 needs_review = 0
             WHERE id = ?
             """,
-            (body.category_id, body.notes, txn_id),
+            (body.category_id, txn_id),
         )
         # Category is part of a derived series' identity, so a manual recategorization can move a row
         # between series — or out of one. Membership is a cache only a scan rewrites (see

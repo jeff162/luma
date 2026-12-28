@@ -134,9 +134,9 @@ alive for days, and nothing pushes the server's writes to it. Instead, counters 
 triggers on the tables a page or a cache reads (`db/epochs.py`). The background catch-up (`App.jsx`)
 compares the ledger epoch with the last value the page knew and, if it moved, has the open pages
 re-query in place. The page's writes are absorbed by re-reading the epoch after each one, so it never
-reloads to show its own edit. Each derived cache has an epoch of its own, moved only by writes to the
-columns its answer reads, so the most frequent edits (categorizing, tagging) leave the expensive caches
-alone.
+reloads to show its own edit. The derived caches have epochs apart from the ledger's, each shared by the
+caches that read much the same columns and moved only by writes to those columns, so the most frequent
+edits (categorizing, tagging) leave the expensive caches alone.
 
 **Nothing acts on the data while Luma is not running**: there is no external job such as a cron task.
 Background work runs inside the app, started today by a page's catch-up.
@@ -273,8 +273,8 @@ what each state and field means is in `data-model.md` → *Duplicate detection*.
 
 - **The service asks the user whether two accounts are the same; it does not infer it.**
 - **A verdict lasts as long as its premise.** A row rejected against an import is judged again when that
-  import leaves the ledger, and a flag that depended on two accounts being separate is revisited when
-  they are merged or detached. Every path that removes a premise takes part.
+  import leaves the ledger or the account holding its match is deleted, and a flag that depended on two
+  accounts being separate is revisited when they are merged or detached. Every path that removes a premise takes part.
 
 #### Mapping-time distinctness
 
@@ -455,6 +455,9 @@ wait or fail for its duration. In particular:
   rescan, and the checks that look only at the rows an ingest brought, `data-model.md` → *Checks owed to
   new rows*), the debt is recorded inside the write so a failure does not lose it. A long read inside a
   write transaction blocks writers too, because the lock is held from the first write to the commit.
+  Merging accounts and changing a connection's mapping are the exception: each compares its accounts' rows
+  for duplicates inside the write, so the accounts are never joined with that comparison missing. It covers
+  only the groups involved.
 - **A read endpoint never holds the write lock past its own write.** SQLite takes the lock for a DELETE
   or UPDATE even when it matches nothing, and the caller's transaction then holds it until the block
   ends. So a read path's maintenance write runs only when a read has found something to change, a cache

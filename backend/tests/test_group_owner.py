@@ -62,6 +62,33 @@ class GroupOwnerTests(unittest.TestCase):
         attach_account("sams", AccountAttachRequest(parent_account_id="joint"))
         self.assertEqual(self._category("on-sams"), "supplies")
 
+    def test_joining_or_leaving_a_group_pairs_a_wallet_by_the_text_that_then_applies(self):
+        with get_db() as conn:
+            conn.executemany(
+                "INSERT INTO account (id, name, display_name, type, owner_id, wallet_match_text) VALUES (?,?,?,?,?,?)",
+                [("wallet", "Paywell", "Paywell", "p2p", "sam", "Paywell"),
+                 ("old-wallet", "Oldpay", "Oldpay", "p2p", "sam", "Oldpay"),
+                 ("bank", "Everyday Checking", "Everyday Checking", "depository", "sam", None)])
+            conn.executemany(
+                "INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date) VALUES (?,?,33,?,?,'2026-03-01')",
+                [("bought", "old-wallet", "Corner Shop", "Corner Shop"),
+                 ("funding", "bank", "PAYWELL PAYMENT", "PAYWELL PAYMENT")])
+            conn.executemany(
+                "INSERT INTO txn (id, account_id, amount, merchant_name, raw_name, date) VALUES (?,?,58,?,?,'2026-04-01')",
+                [("bought-2", "old-wallet", "Book Shop", "Book Shop"),
+                 ("funding-2", "bank", "OLDPAY PAYMENT", "OLDPAY PAYMENT")])
+
+        def paired():
+            with get_db() as conn:
+                return {r["txn_id"] for r in conn.execute(
+                    "SELECT m.txn_id FROM txn_link_member m JOIN txn_link l ON l.id = m.link_id"
+                    " WHERE l.kind = 'wallet_pair'")}
+
+        attach_account("old-wallet", AccountAttachRequest(parent_account_id="wallet"))
+        self.assertEqual(paired(), {"bought", "funding"})
+        detach_account("old-wallet")
+        self.assertEqual(paired(), {"bought", "funding", "bought-2", "funding-2"})
+
     def test_the_owner_is_set_on_the_group_s_top_account_only(self):
         attach_account("sams", AccountAttachRequest(parent_account_id="joint"))
         with self.assertRaises(HTTPException):
