@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { api } from '../lib/api.js'
 import { useCategories } from '../lib/useCategories.js'
 import { txnMutations } from '../lib/txnMutations.js'
+import { reimbursementAmountChange } from '../lib/amountChange.js'
 import ClaimPortionPicker from './ClaimPortionPicker.jsx'
 import { formatTransactionAmount, getTransactionAmountColor } from '../lib/moneyDisplay.js'
 import {
@@ -443,6 +444,12 @@ export default function ReimbursementEditorDialog({
               onChange={next => setForm(prev => ({ ...prev, ...next }))}
             />
           )}
+
+          {(reimbursement.amount_changes || []).map(change => (
+            <div key={change.txn_id} role="note" style={{ padding: '6px 8px', borderRadius: 6, border: '1px solid var(--warning)', background: 'var(--surface2)', fontSize: 12.5 }}>
+              {reimbursementAmountChange(change)}
+            </div>
+          ))}
 
           <div style={{ display: 'grid', gap: 3 }}>
             {members.map(member => (

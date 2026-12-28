@@ -53,6 +53,7 @@ from backend.app_logging import log_warning
 from backend.db.database import (SHARED_OWNER_ID, compact_database, compact_if_worthwhile, get_db,
                                  get_shared_owner_id, get_tenant_workflow_state, refresh_planner_statistics,
                                  set_tenant_workflow_state)
+from backend.services.amount_revision import revise_amount
 from backend.services.demo_gate import require_no_demo_data
 from backend.services.restore_state import require_no_pending_restore
 from backend.json_utils import safe_json_dict
@@ -3842,18 +3843,18 @@ class _RowImporter:
         """A held row this source gave the same id: a pending one settles, a changed amount is corrected."""
         held = id_match.row
         new_hash = make_hash(held["date"], incoming.amount, held["raw_name"] or "")
+        revise_amount(self.conn, held["id"], incoming.amount)
         if id_match.kind == "posted":
             self.conn.execute(
-                "UPDATE txn SET is_pending = 0, amount = ?, content_hash = ?, import_batch_id = ? WHERE id = ?",
-                (incoming.amount, new_hash, self.run.batch_id, held["id"]),
+                "UPDATE txn SET is_pending = 0, content_hash = ?, import_batch_id = ? WHERE id = ?",
+                (new_hash, self.run.batch_id, held["id"]),
             )
             # The settled row stays in `pending_rows`: `claim` marked it claimed, and `_refuted` refuses a claimed
             # row to every later step of this import, so nothing can settle it again.
             self.run.imported += 1
             self.run.row_results.append({"row": incoming.row_num, "status": "imported"})
         else:
-            self.conn.execute(
-                "UPDATE txn SET amount = ?, content_hash = ? WHERE id = ?", (incoming.amount, new_hash, held["id"]))
+            self.conn.execute("UPDATE txn SET content_hash = ? WHERE id = ?", (new_hash, held["id"]))
             self.run.corrected_ids.append(held["id"])
             self.run.updated += 1
             self.run.row_results.append({"row": incoming.row_num, "status": "updated"})
@@ -3875,10 +3876,11 @@ class _RowImporter:
         kept_source_id = incoming.source_txn_id or (
             self.source_ids.held_id(pending["id"]) if self.source_ids else None)
         self.conn.execute(
-            "UPDATE txn SET is_pending = 0, amount = ?, content_hash = ?, import_batch_id = ?, "
+            "UPDATE txn SET is_pending = 0, content_hash = ?, import_batch_id = ?, "
             "source_transaction_id = ? WHERE id = ?",
-            (incoming.amount, incoming.content_hash, self.run.batch_id, kept_source_id, pending["id"]),
+            (incoming.content_hash, self.run.batch_id, kept_source_id, pending["id"]),
         )
+        revise_amount(self.conn, pending["id"], incoming.amount)
         if self.source_ids:
             self.source_ids.note_held(pending["id"], kept_source_id)
         self.pending_rows.pop(key, None)
@@ -3910,9 +3912,10 @@ class _RowImporter:
         if not revised:
             return False
         self.conn.execute(
-            "UPDATE txn SET amount = ?, content_hash = ? WHERE id = ?",
-            (incoming.amount, incoming.content_hash, revised["id"]),
+            "UPDATE txn SET content_hash = ? WHERE id = ?",
+            (incoming.content_hash, revised["id"]),
         )
+        revise_amount(self.conn, revised["id"], incoming.amount)
         if self.source_ids:
             self.source_ids.stamp(self.conn, revised["id"], incoming.source_txn_id)
         self.run.corrected_ids.append(revised["id"])

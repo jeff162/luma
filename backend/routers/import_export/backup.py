@@ -613,7 +613,7 @@ BACKUP_SECTIONS = (
      "category_id, amount, merchant_name, display_name, display_name_source, raw_name, date, date_source, "
      "posted_date, is_pending, category_overridden, category_source, imported_category, notes, "
      "content_hash, import_evidence_json, needs_review, recurring_series_id, is_split, import_batch_id, "
-     "trashed_at, rejection_reason, dedupe_resolved_by, "
+     "amount_change_json, trashed_at, rejection_reason, dedupe_resolved_by, "
      "suspect_duplicate_of, suspect_duplicate_reason, suspect_resolved_at FROM txn ORDER BY date DESC"),
     ("recurring_membership_overrides", "recurring_membership_override",
      "SELECT * FROM recurring_membership_override ORDER BY rowid"),

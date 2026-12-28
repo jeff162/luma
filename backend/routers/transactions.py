@@ -16,6 +16,7 @@ from decimal import Decimal
 import re
 import uuid
 from backend.db.database import compact_if_worthwhile, get_db
+from backend.json_utils import safe_json_dict
 from backend.services.demo_gate import require_no_demo_data
 from backend.services.connection_names import card_title_sql
 from backend.services.amount_text import DECIMAL_POINT, amount_text_parts
@@ -1194,6 +1195,7 @@ def list_transactions(
                 t.suspect_duplicate_of,
                 t.suspect_duplicate_reason,
                 t.needs_review,
+                CASE WHEN t.needs_review THEN t.amount_change_json END AS amount_change_json,
                 t.recurring_series_id,
                 rs.display_name AS recurring_series_name,
                 rs.rule_id      AS recurring_rule_id,
@@ -1284,6 +1286,7 @@ def list_transactions(
             parts = split_parts.get(txn["id"], [])
             txn["split_parts"] = parts
             txn["split_part_count"] = len(parts)
+            txn["amount_change"] = safe_json_dict(txn.pop("amount_change_json")) or None
             docs = documents_by_txn.get(txn["id"], [])
             for doc in docs:
                 if doc["id"] in excerpts_by_document:
@@ -2169,7 +2172,7 @@ def _apply_bulk_action(conn, ids: list[str], action: BulkAction) -> BulkDeclines
         for chunk in _chunk(ids):
             placeholders = ",".join("?" * len(chunk))
             conn.execute(
-                f"UPDATE txn SET needs_review = 0 WHERE id IN ({placeholders})",
+                f"UPDATE txn SET needs_review = 0, amount_change_json = NULL WHERE id IN ({placeholders})",
                 chunk,
             )
     elif kind == "set_review_status":
@@ -2182,7 +2185,7 @@ def _apply_bulk_action(conn, ids: list[str], action: BulkAction) -> BulkDeclines
         for chunk in _chunk(ids):
             placeholders = ",".join("?" * len(chunk))
             conn.execute(
-                f"UPDATE txn SET needs_review = ? WHERE id IN ({placeholders})",
+                f"UPDATE txn SET needs_review = ?, amount_change_json = NULL WHERE id IN ({placeholders})",
                 [flag, *chunk],
             )
     elif kind == "trash":

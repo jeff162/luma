@@ -15,9 +15,8 @@ adding or removing one, unlinking, undoing the import that brought a charge, or 
 reach it through `amazon_order_charges.refresh_order_from_charges`, which re-derives the order's copy of
 the charges' text in the same step.
 
-A split order's parts must sum to its amount. Adding or removing a charge by hand is refused on a split
-order; a change forced from outside (an undo, a delete) clears the split, since nothing else keeps that
-invariant true.
+Adding or removing a charge by hand is refused on a split order. A change forced from outside (an undo, a
+delete) is a source revising the amount, and `services/amount_revision.py` fits the split to it.
 """
 
 from __future__ import annotations
@@ -25,7 +24,6 @@ from __future__ import annotations
 import sqlite3
 
 from backend.services import txn_links
-from backend.services.txn_splits import clear_split
 
 LINK_KIND = "amazon_order"
 ADDED_CHARGES_KEY = "added_charge_ids"
@@ -53,14 +51,10 @@ def refresh_order_amount(conn: sqlite3.Connection, link_id: str) -> None:
         total = conn.execute(
             f"SELECT COALESCE(SUM(amount), 0) AS s FROM txn WHERE id IN ({placeholders})", added
         ).fetchone()["s"]
+    from backend.services.amount_revision import revise_amount  # lazy: it reaches this module
     amount = round(float(meta[BASE_AMOUNT_KEY]) + float(total), 2)
     for order_id in txn_links.member_txn_ids(conn, link_id, role="order"):
-        row = conn.execute("SELECT amount, is_split FROM txn WHERE id = ?", (order_id,)).fetchone()
-        if not row or round(row["amount"], 2) == amount:
-            continue
-        if row["is_split"]:
-            clear_split(conn, order_id)
-        conn.execute("UPDATE txn SET amount = ? WHERE id = ?", (amount, order_id))
+        revise_amount(conn, order_id, amount)
     if added:
         meta[ADDED_CHARGES_KEY] = added
     else:

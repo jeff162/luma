@@ -1006,7 +1006,10 @@ def init_db(db_path: str | None = None):
                 -- rendering, and the guards that make automatic categorization and bulk edits decline
                 -- these rows. While it is set, `category_id` retains the pre-split category as the
                 -- stashed prior that un-splitting restores.
-                is_split                 INTEGER NOT NULL DEFAULT 0
+                is_split                 INTEGER NOT NULL DEFAULT 0,
+                -- What a source revising the amount did to this row's split or reimbursement claims
+                -- (services/amount_revision.py), shown while the row needs review.
+                amount_change_json       TEXT
             );
 
             -- One category allocation of a split transaction's amount. The parts of a split must sum to

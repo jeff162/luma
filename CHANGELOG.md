@@ -48,6 +48,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   longer loses the new credential.
 - Two members setting the vault's first passphrase at the same moment no longer end up with different keys. The
   second one asks for access instead.
+- A split or a reimbursement stays correct when the bank changes the amount of its transaction. A larger amount
+  adds the difference to the split as uncategorized, and a split that no longer fits is removed, with what it held
+  shown on the transaction. Category and outstanding totals could be wrong before, with nothing showing it.
 - Changing a transaction's category no longer erases its note. Notes already lost this way cannot be recovered.
 - **Refresh accounts** no longer puts a detached account back in the group it was mapped to, or hides the whole
   group after one of its accounts was made the primary.

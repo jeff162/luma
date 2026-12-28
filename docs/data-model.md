@@ -613,7 +613,8 @@ row a rule categorized can need review, and a reviewed row can have no category.
   saved, or a row marked reviewed. Automatic categorization never clears it.
 - **Cleared on a row a pairing takes out of the totals**, such as a card charge linked to its Amazon order.
   The order carries the review. Undoing the pairing flags the row again only if it was flagged before.
-- **Only a person can flag a row later**, through the bulk editor.
+- **A row is flagged later in two cases**: by a person, through the bulk editor, and when a source's new amount
+  [changed its split or its claims](#when-a-source-revises-the-amount), whatever the owner's setting.
 - A duplicate scan prefers to keep a reviewed row, and a row that arrived unflagged counts as reviewed.
 
 ### Pending rows
@@ -2362,9 +2363,7 @@ nowhere else. They are backed up, and deleted with their transaction.
 SQLite cannot enforce a sum across rows, so `services/txn_splits.py` checks these when a split is saved:
 
 - **The parts add up to the transaction's amount, to the cent.** The amount of a split row cannot be edited by
-  hand. When a source revises it, the difference goes to the largest part outside Reimbursable and the row is
-  marked as needing review.
-  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
+  hand, and one a source revises is handled [below](#when-a-source-revises-the-amount).
 - **Every part moves money in the transaction's direction**, so what a reimbursement can claim from a row has one
   direction.
 - **There are at least two parts, each filed in a leaf.** One part is a category assignment.
@@ -2379,9 +2378,32 @@ it.
 
 - **`txn.category_id` keeps the category from before the split**, which removing the split restores. While
   `is_split` is set, a query about what a category holds reads the parts.
-- **A part whose category was deleted is uncategorized.** It does not fall back to the category from before the
+- **A part can be uncategorized**, though one cannot be saved that way: its category was deleted, or a source
+  raised the amount. It does not fall back to the category from before the
   split.
 - **A tag on the transaction applies to every part.** A tag on a category applies only to the parts filed there.
+
+### When a source revises the amount
+
+A sync, an import or a charge leaving an Amazon order can change the amount of a transaction that is already split
+or claimed by a [reimbursement](#reimbursable-expenses). The new amount is always taken, because it is what the
+bank says, and there is nobody to refuse. `services/amount_revision.py` then fits the rest to it, without guessing
+which part changed:
+
+- **An uncategorized part absorbs the change, up or down.** Nobody decided that figure, so nothing is reported.
+- **More money with no such part becomes one**, and the row needs review: the user might have put it somewhere.
+- **Less money than the categorized parts hold removes the split.** The row is left uncategorized and needing
+  review, not returned to the category from before the split, which the user had replaced. A change of sign, or
+  to zero, does the same.
+- **A claim on the whole of an unsplit transaction follows the amount.** Any other claim stays if it still fits
+  and is released if it does not. The category stays, since the money is still owed back.
+- **A removed split releases its claims**, because the Reimbursable money that backed them is gone.
+- **A completed record whose claim changes or is released is reopened**, since the amounts it was completed on no
+  longer hold. What completing it moved stays where it is, unlike a reopening by hand: putting it back can fail,
+  and the claims are already right without it.
+- **What was removed is kept where the user will look**: on the transaction until it is reviewed
+  (`txn.amount_change_json`), and on a record that lost a claim or was reopened. A record left with no
+  transactions is deleted, and the transaction names it.
 
 ### Reading split rows
 
@@ -2518,7 +2540,8 @@ person or employer, and `metadata_json` holds the claims, a reminder date and, o
   kept for display only.
 - **Claims on a transaction never exceed the Reimbursable money it holds**, and have its sign. What is left over is
   *unclaimed* and still counts as owed.
-- **That has to stay true when the transaction changes.** Any write that recategorizes a claimed row, changes its
+- **That has to stay true when the transaction changes.** A source's new amount is handled
+  [above](#when-a-source-revises-the-amount). Any other write that recategorizes a claimed row, changes its
   split or its amount, or moves or deletes the category it is in has to leave enough to cover the claims.
   *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
   Otherwise the report shows money nobody owes, or shows nothing owed when something is. An edit is refused with

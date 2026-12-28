@@ -41,6 +41,7 @@ from backend.app_logging import log_error, log_warning
 from backend.db.database import get_db, refresh_planner_statistics
 from backend.services.demo_gate import require_no_demo_data
 from backend.services.account_groups import group_owner_sql
+from backend.services.amount_revision import revise_amount
 from backend.services.restore_state import require_no_pending_restore
 from backend.services import (
     connection_log, crypto_service, data_problems, ingest_followups, rule_alerts, rule_conflicts,
@@ -1196,14 +1197,15 @@ def _refresh_provider_fields(conn, txn_id: str, t: dict) -> None:
     day = _date_to_keep(conn, txn_id, t)
     conn.execute(
         """
-        UPDATE txn SET amount = ?, date = ?, posted_date = ?, is_pending = ?, merchant_name = ?,
+        UPDATE txn SET date = ?, posted_date = ?, is_pending = ?, merchant_name = ?,
                        raw_name = ?, content_hash = ?
         WHERE  id = ?
         """,
-        (t["amount"], day, t.get("posted_date"), 1 if t["is_pending"] else 0,
+        (day, t.get("posted_date"), 1 if t["is_pending"] else 0,
          provider_merchant_name(t), t["raw_name"],
          make_hash(day, t["amount"], t["raw_name"] or t["merchant_name"] or ""), txn_id),
     )
+    revise_amount(conn, txn_id, t["amount"])
 
 
 def _apply_modified(conn, run: _SyncRun, t: dict, tally=None) -> None:
@@ -1503,14 +1505,15 @@ def _advance_pending(conn, run: _SyncRun, pull: _ConnectionPull, t: dict) -> boo
     content_hash = make_hash(day, t["amount"], t["raw_name"] or t["merchant_name"] or "")
     conn.execute(
         """
-        UPDATE txn SET external_transaction_id = ?, amount = ?, date = ?, posted_date = ?,
+        UPDATE txn SET external_transaction_id = ?, date = ?, posted_date = ?,
                        is_pending = ?, merchant_name = ?, raw_name = ?, content_hash = ?
         WHERE  id = ?
         """,
-        (t["external_transaction_id"], t["amount"], day, t.get("posted_date"),
+        (t["external_transaction_id"], day, t.get("posted_date"),
          1 if t["is_pending"] else 0, provider_merchant_name(t), t["raw_name"], content_hash,
          pend["id"]),
     )
+    revise_amount(conn, pend["id"], t["amount"])
     run.updated += 1
     _bump(pull.account_tally, t["external_account_id"], "updated")
     run.touched_ids.append(pend["id"])

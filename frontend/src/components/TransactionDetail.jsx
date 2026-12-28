@@ -27,6 +27,7 @@ import RuleSuggestionToast from './RuleSuggestionToast.jsx'
 import { useTransientTextEdit } from '../lib/uiInteractions.js'
 import TransactionListTable from './TransactionListTable.jsx'
 import { isHandEntered } from '../lib/amountEdit.js'
+import { transactionAmountChange } from '../lib/amountChange.js'
 import TransactionProblemLine from './dataProblems/TransactionProblemLine.jsx'
 import { isSplitPartRow, wholeTransactionRow } from '../lib/splitRows.js'
 import CopyTransactionsButton from './CopyTransactionsButton.jsx'
@@ -130,6 +131,7 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
   }
 
   const payee    = getTxnMerchantLabel(detailTxn)
+  const amountChange = transactionAmountChange(detailTxn)
   useEffect(() => {
     setDetailCategories(categories)
   }, [categories])
@@ -260,6 +262,7 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
       split_part_count: parts?.length || 0,
       category_source: is_split ? 'split' : 'manual',
       category_overridden: 1,
+      ...(is_split ? { needs_review: 0 } : {}),
     }
     setDetailTxn(prev => (prev ? { ...prev, ...patch } : prev))
     onReconcile?.(detailTxn.id, patch)
@@ -535,6 +538,15 @@ export default function TransactionDetail({ txn, categories, onClose, onReconcil
                 </div>
               </div>
             </div>
+
+            {amountChange ? (
+              <div role="note" style={{ display: 'grid', gap: 3, padding: '6px 8px', borderRadius: 6, border: '1px solid var(--warning)', background: 'var(--surface2)', fontSize: 12.5 }}>
+                <div>{amountChange.text}</div>
+                {amountChange.lines.map((line, index) => (
+                  <div key={index} style={{ color: 'var(--muted)', paddingLeft: 10 }}>{line}</div>
+                ))}
+              </div>
+            ) : null}
 
             <div style={{ display: 'grid', gap: 8 }}>
               <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>

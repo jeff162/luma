@@ -1017,6 +1017,13 @@ export const HELP_TOPICS = [
           <HelpLink to="/help/tags">how tags work</HelpLink>.
         </p>
 
+        <h4>If the bank changes the amount</h4>
+        <p>
+          An imported amount can change later, for example when a tip is added. If the new amount is larger,
+          the split stays and the difference is added to it as uncategorized. If it is smaller, the
+          difference comes out of an uncategorized part. Without enough there, the split is removed and
+          the transaction becomes uncategorized. Its details list what the split held until it is reviewed.
+        </p>
         <h4>Undoing it</h4>
         <p>
           <strong>Remove split</strong> returns the transaction to the category it had before it was split.
@@ -1192,6 +1199,11 @@ export const HELP_TOPICS = [
           the <em>Reimbursable</em> group. Lowering a split's reimbursable portion below that amount,
           recategorizing the row or removing the split is refused. Removing the transaction from the
           record first frees it.
+        </p>
+        <p>
+          If the bank changes the amount, a claim on the whole transaction changes with it. A claim that
+          no longer fits is removed, and both the transaction and the record say so. A completed record is
+          reopened, and what completing it moved stays where it is.
         </p>
 
         <h4>Being reminded about one</h4>

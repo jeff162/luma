@@ -499,8 +499,10 @@ def _metadata(
     claims: dict[str, dict],
     completion: Optional[dict] = None,
     remind_on: Optional[str] = None,
+    amount_changes: Optional[list[dict]] = None,
 ) -> dict:
-    """The link's stored blob: its claims, the settlement record once it has one, and the reminder.
+    """The link's stored blob: its claims, the settlement record once it has one, the reminder, and what a
+    revised amount did to it (`_revise_claim`). Completing or reopening it by hand drops the last.
 
     A free-text **note** used to ride here too. It was removed because it earned nothing: the record's
     name is free text already and appears everywhere the record does, while the note reached exactly one
@@ -517,7 +519,14 @@ def _metadata(
     # household default rather than being frozen at whatever it happened to be on the day it was made.
     if remind_on is not None:
         data["remind_on"] = remind_on
+    if amount_changes:
+        data["amount_changes"] = amount_changes
     return data
+
+
+def _read_amount_changes(metadata) -> list[dict]:
+    raw = safe_json_dict(metadata).get("amount_changes")
+    return [entry for entry in raw if isinstance(entry, dict)] if isinstance(raw, list) else []
 
 
 # ---------------------------------------------------------------------------
@@ -617,6 +626,7 @@ def _summarize(link: dict, members: Sequence[dict]) -> dict:
         # `None` means "follow the household default", `""` means the user switched this one off, and a
         # date means they chose it. The three are distinct on purpose — see `_read_remind_on`.
         "remind_on": remind_on,
+        "amount_changes": _read_amount_changes(metadata),
         "expense_date": expense_dates[0] if expense_dates else None,
         "members": list(members),
     }
@@ -841,6 +851,7 @@ def update_reimbursement(
             _read_claims(link.get("metadata")),
             existing.get("completion"),
             next_reminder,
+            _read_amount_changes(link.get("metadata")),
         ),
     )
     return _load(conn, link_id)
@@ -861,7 +872,11 @@ def add_claims(conn: sqlite3.Connection, link_id: str, claims: Iterable[dict]) -
         add_member(conn, link_id, txn_id, _role_for(claim["amount"]))
     set_metadata(
         conn, link_id,
-        _metadata(merged, reimbursement.get("completion"), _read_remind_on(link.get("metadata")))
+        _metadata(
+            merged, reimbursement.get("completion"), _read_remind_on(link.get("metadata")),
+            # A portion claimed again answers the note that said it was released.
+            [c for c in _read_amount_changes(link.get("metadata")) if c.get("txn_id") not in resolved],
+        )
     )
     return _load(conn, link_id)
 
@@ -880,7 +895,10 @@ def remove_transaction(conn: sqlite3.Connection, link_id: str, txn_id: str) -> O
     remove_member(conn, link_id, txn_id)
     set_metadata(
         conn, link_id,
-        _metadata(claims, reimbursement.get("completion"), _read_remind_on(link.get("metadata")))
+        _metadata(
+            claims, reimbursement.get("completion"), _read_remind_on(link.get("metadata")),
+            _read_amount_changes(link.get("metadata")),
+        )
     )
     return _load(conn, link_id)
 
@@ -936,6 +954,71 @@ def delete_reimbursement(conn: sqlite3.Connection, link_id: str) -> None:
     """
     _require_open(_load(conn, link_id), "delete")
     delete_link(conn, link_id)
+
+
+# ---------------------------------------------------------------------------
+# A claimed transaction whose source revised its amount (`services/amount_revision.py`)
+# ---------------------------------------------------------------------------
+
+def settle_claims_on_amount(
+    conn: sqlite3.Connection, txn_id: str, before: float, after: float
+) -> tuple[Optional[str], list[dict]]:
+    """Fit the claims on an unsplit transaction to its new amount. Returns what the user has to be told, or
+    None, and the claims it is about."""
+    claims = _claims_by_txn(conn, [txn_id]).get(txn_id, [])
+    if not claims:
+        return None, []
+    if len(claims) == 1 and abs(claims[0]["amount"] - before) < _CENT and before * after > 0:
+        claim, reopened = _revise_claim(conn, claims[0]["link_id"], txn_id, before, after)
+        return ("record_reopened", [claim]) if reopened else (None, [])
+    claimed = round(sum(claim["amount"] for claim in claims), 2)
+    if claimed * after > 0 and abs(claimed) <= abs(after) + _CENT:
+        return None, []
+    return "claims_released", release_claims(conn, txn_id, before)
+
+
+def release_claims(conn: sqlite3.Connection, txn_id: str, before: float) -> list[dict]:
+    """Take this transaction off every reimbursement that claims part of it, and say what each one claimed."""
+    return [
+        _revise_claim(conn, claim["link_id"], txn_id, before, None)[0]
+        for claim in _claims_by_txn(conn, [txn_id]).get(txn_id, [])
+    ]
+
+
+def _revise_claim(
+    conn: sqlite3.Connection, link_id: str, txn_id: str, before: float, claim_after: Optional[float]
+) -> tuple[dict, bool]:
+    """Set one record's claim on this transaction, or release it with None. Returns the claim as it was and
+    whether a completed record was reopened.
+
+    **A completed record is reopened, because the amounts it was completed on no longer hold, and what completing
+    moved stays where it is.** `reopen` puts that back, which can fail, and a sync has nobody to tell. The claims
+    already leave out what was settled, so the record is right without it: only the change is left to settle.
+    """
+    link = get_link(conn, link_id)
+    metadata = link.get("metadata")
+    claims = _read_claims(metadata)
+    claim = claims.pop(txn_id)
+    described = {"counterparty": link.get("external_ref"), "amount": claim["amount"]}
+    reopened = bool(safe_json_dict(metadata).get("completion"))
+    if claim_after is None:
+        if len(link["members"]) <= 1:
+            delete_link(conn, link_id)
+            return described, False
+        remove_member(conn, link_id, txn_id)
+    else:
+        claims[txn_id] = {**claim, "amount": claim_after}
+    changes = [entry for entry in _read_amount_changes(metadata) if entry.get("txn_id") != txn_id]
+    if claim_after is None or reopened:
+        row = conn.execute(
+            "SELECT date, COALESCE(NULLIF(display_name, ''), NULLIF(merchant_name, ''), NULLIF(raw_name, ''), '') AS payee "
+            "FROM txn WHERE id = ?", (txn_id,)).fetchone()
+        changes.append({
+            "txn_id": txn_id, "payee": row["payee"], "date": row["date"], "from": before,
+            "released": claim["amount"] if claim_after is None else None, "reopened": reopened,
+        })
+    set_metadata(conn, link_id, _metadata(claims, None, _read_remind_on(metadata), changes))
+    return described, reopened
 
 
 def _require_open(reimbursement: dict, action: str) -> dict:

@@ -125,13 +125,14 @@ from backend.db.epochs import RULE_REACH_EPOCH_KEY, bump_epoch
 # what each account received. v123 adds `connection_account.history_owed`, set on an account whose
 # transactions were dropped before it was mapped. v124 releases the card charges an Amazon order held when it was
 # trashed or deleted. v125 adds `txn.date_source`, whether the user set a transaction's date, gives the two
-# categories the app files money movement into a key, and clears what still named a deleted category.
+# categories the app files money movement into a key, and clears what still named a deleted category. v126 adds
+# `txn.amount_change_json`, what a source revising an amount did to a split or a reimbursement's claims.
 
 # Bumping this line is the activation step, so it is the *last* edit a migration gets. A dev server
 # running under `--reload` applies the new version the moment this file is saved, against whichever
 # database it is pointed at — including the developer's own. Land everything the migration reads or
 # writes first, then come back here.
-CURRENT_VERSION = 125
+CURRENT_VERSION = 126
 
 # Kept as a literal rather than imported from `services.duplicate_detection`, which imports `db.database`
 # and so this module. It must stay equal to that module's DEFAULT_TERMINAL_WINDOW_DAYS, which owns the
@@ -3214,6 +3215,13 @@ def _add_date_source_and_key_the_holding_categories(conn):
         if "date_source" not in {r["name"] for r in conn.execute("PRAGMA table_info(txn)")}:
             conn.execute("ALTER TABLE txn ADD COLUMN date_source TEXT")
     _key_holding_categories_and_clear_deleted_ones(conn)
+
+
+@migration(126)
+def _add_txn_amount_change(conn):
+    if "txn" in _table_names(conn):
+        if "amount_change_json" not in {r["name"] for r in conn.execute("PRAGMA table_info(txn)")}:
+            conn.execute("ALTER TABLE txn ADD COLUMN amount_change_json TEXT")
 
 
 # The links whose held rows show which category is which of the app's two, for one renamed before it had a key.
