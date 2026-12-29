@@ -253,20 +253,20 @@ class PurchaseLinkTests(unittest.TestCase):
                 2,
             )
 
-    def test_a_purchase_does_not_outlive_its_payments(self):
-        # `txn_link` has no FK to `txn`, so nothing cascades the link away when the last payment is
-        # hard-deleted. The prune trigger is what stops an invisible row accumulating forever.
+    def test_a_purchase_goes_once_fewer_than_two_payments_are_left(self):
+        # `txn_link` has no FK to `txn`, so nothing cascades the link away when a payment is hard-deleted.
         first = self._txn(date="2026-03-04")
         second = self._txn(date="2026-04-04")
+        third = self._txn(date="2026-05-04")
         with self._use_db_path(), get_db() as conn:
-            created = create_purchase(conn, [first, second])
+            created = create_purchase(conn, [first, second, third])
             conn.execute("DELETE FROM txn WHERE id = ?", (first,))
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) c FROM txn_link WHERE id = ?", (created["id"],)).fetchone()["c"],
                 1,
-                "one payment left is still a link with a member",
             )
             conn.execute("DELETE FROM txn WHERE id = ?", (second,))
+            self.assertIsNone(purchase_for_txn(conn, third))
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) c FROM txn_link WHERE id = ?", (created["id"],)).fetchone()["c"],
                 0,

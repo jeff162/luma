@@ -136,7 +136,7 @@ import difflib
 import json
 import re
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
@@ -151,8 +151,16 @@ from backend.services.connection_mapping import provider_account_label
 from backend.services.connection_names import card_title_sql
 from backend.services.duplicate_pairing import TEXT_RELATION_RANK
 from backend.services.import_evidence import evidence_field_feeds_text_match
+from backend.services.purchase_links import purchases_differ
+from backend.services.refund_links import REFUND_CATEGORY_SOURCE
 from backend.services.recurring_detection import owe_recurring_rescan, payee_keys_for_ids
-from backend.services.txn_handover import give_back, hand_over, hand_over_refusal, hand_over_unasked, holds_split_or_claim
+from backend.services.txn_handover import (
+    give_back,
+    hand_over,
+    hand_over_refusal,
+    hand_over_unasked,
+    holds_split_or_claim,
+)
 from backend.services.txn_trash import restore_txns, trash_txns
 from backend.text_utils import sanitize_rule_merchant_text
 
@@ -4509,7 +4517,7 @@ def resolve_suspect(conn: sqlite3.Connection, txn_id: str, *, action: str) -> di
         return {"resolved": False, "reason": "not_suspect"}
     if action == "replace":
         existing = conn.execute(
-            "SELECT id, category_id, import_batch_id FROM txn WHERE id = ?",
+            "SELECT id, category_id, category_source, import_batch_id FROM txn WHERE id = ?",
             (row["suspect_duplicate_of"],),
         ).fetchone()
         if not existing:
@@ -4536,7 +4544,9 @@ def resolve_suspect(conn: sqlite3.Connection, txn_id: str, *, action: str) -> di
         keep_incoming_category = incoming_uses and not existing_uses
         if holds_split_or_claim(conn, existing["id"]):
             hand_over(conn, existing["id"], txn_id)
+        # A category that follows a payment is the pairing's, and the survivor takes the pairing (`trash_txns`).
         elif not keep_incoming_category and existing["category_id"] is not None \
+                and existing["category_source"] != REFUND_CATEGORY_SOURCE \
                 and not holds_split_or_claim(conn, txn_id):
             conn.execute(
                 """
@@ -5067,13 +5077,26 @@ def promote_in_group_suspects_to_confirmed(conn: sqlite3.Connection,
         )
     settled = {r["id"] for r in inverted}
     suspect_ids = {r["id"] for r in rows}
+    target_of = {r["id"]: r["target_id"] for r in rows}
+    # The copies leaving for one row, which are all trashed together below. Each is checked against the ones
+    # before it as well as the row kept, which has not taken their purchase yet.
+    leaving_for: dict[str, list[str]] = defaultdict(list)
     for r in rows:
         if r["id"] in settled:
             continue
         if not r["suspect_pending"] or r["target_pending"]:
+            kept, seen = r["target_id"], {r["id"]}
+            while kept in target_of and kept not in seen:
+                seen.add(kept)
+                kept = target_of[kept]
+            if purchases_differ(conn, [r["id"], r["target_id"], kept, *leaving_for[kept]]):
+                settled.add(r["id"])
+                continue
             if holds_split_or_claim(conn, r["id"]) and (
                     r["target_id"] in suspect_ids or not hand_over_unasked(conn, r["id"], r["target_id"])):
                 settled.add(r["id"])
+            else:
+                leaving_for[kept].append(r["id"])
             continue
         if not carries_structure(conn, r["id"]):
             carry_user_edits(conn, r["id"], r["target_id"], keep_own=True)

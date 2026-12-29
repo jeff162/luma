@@ -6069,7 +6069,7 @@ def restore_confirmed_duplicates_of(conn, txn_ids: list[str]) -> list[str]:
     """Bring back the rows trashed as confirmed duplicates of rows about to be deleted, while those rows are
     still there to be named. Returns the ids restored. Run by whatever deletes transactions without judging
     them: `undo_batches`, which has the reasoning, and deleting an account with its transactions. One copy of
-    each takes back the split, claims and documents the kept row had."""
+    each takes back the split, claims, documents and links the kept row had."""
     twins = conn.execute(
         """
         SELECT id, suspect_duplicate_of AS kept_id FROM txn
@@ -6129,13 +6129,15 @@ def undo_batches(conn, batch_ids) -> dict:
         reverse_batch_enrichments(conn, batch_id)
         reverse_batch_wallet_pairs(conn, batch_id)
         reverse_batch_money_movement_links(conn, batch_id)
-        reverse_batch_refund_links(conn, batch_id)
         marketplaces.reverse_batch_links(conn, batch_id)
 
     batch_row_ids = [
         row["id"] for row in conn.execute(f"SELECT id FROM txn WHERE import_batch_id IN ({placeholders})", ids)
     ]
     twin_ids = restore_confirmed_duplicates_of(conn, batch_row_ids)
+    # After the restore, which gives a returning copy the pairings the batch's row took from it.
+    for batch_id in ids:
+        reverse_batch_refund_links(conn, batch_id)
 
     # The balances a file stated go with it; the batch row itself may stay as a tombstone, so its cascade
     # cannot be relied on to take them.

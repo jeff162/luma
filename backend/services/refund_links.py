@@ -190,8 +190,8 @@ def _release(conn: sqlite3.Connection, link_id: str) -> list[str]:
 
 
 def _heal(conn: sqlite3.Connection) -> tuple[int, list[str]]:
-    """Drop the pairings that lost a row, to the Trash or for good. A payment trashed as a duplicate leaves its
-    refund to pair with the copy that was kept. A member cascades away with its transaction, but the link has
+    """Drop the pairings that lost a row, to the Trash or for good. One trashed as a duplicate has already given
+    its place to the copy that was kept (`move_pairings`). A member cascades away with its transaction, but the link has
     no foreign key, so a refund whose payment was emptied from Trash or removed with an account merge would
     otherwise go on following nothing, out of every rule's reach. Returns the number dropped and the
     refunds they left behind."""
@@ -241,6 +241,43 @@ def pair_refunds_after_ingest(connection: AbstractContextManager) -> None:
             pair_stated_refunds(conn)
     except Exception as e:
         log_error(f"[refund-links] pairing pass failed: {e}", exc_info=e)
+
+
+def move_pairings(conn: sqlite3.Connection, from_id: str, to_id: str) -> None:
+    """Put `to_id`, the other copy of the same transaction, in the place of `from_id` in its refund pairings. A
+    refund that follows takes the category of the payment it is now paired with. The pair was stated by the
+    source, so it is not checked again: the kept copy may be on another account."""
+    links = [link for link in txn_links.links_for_txn(conn, from_id) if link["kind"] == LINK_KIND]
+    touched: list[str] = []
+    for link in links:
+        roles = {member["role"]: member["txn_id"] for member in link["members"]}
+        if to_id in roles.values() or len(roles) < 2:
+            continue
+        if roles[PAYMENT_ROLE] == from_id:
+            txn_links.add_member(conn, link["id"], to_id, PAYMENT_ROLE)
+            txn_links.remove_member(conn, link["id"], from_id)
+            if not claimed_txn_ids(conn, [roles[REFUND_ROLE]]):
+                conn.execute(
+                    """UPDATE txn SET category_id = (SELECT category_id FROM txn WHERE id = ?1)
+                       WHERE  id = ?2 AND category_source = ?3
+                         AND  NOT EXISTS (SELECT 1 FROM txn WHERE id = ?1 AND is_split = 1)""",
+                    (to_id, roles[REFUND_ROLE], REFUND_CATEGORY_SOURCE),
+                )
+            touched.append(roles[REFUND_ROLE])
+        elif not any(other["kind"] == LINK_KIND and {"txn_id": to_id, "role": REFUND_ROLE} in other["members"]
+                     for other in txn_links.links_for_txn(conn, to_id)):
+            # Each copy had its own category before, so the one leaving gets its back and the other keeps its own
+            # for when the pairing ends.
+            _release(conn, link["id"])
+            refund, payment = (dict(conn.execute(
+                "SELECT id, category_id, category_source, category_overridden, is_split FROM txn WHERE id = ?",
+                (txn_id,)).fetchone()) for txn_id in (to_id, roles[PAYMENT_ROLE]))
+            txn_links.create_link(
+                conn, LINK_KIND, [(payment["id"], PAYMENT_ROLE), (to_id, REFUND_ROLE)],
+                metadata={"refund_prior": _follow(conn, refund, payment)},
+            )
+            touched += [from_id, to_id]
+    owe_recurring_rescan(conn, touched)
 
 
 def reverse_batch_refund_links(conn: sqlite3.Connection, batch_id: str) -> int:

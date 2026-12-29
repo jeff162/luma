@@ -10,7 +10,7 @@ restored one becomes one again, so each move owes the rows' payees a recurring r
 (`owe_recurring_rescan`), recorded in the caller's transaction. The caller runs `settle_owed_rescans`
 once that transaction has committed. An Amazon order's card charge is out of the totals only because the
 order counts, so each move also has the marketplaces release or restore the links of the rows that moved.
-A row trashed as a confirmed duplicate gives its documents to the copy that was kept (`txn_handover`).
+A row trashed as a confirmed duplicate gives its documents and links to the copy that was kept (`txn_handover`).
 
 - **Only the move is owned here.** Why a row left (`rejection_reason`, `dedupe_resolved_by` and the
   other dedupe provenance) is the calling flow's record, written by it before the move, which reads it.
@@ -51,12 +51,12 @@ def _move(conn: sqlite3.Connection, ids: Iterable[str], *, set_sql: str, from_st
 def trash_txns(conn: sqlite3.Connection, ids: Iterable[str]) -> list[str]:
     """Trash the live rows among `ids`. Returns the ids trashed."""
     from backend.routers.import_export import marketplaces  # lazy: the vendors register from the import routers
-    from backend.services.txn_handover import move_duplicates_documents  # lazy: what it reaches trashes from here
+    from backend.services.txn_handover import move_duplicates_belongings  # lazy: what it reaches trashes from here
 
     trashed = _move(conn, ids, set_sql="trashed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
                     from_state_sql="trashed_at IS NULL")
     marketplaces.release_links(conn, trashed, permanently=False)
-    move_duplicates_documents(conn, trashed)
+    move_duplicates_belongings(conn, trashed)
     return trashed
 
 

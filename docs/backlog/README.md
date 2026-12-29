@@ -42,9 +42,6 @@ one file, not scan a monolith for the paragraph that applies.
   recommendation.
 - [Showing what was bought on eBay](ebay-purchase-detail.md) — import eBay's purchase history and
   add the item to the card charge that paid for it, so the row reads `eBay: <item>`. No decisions owed.
-- [Splits, reimbursements and purchases that stay correct when a transaction changes](split-and-claim-integrity.md) —
-  the Trash and removing a duplicate can leave the outstanding total, a purchase or a refund wrong with nothing
-  showing it.
 
 ## Sign-in
 

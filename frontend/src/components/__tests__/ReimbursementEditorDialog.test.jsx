@@ -100,6 +100,14 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+describe('a completed record that is open again', () => {
+  it('says why, and offers completing it', async () => {
+    open(record({ completed: false, completion: { txn_id: null, residual: 0 } }))
+    expect(await screen.findByRole('note')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Mark complete' })).toBeTruthy()
+  })
+})
+
 describe('completing', () => {
   it.each([
     ['a shortfall', {}],

@@ -52,7 +52,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   adds the difference to the split as uncategorized, and a split that no longer fits is removed, with what it held
   shown on the transaction. Category and outstanding totals could be wrong before, with nothing showing it.
 - Removing a duplicate no longer loses the split, reimbursement or documents of the copy that is removed. They go
-  to the copy that is kept, whether the duplicate was replaced, discarded or found when accounts were merged.
+  to the copy that is kept, whether the duplicate was replaced, discarded or found when accounts were merged. The
+  copy that is kept also takes the other's place in a multi-payment purchase and stays linked to its refund.
+- Trashing a repayment after its reimbursement was completed puts the money back in the outstanding total. The
+  reimbursement stayed complete, and nothing showed that the money was owed again.
 - Rules, a file's categories and undoing an accepted suggestion no longer move money a reimbursement claims out of
   the **Reimbursable** group. The reimbursement stayed open, but what it was owed dropped out of the outstanding
   total.

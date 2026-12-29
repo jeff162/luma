@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from backend.routers.import_export.amazon import merge_unaccounted_charges
-from backend.routers.import_export.core import restore_confirmed_duplicates_of
+from backend.routers.import_export.core import restore_confirmed_duplicates_of, undo_batches
 from backend.services.connection_dedupe import _confirm_duplicate
 from backend.services.duplicate_detection import (
     promote_in_group_suspects_to_confirmed,
@@ -20,6 +20,8 @@ from backend.services.duplicate_detection import (
     resolve_suspect,
     restore_rejected_duplicate,
 )
+from backend.services.purchase_links import create_purchase, purchase_for_txn
+from backend.services.refund_links import pair_stated_refunds, refund_map_for
 from backend.services.reimbursements import (
     claimed_amounts,
     complete,
@@ -28,7 +30,7 @@ from backend.services.reimbursements import (
     outstanding,
     reopen,
 )
-from backend.services.txn_links import create_link
+from backend.services.txn_links import create_link, links_for_txn
 from backend.services.txn_splits import get_split_parts, save_split
 from backend.tests.test_reimbursements import ReimbursementTestCase
 
@@ -271,3 +273,133 @@ class DocumentTests(HandoverCase):
                         confirming[node.name] = "trash_txns(" in text[marks[-1].end():]
         self.assertGreaterEqual(len(confirming), 6)
         self.assertEqual([name for name, trashes in confirming.items() if not trashes], [])
+
+
+class LinkTests(HandoverCase):
+    """The place a removed copy had in a purchase or a refund pairing."""
+
+    WAYS = {
+        "reject": lambda self, conn, new: resolve_suspect(conn, new, action="reject"),
+        "merge": lambda self, conn, new: promote_in_group_suspects_to_confirmed(conn, [self.account]),
+        "rescan": lambda self, conn, new: _confirm_duplicate(
+            conn, new, self._row(conn, new)["suspect_duplicate_of"], "connection_rescan"),
+    }
+
+    def _each_way(self):
+        """`(conn, removed, kept)` and what confirms them, once for each way, on an empty ledger."""
+        for name, confirm in {**self.WAYS, "replace": None}.items():
+            with self.subTest(name), self._db() as conn:
+                conn.execute("DELETE FROM txn")
+                old, new = self._pair(conn)
+                if confirm:
+                    yield conn, new, old, lambda: confirm(self, conn, new)
+                else:
+                    yield conn, old, new, lambda: resolve_suspect(conn, new, action="replace")
+
+    def _refund(self, conn, payment, refund):
+        """`refund` paired with `payment` and following it, as `pair_stated_refunds` leaves them."""
+        prior = {k: self._row(conn, refund)[k] for k in ("category_id", "category_source", "category_overridden")}
+        create_link(conn, "refund", [(payment, "payment"), (refund, "refund")], metadata={"refund_prior": prior})
+        conn.execute("UPDATE txn SET category_id = ?, category_source = 'refund', category_overridden = 0 WHERE id = ?",
+                     (self._row(conn, payment)["category_id"], refund))
+
+    def _payments(self, conn, txn_id):
+        purchase = purchase_for_txn(conn, txn_id)
+        return purchase and {p["txn_id"] for p in purchase["payments"]}
+
+    def test_the_kept_copy_takes_the_place_in_the_purchase(self):
+        for conn, removed, kept, confirm in self._each_way():
+            deposit = self._txn(conn, amount=80.0, date="2025-06-01", name="Deposit")
+            create_purchase(conn, [removed, deposit], label="Counters")
+            confirm()
+            self.assertIsNotNone(self._row(conn, removed)["trashed_at"])
+            self.assertEqual(self._payments(conn, kept), {kept, deposit})
+            self.assertEqual(purchase_for_txn(conn, kept)["linked_total"], 580.0)
+
+    def test_two_copies_in_one_purchase_are_one_payment(self):
+        for conn, removed, kept, confirm in self._each_way():
+            create_purchase(conn, [removed, kept])
+            confirm()
+            self.assertIsNone(purchase_for_txn(conn, kept))
+
+    def test_copies_in_different_purchases_are_never_settled_unasked(self):
+        for conn, removed, kept, confirm in self._each_way():
+            first, second = (self._txn(conn, amount=a, date="2025-06-01", name="Other") for a in (80.0, 90.0))
+            create_purchase(conn, [removed, first])
+            create_purchase(conn, [kept, second])
+            result = confirm()
+            self.assertEqual(self._payments(conn, kept), {kept, second})
+            self.assertEqual(self._payments(conn, removed), {removed, first})
+            if isinstance(result, dict) and not result["resolved"]:
+                self.assertIn("purchase", result["detail"])
+            if result == 0 or (isinstance(result, dict) and result.get("action") != "reject"):
+                self.assertIsNone(self._row(conn, removed)["trashed_at"])
+
+    def test_one_merge_never_takes_two_copies_from_different_purchases(self):
+        for chained in (False, True):
+            with self.subTest(chained=chained), self._db() as conn:
+                conn.execute("DELETE FROM txn")
+                kept, first = self._pair(conn)
+                # Three alike are left for review as repeats, so this takes an amount the source revised since.
+                second = self._txn(conn, amount=510.0)
+                conn.execute("UPDATE txn SET suspect_duplicate_of = ?, suspect_duplicate_reason = 'cross_account' "
+                             "WHERE id = ?", (first if chained else kept, second))
+                others = [self._txn(conn, amount=a, date="2025-06-01", name="Other") for a in (80.0, 90.0)]
+                create_purchase(conn, [first, others[0]])
+                create_purchase(conn, [second, others[1]])
+                self.assertEqual(promote_in_group_suspects_to_confirmed(conn, [self.account]), 1)
+                live = [t for t in (kept, first, second) if self._row(conn, t)["trashed_at"] is None]
+                self.assertEqual(len(live), 2)
+                self.assertEqual(sorted(o for t in live for o in self._payments(conn, t) - {t}), sorted(others))
+
+    def test_a_refund_stays_with_its_payment(self):
+        for conn, removed, kept, confirm in self._each_way():
+            conn.execute("UPDATE txn SET category_id = ? WHERE id = ?", (self.entertainment, removed))
+            refund = self._txn(conn, amount=-60.0, date="2025-06-01", category=self.receivable, name="Money back")
+            self._refund(conn, removed, refund)
+            confirm()
+            self.assertEqual([o["id"] for o in refund_map_for(conn, [kept])[kept]["others"]], [refund])
+            pair_stated_refunds(conn)
+            row = self._row(conn, refund)
+            self.assertEqual((row["category_id"], row["category_source"]),
+                             (self._row(conn, kept)["category_id"], "refund"))
+
+    def test_a_refund_a_reimbursement_claims_keeps_its_category(self):
+        with self._db() as conn:
+            old, new = self._pair(conn)
+            refund = self._txn(conn, amount=-60.0, date="2025-06-01", category=self.receivable, name="Money back")
+            create_reimbursement(conn, self._claims(refund))
+            self._refund(conn, old, refund)
+            conn.execute("UPDATE txn SET category_id = ? WHERE id = ?", (self.receivable, refund))
+            resolve_suspect(conn, new, action="replace")
+            self.assertEqual(self._row(conn, refund)["category_id"], self.receivable)
+            self.assertEqual([o["id"] for o in refund_map_for(conn, [new])[new]["others"]], [refund])
+
+    def test_a_kept_refund_follows_the_payment_and_the_removed_one_gets_its_category_back(self):
+        for conn, removed, kept, confirm in self._each_way():
+            conn.execute("UPDATE txn SET amount = -500.0 WHERE id IN (?, ?)", (removed, kept))
+            before = self._row(conn, removed)["category_id"]
+            payment = self._txn(conn, amount=700.0, date="2025-06-01", category=self.entertainment, name="Payment")
+            self._refund(conn, payment, removed)
+            confirm()
+            row = self._row(conn, kept)
+            self.assertEqual((row["category_id"], row["category_source"]), (self.entertainment, "refund"))
+            self.assertEqual(self._row(conn, removed)["category_id"], before)
+            self.assertEqual(links_for_txn(conn, removed), [])
+
+    def test_undoing_the_import_of_the_kept_copy_gives_both_back(self):
+        with self._db() as conn:
+            old, new = self._pair(conn)
+            conn.execute("INSERT INTO import_batch (id, filename, status) VALUES ('b', 'new.csv', 'completed')")
+            conn.execute("UPDATE txn SET import_batch_id = 'b' WHERE id = ?", (new,))
+            conn.execute("UPDATE txn SET category_id = ? WHERE id = ?", (self.entertainment, old))
+            deposit = self._txn(conn, amount=80.0, date="2025-06-01", name="Deposit")
+            refund = self._txn(conn, amount=-60.0, date="2025-06-01", name="Money back")
+            create_purchase(conn, [old, deposit])
+            self._refund(conn, old, refund)
+            resolve_suspect(conn, new, action="replace")
+            self.assertEqual(self._payments(conn, new), {new, deposit})
+            undo_batches(conn, ["b"])
+            self.assertEqual(self._payments(conn, old), {old, deposit})
+            self.assertEqual([o["id"] for o in refund_map_for(conn, [old])[old]["others"]], [refund])
+            self.assertEqual(self._row(conn, refund)["category_id"], self.entertainment)

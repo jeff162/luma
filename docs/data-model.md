@@ -1517,8 +1517,11 @@ happens when accounts are merged, so the order of importing and merging does not
   the one kept has a split, a claim or a category set by hand, an automatic match is left for review, and a
   discard leaves the work on the discarded copy. A merge in Amazon reconciliation is refused instead, since the
   charge it keeps cannot be split.
+- **Its place in a purchase and in a refund pairing goes to the one kept as well.** Two copies in one purchase were
+  one payment, so one leaves it. Copies in different purchases are handled like two splits: a replace and an Amazon
+  merge are refused, an automatic match is left for review, and a discard leaves the link on the discarded copy.
 - **The split is copied and the claims move**, so undoing brings the removed copy back split, and no debt is
-  counted twice. A copy restored because the kept one is leaving the ledger takes both back.
+  counted twice. A copy restored because the kept one is leaving the ledger takes both back, with the links.
 - **A flag whose match has left the ledger is never confirmed.** It would remove the only copy.
 
 **A change to the matching rules applies to transactions already held.** Raise `DUPLICATE_DETECTION_VERSION` with any
@@ -2036,6 +2039,9 @@ refund returns, `services/refund_links.py` pairs the two, and the refund takes t
   changes, because a category is written from many places.
 - **It does not follow a split payment**, which has no single category.
 - **A refund a reimbursement claims money in stays where it is**, and keeps that category if the pairing ends.
+- **The copy kept from a duplicate takes the removed one's place**, whether that was the payment or the refund. A
+  refund that follows takes the kept payment's category. The pair is not checked again, because the source stated it
+  and the kept copy may be on another account.
 - **A refund the user categorized is linked and left where it is.** Categorizing one later ends the following.
 - **The two can arrive in either order, in different imports.**
 
@@ -2507,9 +2513,7 @@ already right. The link adds the relationship, and no report reads it.
 - **A transaction belongs to at most one purchase**, or one payment would count whole in two purchase totals.
   Dividing one payment is a [split](#transaction-splits).
 - **A purchase has at least two payments.** One left with fewer is deleted, whether the payment was unlinked or
-  deleted for good.
-  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
-  A payment in the Trash still belongs, since it can be restored, but is not counted.
+  deleted for good. A payment in the Trash still belongs, since it can be restored, but is not counted.
 - **Payments may differ in sign.** A refund is part of what the purchase cost.
 - **Every member has the role `payment`.** The dates show which came first.
 
@@ -2536,7 +2540,6 @@ repayment that never arrives needs no assumption.
 - **An empty category here is normal**: nothing is owed at the moment. The empty-category cleanup leaves the
   group alone but offers its empty categories like any others.
 - **The outstanding total equals the group's balance**, whatever has happened to the records below.
-  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
   A filter on the report marks matching entries and never changes the total.
 
 ### Reimbursement records
@@ -2579,6 +2582,10 @@ category for any difference.
   provenance. If the transaction or a category in the copy has changed since, restoring would discard that
   change, so it is refused with the reason and the amount to put back in the group. Once the group holds that
   amount again, reopening brings back only the claim and leaves the transaction as it is.
+- **A record is complete only while its claims balance.** Completing leaves them balanced, so one that loses a
+  transaction to the Trash or to deletion is open again, and what it is owed is back in the outstanding total.
+  Restoring the transaction completes it again. This is worked out on every read and nothing is written. Changing
+  its claims while it is open drops the completion, and what completing moved stays where it is.
 - **A record with only repayments is a credit.** It completes like a surplus.
 
 ### Reminders

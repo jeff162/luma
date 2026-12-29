@@ -445,8 +445,15 @@ export default function ReimbursementEditorDialog({
             />
           )}
 
+          {reimbursement.completion && !reimbursement.completed ? (
+            <div role="note" style={changeNoteStyle}>
+              This was completed. It is open again because one of its transactions was trashed, deleted or restored
+              since.
+            </div>
+          ) : null}
+
           {(reimbursement.amount_changes || []).map(change => (
-            <div key={change.txn_id} role="note" style={{ padding: '6px 8px', borderRadius: 6, border: '1px solid var(--warning)', background: 'var(--surface2)', fontSize: 12.5 }}>
+            <div key={change.txn_id} role="note" style={changeNoteStyle}>
               {reimbursementAmountChange(change)}
             </div>
           ))}
@@ -793,6 +800,10 @@ function MemberRow({ member, isThisRow, onRemove }) {
 const selectStyle = {
   font: 'inherit', fontSize: 12.5, padding: '4px 6px', borderRadius: 6,
   border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)',
+}
+
+const changeNoteStyle = {
+  padding: '6px 8px', borderRadius: 6, border: '1px solid var(--warning)', background: 'var(--surface2)', fontSize: 12.5,
 }
 
 const fieldLabelStyle = {

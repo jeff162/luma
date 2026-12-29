@@ -8,9 +8,10 @@ What moves from one copy of a transaction to the other when one of them leaves t
 - **The reimbursement claims move**, because a claim is on one transaction only, together with the category or
   split that holds the money they claim.
 - **The documents move.** One the other copy already has stays where it is.
+- **The place in a purchase and in a refund pairing moves**, unless the other copy is in a purchase of its own.
 
-`duplicate_detection.carry_user_edits` copies the category, name, notes and tags. A purchase, refund, wallet or
-Amazon link moves with neither.
+`duplicate_detection.carry_user_edits` copies the category, name, notes and tags. A wallet or Amazon link moves
+with neither.
 
 See ``docs/data-model.md`` -> *Soft duplicates*, *Transaction splits* and *Attached documents*.
 """
@@ -22,7 +23,9 @@ from collections.abc import Iterable
 from typing import Optional
 
 from backend.services.amount_revision import fit_to_amount
+from backend.services.purchase_links import PURCHASE_LINK_KIND, move_payment, purchases_differ
 from backend.services.recurring_detection import owe_recurring_rescan
+from backend.services.refund_links import LINK_KIND as REFUND_LINK_KIND, move_pairings
 from backend.services.reimbursements import has_reimbursement, move_transaction_claims
 from backend.services.txn_splits import SPLIT_CATEGORY_SOURCE, is_split, second_record_refusal
 
@@ -33,8 +36,17 @@ def holds_split_or_claim(conn: sqlite3.Connection, txn_id: str) -> bool:
     return is_split(conn, txn_id) or has_reimbursement(conn, txn_id)
 
 
+def needs_hand_over(conn: sqlite3.Connection, from_id: str, to_id: str) -> bool:
+    """Whether confirming `from_id` as the duplicate has to go through `hand_over_unasked`, which may decline."""
+    return holds_split_or_claim(conn, from_id) or purchases_differ(conn, [from_id, to_id])
+
+
 def hand_over_refusal(conn: sqlite3.Connection, from_id: str, to_id: str) -> Optional[str]:
-    """Why `to_id` cannot take the split and claims of `from_id`, or None where it can or there are none."""
+    """Why `to_id` cannot take the split, claims and purchase of `from_id`, or None where it can or there are
+    none."""
+    if purchases_differ(conn, [from_id, to_id]):
+        return ("Each transaction is a payment of a different purchase, and only one can be kept. Remove it from one "
+                "of the purchases first.")
     if not holds_split_or_claim(conn, from_id):
         return None
     if holds_split_or_claim(conn, to_id):
@@ -77,7 +89,8 @@ def hand_over(conn: sqlite3.Connection, from_id: str, to_id: str) -> None:
 
 def hand_over_unasked(conn: sqlite3.Connection, from_id: str, to_id: str) -> bool:
     """Hand over where nobody chose which copy's work to keep. False, with nothing written, where that would
-    replace a split, a claim or a category set by hand, or where `to_id` is not in the ledger."""
+    replace a split, a claim or a category set by hand, where each is in a different purchase, or where `to_id` is
+    not in the ledger."""
     target = conn.execute(
         "SELECT category_overridden, category_source FROM txn WHERE id = ? AND trashed_at IS NULL", (to_id,)
     ).fetchone()
@@ -90,11 +103,12 @@ def hand_over_unasked(conn: sqlite3.Connection, from_id: str, to_id: str) -> boo
 
 
 def give_back(conn: sqlite3.Connection, from_id: str, to_id: str) -> None:
-    """Return the split, claims and documents to a copy restored because the one kept in its place is leaving.
+    """Return the split, claims, documents and links to a copy restored because the one kept in its place is leaving.
     What the kept one holds is the later version, so it replaces the restored copy's own split."""
     if not has_reimbursement(conn, to_id) and not second_record_refusal(conn, to_id):
         hand_over(conn, from_id, to_id)
     move_documents(conn, from_id, to_id)
+    move_links(conn, from_id, to_id)
 
 
 def move_documents(conn: sqlite3.Connection, from_id: str, to_id: str) -> None:
@@ -107,19 +121,31 @@ def move_documents(conn: sqlite3.Connection, from_id: str, to_id: str) -> None:
     )
 
 
-def move_duplicates_documents(conn: sqlite3.Connection, txn_ids: Iterable[str]) -> None:
-    """Move the documents of the confirmed duplicates among these rows to the copies kept in their place."""
+def move_links(conn: sqlite3.Connection, from_id: str, to_id: str) -> None:
+    """Put one copy in the other's place in its purchase and its refund pairings."""
+    move_payment(conn, from_id, to_id)
+    move_pairings(conn, from_id, to_id)
+
+
+def move_duplicates_belongings(conn: sqlite3.Connection, txn_ids: Iterable[str]) -> None:
+    """Move the documents and the links of the confirmed duplicates among these rows to the copies kept in their
+    place."""
     ids = list(dict.fromkeys(txn_ids))
     holders: list[str] = []
     for start in range(0, len(ids), _CHUNK):
         chunk = ids[start:start + _CHUNK]
         holders += [r["txn_id"] for r in conn.execute(
-            f"SELECT DISTINCT txn_id FROM document WHERE txn_id IN ({','.join('?' * len(chunk))}) ORDER BY txn_id",
-            chunk,
+            f"""SELECT txn_id FROM document WHERE txn_id IN ({','.join('?' * len(chunk))})
+                UNION
+                SELECT m.txn_id FROM txn_link_member m JOIN txn_link l ON l.id = m.link_id
+                WHERE  l.kind IN (?, ?) AND m.txn_id IN ({','.join('?' * len(chunk))})
+                ORDER  BY 1""",
+            (*chunk, PURCHASE_LINK_KIND, REFUND_LINK_KIND, *chunk),
         )]
     for from_id, to_id in kept_copies(conn, holders).items():
         if conn.execute("SELECT 1 FROM txn WHERE id = ? AND trashed_at IS NULL", (to_id,)).fetchone():
             move_documents(conn, from_id, to_id)
+            move_links(conn, from_id, to_id)
 
 
 def kept_copies(conn: sqlite3.Connection, txn_ids: list[str]) -> dict[str, str]:

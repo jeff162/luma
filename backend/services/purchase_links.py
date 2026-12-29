@@ -316,6 +316,23 @@ def delete_purchase(conn: sqlite3.Connection, link_id: str) -> None:
     delete_link(conn, link_id)
 
 
+def purchases_differ(conn: sqlite3.Connection, txn_ids: Sequence[str]) -> bool:
+    """Whether these copies of one payment are in more than one purchase, so none can take the others' place."""
+    return len(set(_existing_purchase_ids(conn, txn_ids).values())) > 1
+
+
+def move_payment(conn: sqlite3.Connection, from_id: str, to_id: str) -> None:
+    """Put `to_id` in the place of `from_id` in its purchase. Does nothing where `to_id` is in another one. Where
+    both are in the same one, it held one payment twice, and is dropped if that leaves too few."""
+    linked = _existing_purchase_ids(conn, [from_id, to_id])
+    link_id = linked.get(from_id)
+    if not link_id or linked.get(to_id, link_id) != link_id:
+        return
+    # Added first: a purchase of two would be pruned while it held one (`trg_purchase_link_prune`).
+    add_member(conn, link_id, to_id, PAYMENT_ROLE)
+    remove_member(conn, link_id, from_id)
+
+
 def purchase_map_for(conn: sqlite3.Connection, txn_ids) -> dict[str, dict]:
     """Per transaction, the purchase it belongs to as the ledger row needs it — the label, this
     payment's ordinal, and the purchase's figures.

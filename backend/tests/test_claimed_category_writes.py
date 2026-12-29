@@ -207,6 +207,7 @@ class EveryCategoryWriteTests(ClaimedCategoryCase):
             _CORE + "_adopt_batch_file_labels", _CORE + "_set_batch_imported_category_usage",
             "services/duplicate_detection.py:resolve_suspect", "services/duplicate_detection.py:carry_user_edits",
             "services/refund_links.py:_follow", "services/refund_links.py:_release",
+            "services/refund_links.py:move_pairings",
             "services/txn_handover.py:hand_over",
         )},
     }

@@ -306,12 +306,8 @@ def receivable_parts_map(conn: sqlite3.Connection, txn_ids: Sequence[str]) -> di
     return {txn_id: parts.get(txn_id, []) for txn_id in ids}
 
 
-def _claims_by_txn(
-    conn: sqlite3.Connection, txn_ids: Sequence[str], *, as_shown: bool = False
-) -> dict[str, list[dict]]:
-    """Every reimbursement claim standing against these transactions, whichever link holds it. `as_shown` gives
-    the ones to display instead (`_shown_claims`)."""
-    read = _shown_claims if as_shown else _read_claims
+def _claims_by_txn(conn: sqlite3.Connection, txn_ids: Sequence[str]) -> dict[str, list[dict]]:
+    """Every reimbursement claim standing against these transactions, whichever link holds it."""
     ids = _unique(txn_ids)
     if not ids:
         return {}
@@ -326,7 +322,7 @@ def _claims_by_txn(
     wanted = set(ids)
     claimed: dict[str, list[dict]] = {}
     for row in rows:
-        for txn_id, claim in read(row["metadata_json"]).items():
+        for txn_id, claim in _read_claims(row["metadata_json"]).items():
             if txn_id in wanted:
                 claimed.setdefault(txn_id, []).append({"link_id": row["link_id"], **claim})
     return claimed
@@ -509,13 +505,28 @@ def _read_claims(metadata) -> dict[str, dict]:
     return claims
 
 
-def _shown_claims(metadata) -> dict[str, dict]:
+def _standing_residual(metadata, live_ids: set[str]) -> float:
+    """What the claims on the transactions still in the ledger add up to."""
+    return round(sum(claim["amount"] for txn_id, claim in _read_claims(metadata).items() if txn_id in live_ids), 2)
+
+
+def _is_completed(metadata, live_ids: set[str]) -> bool:
+    """Whether a record is finished: it was completed, and its claims still balance.
+
+    Completing leaves them balanced, so a transaction trashed, deleted or restored since shows as a residual, and
+    the record is open while there is one. Worked out on every read, so no path that removes a transaction has to
+    remember it, and restoring the transaction finishes the record again."""
+    return bool(safe_json_dict(metadata).get("completion")) and abs(_standing_residual(metadata, live_ids)) < _CENT
+
+
+def _shown_claims(metadata, live_ids: set[str]) -> dict[str, dict]:
     """The claims a record is displayed with: for a completed one, those it was completed on.
 
     Completing reduces a claim by what it moved, to nothing for a full write-off, and nothing else records what was
     written off. Arithmetic reads `_read_claims`."""
-    completion = safe_json_dict(metadata).get("completion")
-    return _read_claims({"claims": completion.get("prior_claims")} if completion else metadata)
+    if not _is_completed(metadata, live_ids):
+        return _read_claims(metadata)
+    return _read_claims({"claims": safe_json_dict(metadata)["completion"].get("prior_claims")})
 
 
 def _read_remind_on(metadata) -> Optional[str]:
@@ -541,7 +552,8 @@ def _metadata(
     amount_changes: Optional[list[dict]] = None,
 ) -> dict:
     """The link's stored blob: its claims, the settlement record once it has one, the reminder, and what a
-    revised amount did to it (`_revise_claim`). Completing or reopening it by hand drops the last.
+    revised amount did to it (`_revise_claim`). Completing or reopening it by hand drops the last. A change to the
+    claims drops the completion of a record that is open again (`_is_completed`), since it described other claims.
 
     A free-text **note** used to ride here too. It was removed because it earned nothing: the record's
     name is free text already and appears everywhere the record does, while the note reached exactly one
@@ -605,9 +617,10 @@ def _member_rows(conn: sqlite3.Connection, links: Sequence[dict]) -> dict[str, l
     receivable = receivable_amounts(conn, txn_ids)
     by_link: dict[str, list[dict]] = {}
     for link in links:
-        claims = _shown_claims(link.get("metadata"))
-        standing = _read_claims(link.get("metadata"))
         linked = [rows[txn_id] for txn_id in _unique(m["txn_id"] for m in link.get("members", [])) if txn_id in rows]
+        live_ids = {row["txn_id"] for row in linked if row["trashed_at"] is None}
+        claims = _shown_claims(link.get("metadata"), live_ids)
+        standing = _read_claims(link.get("metadata"))
         members = []
         for row in sorted(linked, key=lambda r: (r["date"] or "", r["txn_id"])):
             claim = claims.get(row["txn_id"])
@@ -650,8 +663,7 @@ def _summarize(link: dict, members: Sequence[dict]) -> dict:
     live = [member for member in members if not member["trashed"]]
     owed = round(sum(m["claim"] for m in live if m["claim"] > 0), 2)
     repaid = round(sum(m["claim"] for m in live if m["claim"] < 0), 2)
-    standing = _read_claims(metadata)
-    residual = round(sum(standing[m["txn_id"]]["amount"] for m in live if m["txn_id"] in standing), 2)
+    live_ids = {m["txn_id"] for m in live}
     remind_on = _read_remind_on(metadata)
     # The record's clock starts at its **oldest expense**, not at its creation or its earliest member of
     # any kind: a repayment arriving is progress, and letting it restart the clock would postpone the
@@ -663,9 +675,10 @@ def _summarize(link: dict, members: Sequence[dict]) -> dict:
         "counterparty": link.get("external_ref"),
         "owed": owed,
         "repaid": repaid,
-        "residual": residual,
+        "residual": _standing_residual(metadata, live_ids),
+        # Kept on a record that is open again, which is how a surface can say why.
         "completion": metadata.get("completion"),
-        "completed": bool(metadata.get("completion")),
+        "completed": _is_completed(metadata, live_ids),
         "created_at": link.get("created_at"),
         # `None` means "follow the household default", `""` means the user switched this one off, and a
         # date means they chose it. The three are distinct on purpose — see `_read_remind_on`.
@@ -903,7 +916,7 @@ def update_reimbursement(
 
 def add_claims(conn: sqlite3.Connection, link_id: str, claims: Iterable[dict]) -> dict:
     """Attach more portions — the "the repayment finally arrived" path."""
-    reimbursement = _require_open(_load(conn, link_id), "add transactions to")
+    _require_open(_load(conn, link_id), "add transactions to")
     link = get_link(conn, link_id)
     existing = _read_claims(link.get("metadata"))
     resolved = _resolve_claims(
@@ -917,7 +930,7 @@ def add_claims(conn: sqlite3.Connection, link_id: str, claims: Iterable[dict]) -
     set_metadata(
         conn, link_id,
         _metadata(
-            merged, reimbursement.get("completion"), _read_remind_on(link.get("metadata")),
+            merged, None, _read_remind_on(link.get("metadata")),
             # A portion claimed again answers the note that said it was released.
             [c for c in _read_amount_changes(link.get("metadata")) if c.get("txn_id") not in resolved],
         )
@@ -927,7 +940,7 @@ def add_claims(conn: sqlite3.Connection, link_id: str, claims: Iterable[dict]) -
 
 def remove_transaction(conn: sqlite3.Connection, link_id: str, txn_id: str) -> Optional[dict]:
     """Detach one portion. Removing the last one drops the link, which would otherwise describe nothing."""
-    reimbursement = _require_open(_load(conn, link_id), "change")
+    _require_open(_load(conn, link_id), "change")
     link = get_link(conn, link_id)
     claims = _read_claims(link.get("metadata"))
     if txn_id not in claims:
@@ -940,7 +953,7 @@ def remove_transaction(conn: sqlite3.Connection, link_id: str, txn_id: str) -> O
     set_metadata(
         conn, link_id,
         _metadata(
-            claims, reimbursement.get("completion"), _read_remind_on(link.get("metadata")),
+            claims, None, _read_remind_on(link.get("metadata")),
             _read_amount_changes(link.get("metadata")),
         )
     )
@@ -1800,25 +1813,27 @@ def reimbursement_map_for(conn: sqlite3.Connection, txn_ids) -> dict[str, list[d
     ids = _unique(txn_ids)
     if not ids:
         return {}
-    by_txn = _claims_by_txn(conn, ids, as_shown=True)
-    if not by_txn:
-        return {}
-    wanted_links = {claim["link_id"] for claims in by_txn.values() for claim in claims}
-    summaries = _load_many(conn, wanted_links)
+    link_ids = [row["id"] for row in conn.execute(
+        f"""SELECT DISTINCT l.id FROM txn_link l JOIN txn_link_member m ON m.link_id = l.id
+            WHERE  l.kind = ? AND m.txn_id IN ({",".join("?" for _ in ids)})
+            ORDER  BY l.created_at, l.rowid""",
+        [REIMBURSEMENT_LINK_KIND, *ids],
+    )]
+    summaries = _load_many(conn, link_ids)
+    wanted = set(ids)
     mapped: dict[str, list[dict]] = {}
-    for txn_id, claims in by_txn.items():
-        mapped[txn_id] = [
-            {
-                "id": summary["id"],
-                "counterparty": summary["counterparty"],
-                "owed": summary["owed"],
-                "repaid": summary["repaid"],
-                "residual": summary["residual"],
-                "completed": summary["completed"],
-                "claim": claim["amount"],
-                "claim_label": claim.get("label"),
-            }
-            for claim in claims
-            for summary in [summaries[claim["link_id"]]]
-        ]
+    for link_id in link_ids:
+        summary = summaries[link_id]
+        for member in summary["members"]:
+            if member["txn_id"] in wanted:
+                mapped.setdefault(member["txn_id"], []).append({
+                    "id": summary["id"],
+                    "counterparty": summary["counterparty"],
+                    "owed": summary["owed"],
+                    "repaid": summary["repaid"],
+                    "residual": summary["residual"],
+                    "completed": summary["completed"],
+                    "claim": member["claim"],
+                    "claim_label": member["claim_label"],
+                })
     return mapped

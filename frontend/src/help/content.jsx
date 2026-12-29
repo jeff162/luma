@@ -1094,7 +1094,8 @@ export const HELP_TOPICS = [
         <p>
           A refund against the purchase can be linked, and the total then reads as the net.
           If a transaction linked into a multi-payment purchase is sent to the trash, it stays
-          listed on the payment record, struck through.
+          listed on the payment record, struck through. Once it is deleted for good it leaves the purchase, and a
+          purchase left with a single payment is removed.
         </p>
         <p>
           Where a single payment covered two separate
@@ -1246,6 +1247,10 @@ export const HELP_TOPICS = [
           <strong>Reopen</strong> undoes a completion, putting back whatever it moved. If the transaction was
           changed after that, the change is kept: the amount has to be put back in
           the <em>Reimbursable</em> group by hand before the record can be reopened.
+        </p>
+        <p>
+          A completed record opens again by itself if one of its transactions is trashed or deleted, because the
+          money is owed again. Restoring the transaction completes it again.
         </p>
 
         <h4>What the group will not allow</h4>
@@ -4118,6 +4123,11 @@ export const HELP_TOPICS = [
             these as <strong>Duplicate detected</strong>, and the extra copy is removed from there.
           </li>
         </ul>
+        <p>
+          The transaction that stays takes over the other one's split, reimbursements, documents, and its place in
+          a multi-payment purchase or as a refund. Where both have a split or a reimbursement, or each is in a
+          different purchase, <strong>Replace existing</strong> is refused until one of them is removed.
+        </p>
         <h4>Finding a removed transaction</h4>
         <p>
           A removed transaction is not deleted. It stays on the duplicate report of the file that imported

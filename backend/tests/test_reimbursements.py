@@ -62,6 +62,7 @@ from backend.services.reimbursements import (
     update_reimbursement,
 )
 from backend.services.txn_splits import get_split_parts, save_split
+from backend.services.txn_trash import restore_txns, trash_txns
 from backend.tests._api_client import api_client
 
 
@@ -647,6 +648,51 @@ class OutstandingReportTests(ReimbursementTestCase):
             balance = self._group_balance(conn)
         self.assertEqual(report["total"], 0.0)
         self.assertEqual(balance, 0.0)
+
+
+class CompletedRecordLosesARowTests(OutstandingReportTests):
+    def _repaid(self, conn, back=375):
+        expense, repayment = self._tickets(conn), self._repayment(conn, back)
+        link = create_reimbursement(conn, self._claims(expense, repayment))
+        complete(conn, link["id"], category_id=None if back == 375 else self.entertainment)
+        return expense, repayment, link["id"]
+
+    def _assert_total(self, conn, expected):
+        self.assertEqual((outstanding(conn)["total"], self._group_balance(conn)), (expected, expected))
+
+    def test_trashing_either_side_opens_it_and_restoring_finishes_it_again(self):
+        for back, trash_expense, total in ((375, False, 375.0), (375, True, -375.0), (350, False, 350.0)):
+            with self.subTest(back=back, trash_expense=trash_expense), self._db() as conn:
+                conn.execute("DELETE FROM txn")
+                conn.execute("DELETE FROM txn_link")
+                expense, repayment, link_id = self._repaid(conn, back)
+                gone, left = (expense, repayment) if trash_expense else (repayment, expense)
+                before = get_reimbursement(conn, link_id)
+                trash_txns(conn, [gone])
+                self._assert_total(conn, total)
+                self.assertFalse(get_reimbursement(conn, link_id)["completed"])
+                self.assertFalse(reimbursement_map_for(conn, [left])[left][0]["completed"])
+                restore_txns(conn, [gone])
+                self._assert_total(conn, 0.0)
+                self.assertEqual(get_reimbursement(conn, link_id), before)
+
+    def test_deleting_a_row_for_good_opens_it(self):
+        with self._db() as conn:
+            _, repayment, link_id = self._repaid(conn)
+            conn.execute("DELETE FROM txn WHERE id = ?", (repayment,))
+            self._assert_total(conn, 375.0)
+            self.assertEqual(due_reminders(conn, today="2027-01-01")["total"], 1)
+
+    def test_an_edit_while_it_is_open_drops_the_completion_and_a_rename_does_not(self):
+        with self._db() as conn:
+            _, repayment, link_id = self._repaid(conn, 350)
+            trash_txns(conn, [repayment])
+            self.assertTrue(update_reimbursement(conn, link_id, counterparty="Friends")["completion"])
+            other = self._repayment(conn, 350)
+            record = add_claims(conn, link_id, self._claims(other))
+            self.assertEqual((record["completion"], record["residual"]), (None, 0.0))
+            self.assertTrue(complete(conn, link_id)["completed"])
+            self._assert_total(conn, 0.0)
 
 
 class GroupGuardTests(ReimbursementTestCase):

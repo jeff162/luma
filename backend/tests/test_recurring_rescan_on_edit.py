@@ -575,6 +575,7 @@ class RecurringRescanOnEditTests(unittest.TestCase):
         "services/money_movement.py:suppress_batch_funding_legs": _CORE + "_record_arrivals",
         "services/refund_links.py:_follow": "services/refund_links.py:pair_stated_refunds",
         "services/refund_links.py:_release": "services/refund_links.py:pair_stated_refunds",
+        "services/refund_links.py:move_pairings": "services/refund_links.py:move_pairings",
         "services/reimbursements.py:_restore_state": "services/reimbursements.py:reopen",
         "services/reimbursements.py:_write_allocations": "services/reimbursements.py:complete",
         "services/wallet_pairs.py:_exclude": "services/wallet_pairs.py:pair_wallet_rows",

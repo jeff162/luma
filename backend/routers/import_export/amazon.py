@@ -70,6 +70,7 @@ from backend.services.demo_gate import require_no_demo_data
 from backend.routers.import_export import marketplaces
 from backend.services.txn_summaries import txn_summaries
 from backend.services.reimbursements import claimed_txn_ids
+from backend.services.purchase_links import purchases_differ
 from backend.services.txn_handover import holds_split_or_claim
 from backend.services.txn_trash import trash_txns
 from backend.services.amazon_import import (
@@ -2689,7 +2690,7 @@ def merge_duplicate_charges(conn: sqlite3.Connection, order_link_id: str, *,
         raise ValueError("These charges are still pending. They can be merged once one posts.")
     survivor = _richest_charge(conn, posted)
     losers = [c for c in copies if c != survivor]
-    _refuse_losing_work(conn, losers)
+    _refuse_losing_work(conn, survivor, losers)
     with _owing_rescan(conn, [order_link_id], copies):
         _fold_charge_detail(conn, survivor, losers)
         for c in losers:
@@ -2701,9 +2702,12 @@ def merge_duplicate_charges(conn: sqlite3.Connection, order_link_id: str, *,
     return {"status": "merged", "survivor_id": survivor, "trashed": losers}
 
 
-def _refuse_losing_work(conn: sqlite3.Connection, loser_ids: list[str]) -> None:
+def _refuse_losing_work(conn: sqlite3.Connection, survivor_id: str, loser_ids: list[str]) -> None:
     """Refuse a merge that would trash a split or a reimbursement claim. The copy kept is an order's charge, or
-    waits to be one, and the order counts its money, so it cannot take them."""
+    waits to be one, and the order counts its money, so it cannot take them. Copies in different purchases are
+    refused too, since the one kept can only be in one."""
+    if purchases_differ(conn, [survivor_id, *loser_ids]):
+        raise ValueError("These copies are payments of different purchases. Remove them from all but one first.")
     if any(holds_split_or_claim(conn, loser_id) for loser_id in loser_ids):
         raise ValueError("The copy this would remove has a split or a reimbursement. Remove that first.")
 
@@ -2750,7 +2754,7 @@ def merge_unaccounted_charges(conn: sqlite3.Connection, charge_txn_ids: list) ->
         raise ValueError("These charges don't look like copies of one charge (different account or amount)")
     survivor = _richest_charge(conn, ids)
     losers = [c for c in ids if c != survivor]
-    _refuse_losing_work(conn, losers)
+    _refuse_losing_work(conn, survivor, losers)
     _fold_charge_detail(conn, survivor, losers)
     for c in losers:
         _trash_merged_copy(conn, c, survivor)
