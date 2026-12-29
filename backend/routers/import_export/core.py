@@ -75,6 +75,7 @@ from backend.services.categorizer import (
 )
 from backend.services import ingest_followups, rule_alerts, rule_conflicts
 from backend.services.recurring_detection import owe_full_recurring_scan, owe_recurring_rescan, settle_owed_rescans
+from backend.services.txn_handover import give_back
 from backend.services.txn_trash import restore_txns
 from backend.services.account_types import require_account_type
 from backend.services.account_groups import group_owner_sql, joined_group_owner_sql, set_account_parent
@@ -6063,20 +6064,27 @@ def update_batch_imported_category_usage(batch_id: str, body: BatchImportedCateg
 def restore_confirmed_duplicates_of(conn, txn_ids: list[str]) -> list[str]:
     """Bring back the rows trashed as confirmed duplicates of rows about to be deleted, while those rows are
     still there to be named. Returns the ids restored. Run by whatever deletes transactions without judging
-    them: `undo_batches`, which has the reasoning, and deleting an account with its transactions."""
-    twin_ids = [row["id"] for row in conn.execute(
+    them: `undo_batches`, which has the reasoning, and deleting an account with its transactions. One copy of
+    each takes back the split, claims and documents the kept row had."""
+    twins = conn.execute(
         """
-        SELECT id FROM txn
+        SELECT id, suspect_duplicate_of AS kept_id FROM txn
         WHERE  rejection_reason = 'duplicate_confirmed'
           AND  suspect_duplicate_of IN (SELECT value FROM json_each(?))
+        ORDER  BY trashed_at DESC, id
         """,
         (json.dumps(txn_ids),),
-    ).fetchall()]
+    ).fetchall()
+    twin_ids = [row["id"] for row in twins]
     conn.executemany(
         "UPDATE txn SET rejection_reason = NULL, dedupe_resolved_by = NULL, suspect_duplicate_of = NULL WHERE id = ?",
         [(i,) for i in twin_ids],
     )
     restore_txns(conn, twin_ids)
+    leaving = set(txn_ids)
+    heirs = {row["kept_id"]: row["id"] for row in reversed(twins) if row["id"] not in leaving}
+    for kept_id, twin_id in heirs.items():
+        give_back(conn, kept_id, twin_id)
     return twin_ids
 
 

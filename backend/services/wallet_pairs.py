@@ -119,6 +119,7 @@ from backend.services.reconciliation_attention import ledger_cached
 from backend.services.recurring_detection import owe_recurring_rescan, settle_owed_rescans
 from backend.services.reimbursements import REIMBURSEMENT_LINK_KIND, claimed_txn_ids
 from backend.services.review_flagging import REVIEW_PRIOR_KEY, restore_review_flag
+from backend.services.txn_handover import kept_copies
 from backend.services.txn_summaries import txn_summaries
 from backend.services.wallet_accounts import haystack_sql, match_text_sql, names_wallet, wallet_account_clause
 
@@ -275,7 +276,7 @@ class _Ledger:
                         purchase_of.setdefault(leg_id, []).extend(roles.get("purchase", []))
         # A leg's purchase merged into another copy of it is that copy now, and a copy already paired with
         # the card or bank charge accounts for the leg: the charge is the money the leg brought in.
-        kept = _kept_copies(conn, [p for ids in purchase_of.values() for p in ids if p not in self.wallet_by_id])
+        kept = kept_copies(conn, [p for ids in purchase_of.values() for p in ids if p not in self.wallet_by_id])
         self.covered_legs: set[str] = set()
         for leg_id, purchase_ids in purchase_of.items():
             for purchase_id in purchase_ids:
@@ -338,29 +339,6 @@ class _Ledger:
     def open_wallet_rows(self) -> list[dict]:
         return [r for r in self.wallet_rows if not r["is_pending"] and r["id"] not in self.paired_wallet
                 and r["id"] not in self.covered_legs]
-
-
-def _kept_copies(conn: sqlite3.Connection, txn_ids: list[str]) -> dict[str, str]:
-    """For each row confirmed as a duplicate, the copy kept in its place, followed through a copy that was
-    itself merged later. A chain that loops back (each copy trashed for the other) keeps nothing."""
-    kept: dict[str, str] = {}
-    for start in txn_ids:
-        current, seen = start, {start}
-        while True:
-            row = conn.execute(
-                "SELECT suspect_duplicate_of FROM txn WHERE id = ? AND trashed_at IS NOT NULL "
-                "AND rejection_reason = 'duplicate_confirmed'", (current,),
-            ).fetchone()
-            if not row or not row["suspect_duplicate_of"]:
-                break
-            current = row["suspect_duplicate_of"]
-            if current in seen:
-                current = start
-                break
-            seen.add(current)
-        if current != start:
-            kept[start] = current
-    return kept
 
 
 def _claim_cornered(wants: dict[str, list[str]]) -> list[str]:

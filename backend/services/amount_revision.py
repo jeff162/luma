@@ -39,11 +39,17 @@ _CENT = 0.005
 
 def revise_amount(conn: sqlite3.Connection, txn_id: str, amount: float) -> None:
     """Store the amount a source now gives this transaction, and fit its split and its claims to it."""
-    row = conn.execute("SELECT amount, is_split FROM txn WHERE id = ?", (txn_id,)).fetchone()
+    row = conn.execute("SELECT amount FROM txn WHERE id = ?", (txn_id,)).fetchone()
     if not row or row["amount"] == amount:
         return
     conn.execute("UPDATE txn SET amount = ? WHERE id = ?", (amount, txn_id))
-    before, after = round(float(row["amount"]), 2), round(float(amount), 2)
+    fit_to_amount(conn, txn_id, row["amount"])
+
+
+def fit_to_amount(conn: sqlite3.Connection, txn_id: str, before: float) -> None:
+    """Fit a transaction's split and claims, which were made on an amount of `before`, to the amount it has."""
+    row = conn.execute("SELECT amount, is_split FROM txn WHERE id = ?", (txn_id,)).fetchone()
+    before, after = round(float(before), 2), round(float(row["amount"]), 2)
     if before == after:
         return
     parts = get_split_parts(conn, txn_id) if row["is_split"] else []

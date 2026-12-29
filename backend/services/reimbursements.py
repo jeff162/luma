@@ -1021,6 +1021,43 @@ def _revise_claim(
     return described, reopened
 
 
+# ---------------------------------------------------------------------------
+# A claimed transaction replaced by its duplicate (`services/txn_handover.py`)
+# ---------------------------------------------------------------------------
+
+def _links_of(conn: sqlite3.Connection, txn_id: str) -> list[str]:
+    return [r["id"] for r in conn.execute(
+        "SELECT l.id FROM txn_link l JOIN txn_link_member m ON m.link_id = l.id WHERE l.kind = ? AND m.txn_id = ?",
+        (REIMBURSEMENT_LINK_KIND, txn_id))]
+
+
+def has_reimbursement(conn: sqlite3.Connection, txn_id: str) -> bool:
+    """Whether any reimbursement, open or completed, lists this transaction."""
+    return bool(_links_of(conn, txn_id))
+
+
+def move_transaction_claims(conn: sqlite3.Connection, from_id: str, to_id: str) -> None:
+    """Put `to_id` in the place of `from_id` in every reimbursement, where none lists `to_id`. A completed record
+    also names the transaction in what it keeps for reopening. The caller gives `to_id` the money claimed."""
+    def renamed(claims):
+        return {to_id if txn_id == from_id else txn_id: claim for txn_id, claim in (claims or {}).items()}
+
+    for link_id in _links_of(conn, from_id):
+        link = get_link(conn, link_id)
+        metadata = safe_json_dict(link["metadata"])
+        metadata["claims"] = renamed(metadata.get("claims"))
+        completion = metadata.get("completion")
+        if completion:
+            completion["prior_claims"] = renamed(completion.get("prior_claims"))
+        for entry in (completion or {}, *_read_amount_changes(metadata)):
+            if entry.get("txn_id") == from_id:
+                entry["txn_id"] = to_id
+        set_metadata(conn, link_id, metadata)
+        role = next(member["role"] for member in link["members"] if member["txn_id"] == from_id)
+        remove_member(conn, link_id, from_id)
+        add_member(conn, link_id, to_id, role)
+
+
 def _require_open(reimbursement: dict, action: str) -> dict:
     if reimbursement.get("completed"):
         raise ReimbursementError(

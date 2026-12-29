@@ -3836,15 +3836,21 @@ export const HELP_TOPICS = [
           <li><strong>Discard new</strong> &mdash; the new row is the duplicate.</li>
           <li><strong>Replace existing</strong> &mdash; the new row is the better record, such as the one on
             the correct account or the posted copy of a pending charge. The existing row is removed, and its
-            renames, notes and tags move to the new one.</li>
+            renames, notes, tags, split, reimbursements and documents move to the new one.</li>
         </ul>
+        <p>
+          Replace existing is refused when both rows have a split or a reimbursement. Remove it from one of
+          them first. Discard new moves the new row's documents to the existing row, and its split and
+          reimbursements unless the existing row has its own or a category set by hand.
+        </p>
         <p>
           When the existing copy is pending (marked <strong>P</strong>) and the new one has posted, use
           Replace existing. Discard new would keep the pending copy, which is left out of every total.
         </p>
         <p>
           With Replace existing, the category comes from the new row only when the new file is the only one
-          of the two whose imported categories are used. Otherwise the existing row's category is kept.
+          of the two whose imported categories are used. Otherwise the existing row's category is kept. A
+          split or a reimbursement on the existing row is always kept.
         </p>
       </>
     ),

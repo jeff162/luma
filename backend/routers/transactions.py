@@ -2406,6 +2406,8 @@ def resolve_suspect_duplicate(txn_id: str, body: SuspectResolveBody):
             raise HTTPException(status_code=404, detail="Transaction not found")
         if reason == "not_suspect":
             raise HTTPException(status_code=400, detail="Transaction is not flagged as a suspect duplicate")
+        if reason == "cannot_hand_over":
+            raise HTTPException(status_code=400, detail=result["detail"])
         if reason == "matched_missing":
             raise HTTPException(status_code=400, detail="The matched existing transaction no longer exists")
         if reason == "invalid_action":

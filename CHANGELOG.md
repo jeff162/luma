@@ -51,6 +51,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A split or a reimbursement stays correct when the bank changes the amount of its transaction. A larger amount
   adds the difference to the split as uncategorized, and a split that no longer fits is removed, with what it held
   shown on the transaction. Category and outstanding totals could be wrong before, with nothing showing it.
+- Removing a duplicate no longer loses the split, reimbursement or documents of the copy that is removed. They go
+  to the copy that is kept, whether the duplicate was replaced, discarded or found when accounts were merged.
 - Changing a transaction's category no longer erases its note. Notes already lost this way cannot be recovered.
 - **Refresh accounts** no longer puts a detached account back in the group it was mapped to, or hides the whole
   group after one of its accounts was made the primary.

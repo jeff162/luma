@@ -552,7 +552,8 @@ class RecurringRescanOnEditTests(unittest.TestCase):
         _AMAZON + "_exclude_charge": _AMAZON + "_owing_rescan",
         _AMAZON + "_restore_charge": _AMAZON + "_owing_rescan",
         _AMAZON + "reverse_amazon_order": _AMAZON + "reverse_amazon_order",
-        "services/amount_revision.py:_set_category": "services/amount_revision.py:revise_amount",
+        "services/amount_revision.py:_set_category": "services/amount_revision.py:fit_to_amount",
+        "services/amount_revision.py:revise_amount": "services/amount_revision.py:fit_to_amount",
         _CORE + "_insert_imported_transaction": _CORE + "_record_arrivals",
         _CORE + "_settle_pending": _CORE + "_record_arrivals",
         _CORE + "_apply_id_match": _CORE + "run_import_parsed",
@@ -582,9 +583,9 @@ class RecurringRescanOnEditTests(unittest.TestCase):
             "routers/transactions.py:create_transaction", "routers/transactions.py:update_amount",
             "routers/transactions.py:override_category", "routers/transactions.py:set_imported_category",
             "routers/transactions.py:update_merchant", "routers/transactions.py:clear_override",
-            "services/amount_revision.py:revise_amount", "services/data_problems.py:update_from_source", "services/duplicate_detection.py:resolve_suspect",
+            "services/data_problems.py:update_from_source", "services/duplicate_detection.py:resolve_suspect",
             "services/duplicate_detection.py:carry_user_edits", "services/import_batch_totals.py:delete_transactions",
-            "services/money_movement.py:reverse_batch_money_movement_links", "services/txn_trash.py:_move",
+            "services/money_movement.py:reverse_batch_money_movement_links", "services/txn_handover.py:hand_over", "services/txn_trash.py:_move",
         )},
     }
     # Writers whose rows no series is read off when they run: the demo ledger is scanned whole once it is

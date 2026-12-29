@@ -647,6 +647,8 @@ raised is in [Soft duplicates](#soft-duplicates).
   with it. None of these says anything about the two accounts.
 - **After a replace, the surviving row takes the other row's category**, fixed as a manual one, unless its own
   file is the only one of the two trusted for categories. A missing category is never copied.
+- **A replace takes the split and the reimbursement claims too**, whichever file is trusted. It is refused when
+  both rows have one, or when an Amazon order or a wallet payment counts the surviving row's money.
 - **The reason says how the texts agreed when the flag was raised, not how the accounts are related now.** The
   relationship is worked out from the current grouping whenever it is shown, so merging or detaching accounts
   needs no backfill.
@@ -1508,7 +1510,13 @@ happens when accounts are merged, so the order of importing and merging does not
 - **It is left for review among repeats of one purchase**, where only the date tells them apart, unless the two rows
   are on the same day and no other is.
 - **The posted copy stays** when the other is pending, and takes over the user's edits. A pending row with a split or
-  a link stays instead, because those cannot move. When both have one, the flag is left for review.
+  a link stays instead. When both have one, the flag is left for review.
+- **Any other copy removed gives its split and its claims to the one kept**, also when the user discards it. When
+  the one kept has a split, a claim or a category set by hand, an automatic match is left for review, and a
+  discard leaves the work on the discarded copy. A merge in Amazon reconciliation is refused instead, since the
+  charge it keeps cannot be split.
+- **The split is copied and the claims move**, so undoing brings the removed copy back split, and no debt is
+  counted twice. A copy restored because the kept one is leaving the ledger takes both back.
 - **A flag whose match has left the ledger is never confirmed.** It would remove the only copy.
 
 **A change to the matching rules applies to transactions already held.** Raise `DUPLICATE_DETECTION_VERSION` with any
@@ -2373,8 +2381,7 @@ SQLite cannot enforce a sum across rows, so `services/txn_splits.py` checks thes
   therefore counts distinct transactions, not rows.
 
 **A split is never lost silently.** No rule takes one, and a row that replaces its duplicate takes the split with
-it.
-*(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
+it ([Soft duplicates](#soft-duplicates)).
 
 - **`txn.category_id` keeps the category from before the split**, which removing the split restores. While
   `is_split` is set, a query about what a category holds reads the parts.
@@ -2441,8 +2448,8 @@ record, and the file is stored under `documents/` beside the data database. Both
   (`return_documents_to_stored`), so that it can be attached again after a re-import. It keeps the date it was
   added.
 - **A document follows its transaction into the Trash and back.**
-- **A row that replaces its duplicate takes the documents with it.**
-  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
+- **The row kept from a pair of duplicates takes the documents of the other.** A file it already has stays with the
+  other. Undoing does not move them back, unless the kept row is leaving the ledger.
 - **An identical file is kept once** on a transaction, and once in the stored set. Two copies of a receipt could
   not be told apart, so the copy already there stays.
 

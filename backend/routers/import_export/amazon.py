@@ -69,6 +69,7 @@ from backend.services.restore_state import require_no_pending_restore
 from backend.services.demo_gate import require_no_demo_data
 from backend.routers.import_export import marketplaces
 from backend.services.txn_summaries import txn_summaries
+from backend.services.txn_handover import holds_split_or_claim
 from backend.services.txn_trash import trash_txns
 from backend.services.amazon_import import (
     AmazonItem,
@@ -2685,6 +2686,7 @@ def merge_duplicate_charges(conn: sqlite3.Connection, order_link_id: str, *,
         raise ValueError("These charges are still pending. They can be merged once one posts.")
     survivor = _richest_charge(conn, posted)
     losers = [c for c in copies if c != survivor]
+    _refuse_losing_work(conn, losers)
     with _owing_rescan(conn, [order_link_id], copies):
         _fold_charge_detail(conn, survivor, losers)
         for c in losers:
@@ -2694,6 +2696,13 @@ def merge_duplicate_charges(conn: sqlite3.Connection, order_link_id: str, *,
         if survivor not in txn_links.member_txn_ids(conn, order_link_id, role="charge"):
             manual_link_charge(conn, order_link_id, survivor)
     return {"status": "merged", "survivor_id": survivor, "trashed": losers}
+
+
+def _refuse_losing_work(conn: sqlite3.Connection, loser_ids: list[str]) -> None:
+    """Refuse a merge that would trash a split or a reimbursement claim. The copy kept is an order's charge, or
+    waits to be one, and the order counts its money, so it cannot take them."""
+    if any(holds_split_or_claim(conn, loser_id) for loser_id in loser_ids):
+        raise ValueError("The copy this would remove has a split or a reimbursement. Remove that first.")
 
 
 def _trash_merged_copy(conn: sqlite3.Connection, loser_id: str, survivor_id: str) -> None:
@@ -2738,6 +2747,7 @@ def merge_unaccounted_charges(conn: sqlite3.Connection, charge_txn_ids: list) ->
         raise ValueError("These charges don't look like copies of one charge (different account or amount)")
     survivor = _richest_charge(conn, ids)
     losers = [c for c in ids if c != survivor]
+    _refuse_losing_work(conn, losers)
     _fold_charge_detail(conn, survivor, losers)
     for c in losers:
         _trash_merged_copy(conn, c, survivor)

@@ -152,6 +152,7 @@ from backend.services.connection_names import card_title_sql
 from backend.services.duplicate_pairing import TEXT_RELATION_RANK
 from backend.services.import_evidence import evidence_field_feeds_text_match
 from backend.services.recurring_detection import owe_recurring_rescan, payee_keys_for_ids
+from backend.services.txn_handover import give_back, hand_over, hand_over_refusal, hand_over_unasked, holds_split_or_claim
 from backend.services.txn_trash import restore_txns, trash_txns
 from backend.text_utils import sanitize_rule_merchant_text
 
@@ -4478,7 +4479,9 @@ def resolve_suspect(conn: sqlite3.Connection, txn_id: str, *, action: str) -> di
         ONLY when the incoming file is the sole one with that flag set; otherwise adopt the existing
         row's category (covers existing-only and the both/neither tie). The adopted category is
         written as a manual override so rule reruns don't undo it, and a NULL existing category is
-        never copied (we don't downgrade a categorized row to uncategorized). The existing row's manual
+        never copied (we don't downgrade a categorized row to uncategorized). A split or a reimbursement
+        claim on the existing row goes to the survivor whatever the files say (`txn_handover`), and the
+        replace is refused where the survivor cannot take it. The existing row's manual
         name, notes and tag choices move to the survivor (`carry_user_edits`). Unlike 'keep',
         'replace' does NOT assert the two accounts are distinct and does not cascade — it is a
         per-row "these are the same transaction" decision.
@@ -4511,6 +4514,9 @@ def resolve_suspect(conn: sqlite3.Connection, txn_id: str, *, action: str) -> di
         ).fetchone()
         if not existing:
             return {"resolved": False, "reason": "matched_missing"}
+        refusal = hand_over_refusal(conn, existing["id"], txn_id)
+        if refusal:
+            return {"resolved": False, "reason": "cannot_hand_over", "detail": refusal}
         incoming = conn.execute(
             "SELECT id, import_batch_id FROM txn WHERE id = ?", (txn_id,),
         ).fetchone()
@@ -4528,7 +4534,10 @@ def resolve_suspect(conn: sqlite3.Connection, txn_id: str, *, action: str) -> di
         # Adopt the existing row's categorization onto the surviving incoming row in every case
         # except where the incoming file is the SOLE file flagged to use its imported categories.
         keep_incoming_category = incoming_uses and not existing_uses
-        if not keep_incoming_category and existing["category_id"] is not None:
+        if holds_split_or_claim(conn, existing["id"]):
+            hand_over(conn, existing["id"], txn_id)
+        elif not keep_incoming_category and existing["category_id"] is not None \
+                and not holds_split_or_claim(conn, txn_id):
             conn.execute(
                 """
                 UPDATE txn
@@ -4567,6 +4576,8 @@ def resolve_suspect(conn: sqlite3.Connection, txn_id: str, *, action: str) -> di
         )
         return {"resolved": True, "action": "replace"}
     if action in ("reject", "trash"):
+        # Where the kept copy has work of its own, the user chose that copy and its work with it.
+        hand_over_unasked(conn, txn_id, row["suspect_duplicate_of"])
         # `dedupe_resolved_by='user'` records that this resolution is the user's explicit decision,
         # not an automatic side effect. The marker is what protects this row from being auto-
         # restored when accounts are detached — see detach_account / restore_auto_merged_after_detach.
@@ -5001,6 +5012,9 @@ def promote_in_group_suspects_to_confirmed(conn: sqlite3.Connection,
     row cannot give way either, because it holds structure of its own or other flags involve it, the flag stays
     for review.
 
+    **Any other suspect with a split or a reimbursement claim hands it to its target** (`txn_handover`). Where
+    the target has a split, a claim or a category set by hand, the flag stays for review.
+
     **A flag whose target has left the ledger is not promoted.** The target can be trashed after the flag
     was raised, and confirming against it would trash the charge's only live copy. The flag stays for
     review.
@@ -5054,7 +5068,12 @@ def promote_in_group_suspects_to_confirmed(conn: sqlite3.Connection,
     settled = {r["id"] for r in inverted}
     suspect_ids = {r["id"] for r in rows}
     for r in rows:
+        if r["id"] in settled:
+            continue
         if not r["suspect_pending"] or r["target_pending"]:
+            if holds_split_or_claim(conn, r["id"]) and (
+                    r["target_id"] in suspect_ids or not hand_over_unasked(conn, r["id"], r["target_id"])):
+                settled.add(r["id"])
             continue
         if not carries_structure(conn, r["id"]):
             carry_user_edits(conn, r["id"], r["target_id"], keep_own=True)
@@ -5160,7 +5179,8 @@ def carry_user_edits(conn: sqlite3.Connection, from_id: str, to_id: str, *, cate
                      keep_own: bool = False) -> None:
     """Copy what the user set by hand on one copy of a charge onto the copy that replaces it: a manual
     category, a manual name, notes the replacement lacks, and manual tag choices. What rules and imports
-    set is left alone, since the replacement was categorized and named by the same rules on arrival.
+    set is left alone, since the replacement was categorized and named by the same rules on arrival. A split or
+    a claimed category on the replacement is never written over.
     `category=False` leaves the category to a caller with its own rule for it. `keep_own` leaves what the user
     set on the replacement itself, for one that was in the ledger first, and the category of one that is split
     or linked. The caller settles the recurring rescan this owes."""
@@ -5177,7 +5197,7 @@ def carry_user_edits(conn: sqlite3.Connection, from_id: str, to_id: str, *, cate
         own = conn.execute("SELECT category_overridden, display_name_source FROM txn WHERE id = ?", (to_id,)).fetchone()
         category = category and not own["category_overridden"] and not carries_structure(conn, to_id)
         name = name and own["display_name_source"] != "manual"
-    if category and source["category_overridden"]:
+    if category and source["category_overridden"] and not holds_split_or_claim(conn, to_id):
         conn.execute(
             "UPDATE txn SET category_id = ?, category_overridden = 1, category_source = ? WHERE id = ?",
             (source["category_id"], source["category_source"], to_id),
@@ -5244,7 +5264,8 @@ def promote_posted_over_pending(conn: sqlite3.Connection, *, posted_id: str, pen
 
 def reinstate_displaced_posted(conn: sqlite3.Connection, pending_id: str) -> Optional[str]:
     """Restore the posted copy a duplicate resolution trashed in favour of `pending_id`, carrying the
-    pending row's edits onto it, and return its id; None when the pending row displaced nothing.
+    pending row's edits, split, claims and documents onto it, and return its id; None when the pending row
+    displaced nothing.
 
     For a pending row about to leave the ledger: without this, the charge it stood in for would leave
     with it. A resolution chose the pending copy when the user kept it in the duplicate report, or when it
@@ -5272,6 +5293,7 @@ def reinstate_displaced_posted(conn: sqlite3.Connection, pending_id: str) -> Opt
         (row["id"],),
     )
     restore_txns(conn, [row["id"]])
+    give_back(conn, pending_id, row["id"])
     carry_user_edits(conn, pending_id, row["id"])
     return row["id"]
 

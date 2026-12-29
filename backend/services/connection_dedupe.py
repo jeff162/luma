@@ -31,6 +31,7 @@ from backend.services.duplicate_detection import (
     promote_in_group_suspects_to_confirmed,
     scan_scope_for_cross_account_duplicates,
 )
+from backend.services.txn_handover import hand_over_unasked, holds_split_or_claim
 from backend.services.txn_trash import trash_txns
 
 # `dedupe_resolved_by` marker for a row the re-scan confirmed as a duplicate. Distinct from
@@ -244,6 +245,18 @@ def rescan_connection_duplicates(conn: sqlite3.Connection, connection) -> dict:
             matched_id = _live_survivor(conn, matched_existing_txn_ids(verdict.matched))
             if not matched_id:
                 unmatched += 1
+                continue
+            # Where both copies hold work of the user's, only the user can say which to keep.
+            if holds_split_or_claim(conn, row["id"]) and not hand_over_unasked(conn, row["id"], matched_id):
+                conn.execute(
+                    """
+                    UPDATE txn
+                    SET    suspect_duplicate_of = ?, suspect_duplicate_reason = ?
+                    WHERE  id = ? AND suspect_duplicate_of IS NULL
+                    """,
+                    (matched_id, RESCAN_REASON_KEY, row["id"]),
+                )
+                soft_flagged += 1
                 continue
             # `reason_key` is only populated for soft flags, so a re-scan confirmation is stamped with
             # its own key. That is the more useful label anyway: the report should say this row was
