@@ -31,6 +31,7 @@ from backend.db.database import (
     reset_current_db_path,
     set_current_db_path,
 )
+from backend.services.amount_revision import revise_amount
 from backend.services.excluded_categories import (
     REIMBURSABLE_GROUP,
     REIMBURSABLE_SYSTEM_KEY,
@@ -44,6 +45,7 @@ from backend.services.reimbursements import (
     UNASSIGNED_OWNER,
     ReimbursementError,
     add_claims,
+    claimed_txn_ids,
     create_reimbursement,
     due_reminders,
     get_reimbursement,
@@ -51,6 +53,7 @@ from backend.services.reimbursements import (
     outstanding,
     owner_grouping_applies,
     receivable_amounts,
+    reimbursement_map_for,
     reimbursements_for_txn,
     complete,
     reopen,
@@ -475,6 +478,114 @@ class UnsettleTests(ReimbursementTestCase):
             after_row = dict(self._row(conn, repayment))
             self.assertEqual(get_split_parts(conn, repayment), [])
         self.assertEqual(after_row, before_row)
+
+    def _written_short(self, conn):
+        """Tickets repaid $350 of $375, completed with the $25 filed under entertainment."""
+        expense, repayment = self._tickets(conn), self._repayment(conn, 350)
+        link = create_reimbursement(conn, self._claims(expense, repayment))
+        complete(conn, link["id"], category_id=self.entertainment)
+        return expense, link["id"]
+
+    def _split(self, conn, txn_id, *parts):
+        save_split(conn, txn_id, [{"category_id": c, "amount": a, "label": None} for c, a in parts])
+
+    def test_an_edit_made_since_completing_is_kept_and_reopening_waits_for_the_money(self):
+        with self._db() as conn:
+            expense, link_id = self._written_short(conn)
+            edited = {self.receivable: 350.0, self.entertainment: 100.0, self.groceries: 50.0}
+            self._split(conn, expense, *edited.items())
+            with self.assertRaises(ReimbursementError) as caught:
+                reopen(conn, link_id)
+            self.assertIn("25.00", str(caught.exception))
+            self.assertEqual(self._parts(conn, expense), edited)
+            self.assertTrue(get_reimbursement(conn, link_id)["completed"])
+
+            refiled = {self.receivable: 375.0, self.entertainment: 75.0, self.groceries: 50.0}
+            self._split(conn, expense, *refiled.items())
+            reopened = reopen(conn, link_id)
+            self.assertEqual(self._parts(conn, expense), refiled)
+            self.assertEqual(outstanding(conn)["total"], 25.0)
+        self.assertEqual(reopened["residual"], 25.0)
+
+    def test_a_deleted_category_is_refused_until_the_money_is_in_another_one(self):
+        with self._db() as conn:
+            expense = self._txn(conn, amount=250.0, category=self.receivable)
+            link = create_reimbursement(conn, self._claims(expense))
+            complete(conn, link["id"], category_id=self.entertainment)
+            conn.execute("UPDATE category SET is_active = 0 WHERE id = ?", (self.receivable,))
+            with self.assertRaises(ReimbursementError) as caught:
+                reopen(conn, link["id"])
+            self.assertIn("250.00", str(caught.exception))
+            self.assertEqual(self._row(conn, expense)["category_id"], self.entertainment)
+
+            other = self._reimbursable_leaf(conn, "Trips")
+            conn.execute("UPDATE txn SET category_id = ? WHERE id = ?", (other, expense))
+            self.assertEqual(reopen(conn, link["id"])["residual"], 250.0)
+            self.assertEqual(self._row(conn, expense)["category_id"], other)
+
+    def test_a_category_moved_out_of_the_group_is_not_restored_under_a_claim(self):
+        with self._db() as conn:
+            expense = self._txn(conn, amount=250.0, category=self.receivable)
+            link = create_reimbursement(conn, self._claims(expense))
+            complete(conn, link["id"], category_id=self.entertainment)
+            conn.execute(
+                "UPDATE category SET parent_id = (SELECT parent_id FROM category WHERE id = ?) WHERE id = ?",
+                (self.groceries, self.receivable),
+            )
+            with self.assertRaises(ReimbursementError):
+                reopen(conn, link["id"])
+
+    def test_a_smaller_amount_is_claimed_whole(self):
+        with self._db() as conn:
+            expense = self._txn(conn, amount=250.0, category=self.receivable)
+            link = create_reimbursement(conn, self._claims(expense))
+            complete(conn, link["id"], category_id=self.entertainment)
+            revise_amount(conn, expense, 240.0)
+            with self.assertRaises(ReimbursementError) as caught:
+                reopen(conn, link["id"])
+            self.assertIn("240.00", str(caught.exception))
+            conn.execute("UPDATE txn SET category_id = ? WHERE id = ?", (self.receivable, expense))
+            self.assertEqual(reopen(conn, link["id"])["owed"], 240.0)
+            self.assertEqual(unclaimed_amounts(conn, [expense]), {expense: 0.0})
+
+    def test_another_records_claim_is_left_alone(self):
+        with self._db() as conn:
+            expense = self._txn(conn, amount=500.0, category=self.receivable)
+            first = create_reimbursement(conn, self._claims(expense, amount=250.0))
+            create_reimbursement(conn, self._claims(expense, amount=250.0))
+            complete(conn, first["id"], category_id=self.entertainment)
+            self._split(conn, expense, (self.receivable, 250.0), (self.groceries, 250.0))
+            with self.assertRaises(ReimbursementError) as caught:
+                reopen(conn, first["id"])
+            self.assertIn("250.00", str(caught.exception))
+
+    def test_a_transaction_deleted_for_good_is_dropped(self):
+        with self._db() as conn:
+            expense, link_id = self._written_short(conn)
+            conn.execute("DELETE FROM txn WHERE id = ?", (expense,))
+            reopened = reopen(conn, link_id)
+        self.assertEqual([m["role"] for m in reopened["members"]], [REPAYMENT_ROLE])
+        self.assertEqual(reopened["residual"], -350.0)
+
+    def test_a_completed_record_shows_what_it_was_completed_on(self):
+        with self._db() as conn:
+            _, link_id = self._written_short(conn)
+            record = get_reimbursement(conn, link_id)
+        self.assertEqual((record["owed"], record["repaid"], record["residual"]), (375.0, -350.0, 0.0))
+        self.assertEqual({m["receivable"] for m in record["members"]}, {375.0, -350.0})
+
+    def test_a_full_write_off_keeps_its_transaction_and_marker_and_frees_the_row(self):
+        with self._db() as conn:
+            expense = self._tickets(conn)
+            link = create_reimbursement(conn, self._claims(expense))
+            record = complete(conn, link["id"], category_id=self.entertainment)
+            marker = reimbursement_map_for(conn, [expense])[expense]
+            held = claimed_txn_ids(conn, [expense])
+        self.assertEqual([(m["txn_id"], m["claim"], m["role"]) for m in record["members"]],
+                         [(expense, 375.0, EXPENSE_ROLE)])
+        self.assertEqual(record["residual"], 0.0)
+        self.assertEqual([(m["id"], m["completed"]) for m in marker], [(link["id"], True)])
+        self.assertEqual(held, set())
 
     def test_a_settled_reimbursement_refuses_edits_until_it_is_reopened(self):
         with self._db() as conn:

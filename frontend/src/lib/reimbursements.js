@@ -215,7 +215,8 @@ export function claimOnRowSummary(reimbursement, txnId, receivable) {
   const claim = claimOnRow(reimbursement, txnId)
   if (!claim) return ''
   const whole = round2(receivable)
-  if (!whole || Math.abs(whole - claim) < CENT) return ''
+  // A completed record's claim includes what completing it moved out, so it can exceed what the row holds now.
+  if (!whole || Math.abs(whole) - Math.abs(claim) < CENT) return ''
   return `claims ${formatMoneyMagnitude(Math.abs(claim))} of this transaction`
 }
 

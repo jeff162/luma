@@ -361,6 +361,10 @@ describe('claimOnRowSummary', () => {
     expect(claimOnRowSummary(link, 't1', -10)).toBe('')
   })
 
+  it('says nothing where a completed record claimed more than the row still holds', () => {
+    expect(claimOnRowSummary(link, 'e1', 225)).toBe('')
+  })
+
   it('says nothing for a row this reimbursement has no claim on', () => {
     expect(claimOnRowSummary(link, 'other', -250)).toBe('')
   })

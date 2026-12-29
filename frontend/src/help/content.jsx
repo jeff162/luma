@@ -1243,7 +1243,9 @@ export const HELP_TOPICS = [
           <li><strong>Never repaid</strong> &mdash; the whole amount becomes spending.</li>
         </ul>
         <p>
-          <strong>Reopen</strong> undoes a completion, putting back whatever it moved.
+          <strong>Reopen</strong> undoes a completion, putting back whatever it moved. If the transaction was
+          changed after that, the change is kept: the amount has to be put back in
+          the <em>Reimbursable</em> group by hand before the record can be reopened.
         </p>
 
         <h4>What the group will not allow</h4>

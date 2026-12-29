@@ -2573,12 +2573,12 @@ category for any difference.
 - **Settling reduces only this record's claim**, so another record's share of the same charge is untouched.
 - **A completed record leaves nothing of its own in the group.** A fully repaid pair stays there and nets to zero.
 - **A completed record still lists its transactions**, one written off in full included, since nothing else
-  records what was written off.
-  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
+  records what was written off. It shows the claims it was completed on. What it still claims is less by what
+  completing moved, and that is what every total and check reads.
 - **Reopening puts back what completing changed**, from a saved copy of the transaction's split, category and
-  provenance. If the transaction or a category in the copy has changed since, it is refused with the reason,
-  because restoring would discard that change.
-  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
+  provenance. If the transaction or a category in the copy has changed since, restoring would discard that
+  change, so it is refused with the reason and the amount to put back in the group. Once the group holds that
+  amount again, reopening brings back only the claim and leaves the transaction as it is.
 - **A record with only repayments is a credit.** It completes like a surplus.
 
 ### Reminders

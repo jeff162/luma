@@ -72,7 +72,7 @@ expense, negative a repayment — so there is no second truth to drift from the 
 
 Follows the ``txn_link`` contract: the link never mutates what it joins. Settlement is performed here
 and recorded in ``metadata_json`` — the target's prior allocations *and* the prior claims — so it can be
-reversed exactly.
+reversed exactly while the transaction has not been changed since.
 
 See ``docs/data-model.md`` -> *Reimbursable expenses* for the model, its invariants and the reminder
 rules; ``docs/mechanism-index.md`` for the neighbouring mechanisms this is not.
@@ -99,7 +99,13 @@ from backend.services.txn_links import (
     remove_member,
     set_metadata,
 )
-from backend.services.txn_splits import SplitValidationError, get_split_parts, get_split_parts_map, save_split
+from backend.services.txn_splits import (
+    SplitValidationError,
+    get_split_parts,
+    get_split_parts_map,
+    save_split,
+    validate_parts,
+)
 
 # The `txn_link.kind` this feature owns, and the two roles its members carry.
 REIMBURSEMENT_LINK_KIND = "reimbursement"
@@ -300,8 +306,12 @@ def receivable_parts_map(conn: sqlite3.Connection, txn_ids: Sequence[str]) -> di
     return {txn_id: parts.get(txn_id, []) for txn_id in ids}
 
 
-def _claims_by_txn(conn: sqlite3.Connection, txn_ids: Sequence[str]) -> dict[str, list[dict]]:
-    """Every reimbursement claim standing against these transactions, whichever link holds it."""
+def _claims_by_txn(
+    conn: sqlite3.Connection, txn_ids: Sequence[str], *, as_shown: bool = False
+) -> dict[str, list[dict]]:
+    """Every reimbursement claim standing against these transactions, whichever link holds it. `as_shown` gives
+    the ones to display instead (`_shown_claims`)."""
+    read = _shown_claims if as_shown else _read_claims
     ids = _unique(txn_ids)
     if not ids:
         return {}
@@ -316,7 +326,7 @@ def _claims_by_txn(conn: sqlite3.Connection, txn_ids: Sequence[str]) -> dict[str
     wanted = set(ids)
     claimed: dict[str, list[dict]] = {}
     for row in rows:
-        for txn_id, claim in _read_claims(row["metadata_json"]).items():
+        for txn_id, claim in read(row["metadata_json"]).items():
             if txn_id in wanted:
                 claimed.setdefault(txn_id, []).append({"link_id": row["link_id"], **claim})
     return claimed
@@ -499,6 +509,15 @@ def _read_claims(metadata) -> dict[str, dict]:
     return claims
 
 
+def _shown_claims(metadata) -> dict[str, dict]:
+    """The claims a record is displayed with: for a completed one, those it was completed on.
+
+    Completing reduces a claim by what it moved, to nothing for a full write-off, and nothing else records what was
+    written off. Arithmetic reads `_read_claims`."""
+    completion = safe_json_dict(metadata).get("completion")
+    return _read_claims({"claims": completion.get("prior_claims")} if completion else metadata)
+
+
 def _read_remind_on(metadata) -> Optional[str]:
     """The record's own reminder date, if it has been given one. Absent means *use the household
     default*; the explicit string `""` means the user turned this record's reminder off, which is a
@@ -586,13 +605,15 @@ def _member_rows(conn: sqlite3.Connection, links: Sequence[dict]) -> dict[str, l
     receivable = receivable_amounts(conn, txn_ids)
     by_link: dict[str, list[dict]] = {}
     for link in links:
-        claims = _read_claims(link.get("metadata"))
+        claims = _shown_claims(link.get("metadata"))
+        standing = _read_claims(link.get("metadata"))
         linked = [rows[txn_id] for txn_id in _unique(m["txn_id"] for m in link.get("members", [])) if txn_id in rows]
         members = []
         for row in sorted(linked, key=lambda r: (r["date"] or "", r["txn_id"])):
             claim = claims.get(row["txn_id"])
             if not claim:
                 continue
+            still_claimed = standing.get(row["txn_id"], {"amount": 0.0})["amount"]
             members.append({
                 "txn_id": row["txn_id"],
                 "date": row["date"],
@@ -607,7 +628,8 @@ def _member_rows(conn: sqlite3.Connection, links: Sequence[dict]) -> dict[str, l
                 "claim_label": claim.get("label"),
                 # What the whole row holds, so the panel can say "$250 of this $750 charge" without a
                 # second request — and so a claim that has outgrown its row is visible rather than silent.
-                "receivable": receivable.get(row["txn_id"], 0.0),
+                # Includes what completing moved out, since the claim shown does too.
+                "receivable": round(receivable.get(row["txn_id"], 0.0) + claim["amount"] - still_claimed, 2),
                 "role": _role_for(claim["amount"]),
             })
         by_link[link["id"]] = members
@@ -617,7 +639,7 @@ def _member_rows(conn: sqlite3.Connection, links: Sequence[dict]) -> dict[str, l
 def _summarize(link: dict, members: Sequence[dict]) -> dict:
     """The reimbursement as every read path returns it.
 
-    The residual is the sum of this link's claims — its slice of the receivable balance — which is why
+    The residual is the sum of this link's standing claims — its slice of the receivable balance — which is why
     no role special-casing appears in the arithmetic: an expense portion contributes what is owed and a
     repayment portion what came back, already signed.
 
@@ -628,6 +650,8 @@ def _summarize(link: dict, members: Sequence[dict]) -> dict:
     live = [member for member in members if not member["trashed"]]
     owed = round(sum(m["claim"] for m in live if m["claim"] > 0), 2)
     repaid = round(sum(m["claim"] for m in live if m["claim"] < 0), 2)
+    standing = _read_claims(metadata)
+    residual = round(sum(standing[m["txn_id"]]["amount"] for m in live if m["txn_id"] in standing), 2)
     remind_on = _read_remind_on(metadata)
     # The record's clock starts at its **oldest expense**, not at its creation or its earliest member of
     # any kind: a repayment arriving is progress, and letting it restart the clock would postpone the
@@ -639,7 +663,7 @@ def _summarize(link: dict, members: Sequence[dict]) -> dict:
         "counterparty": link.get("external_ref"),
         "owed": owed,
         "repaid": repaid,
-        "residual": round(owed + repaid, 2),
+        "residual": residual,
         "completion": metadata.get("completion"),
         "completed": bool(metadata.get("completion")),
         "created_at": link.get("created_at"),
@@ -1230,6 +1254,43 @@ def _settlement_target(reimbursement: dict, residual: float, target_txn_id: Opti
     return candidates[0]
 
 
+def _settled_allocations(
+    amount: float, allocations: Sequence[dict], residual: float, destination: str, leaves: set[str]
+) -> Optional[list[dict]]:
+    """A transaction's allocations once `residual` has moved from the Reimbursable group to `destination`, or None
+    where the group holds less than that. `complete` writes this, and `reopen` works it out again to tell whether
+    the transaction is still as completing left it."""
+    remaining = residual
+    rewritten: list[dict] = []
+    for allocation in allocations:
+        allocated = allocation["amount"]
+        if allocation["category_id"] in leaves and abs(remaining) >= _CENT:
+            taken = remaining if abs(remaining) <= abs(allocated) else allocated
+            allocated = round(allocated - taken, 2)
+            remaining = round(remaining - taken, 2)
+        if abs(allocated) >= _CENT:
+            rewritten.append({**allocation, "amount": allocated})
+    if abs(remaining) >= _CENT:
+        return None
+
+    for allocation in rewritten:
+        if allocation["category_id"] == destination:
+            allocation["amount"] = round(allocation["amount"] + residual, 2)
+            break
+    else:
+        rewritten.append({"category_id": destination, "amount": residual, "label": None})
+
+    # The allocations must total the transaction exactly. Any cent of rounding drift is absorbed by the
+    # destination, which is the allocation this operation created rather than one the user entered.
+    drift = round(amount - sum(allocation["amount"] for allocation in rewritten), 2)
+    if abs(drift) >= _CENT:
+        for allocation in rewritten:
+            if allocation["category_id"] == destination:
+                allocation["amount"] = round(allocation["amount"] + drift, 2)
+                break
+    return rewritten
+
+
 def complete(
     conn: sqlite3.Connection,
     link_id: str,
@@ -1295,37 +1356,12 @@ def complete(
     amount, allocations = _current_allocations(conn, target["txn_id"])
     leaves = set(reimbursable_leaf_ids(conn))
 
-    remaining = residual
-    rewritten: list[dict] = []
-    for allocation in allocations:
-        allocated = allocation["amount"]
-        if allocation["category_id"] in leaves and abs(remaining) >= _CENT:
-            taken = remaining if abs(remaining) <= abs(allocated) else allocated
-            allocated = round(allocated - taken, 2)
-            remaining = round(remaining - taken, 2)
-        if abs(allocated) >= _CENT:
-            rewritten.append({**allocation, "amount": allocated})
-    if abs(remaining) >= _CENT:
+    rewritten = _settled_allocations(amount, allocations, residual, destination, leaves)
+    if rewritten is None:
         raise ReimbursementError(
             "That transaction does not have enough left in the Reimbursable group to absorb the whole "
             "residual. Settle the rest against another transaction in this reimbursement."
         )
-
-    for allocation in rewritten:
-        if allocation["category_id"] == destination:
-            allocation["amount"] = round(allocation["amount"] + residual, 2)
-            break
-    else:
-        rewritten.append({"category_id": destination, "amount": residual, "label": None})
-
-    # The allocations must total the transaction exactly. Any cent of rounding drift is absorbed by the
-    # destination, which is the allocation this operation created rather than one the user entered.
-    drift = round(amount - sum(allocation["amount"] for allocation in rewritten), 2)
-    if abs(drift) >= _CENT:
-        for allocation in rewritten:
-            if allocation["category_id"] == destination:
-                allocation["amount"] = round(allocation["amount"] + drift, 2)
-                break
 
     _write_allocations(conn, target["txn_id"], rewritten)
     owe_recurring_rescan(conn, [target["txn_id"]])
@@ -1333,9 +1369,8 @@ def complete(
     settled_claims = dict(prior_claims)
     reduced = round(settled_claims[target["txn_id"]]["amount"] - residual, 2)
     if abs(reduced) < _CENT:
-        # The portion is fully accounted for, so the claim is spent and the membership stays. The record
-        # does not list the transaction, though: `_read_claims` drops a zero claim. It is meant to
-        # (docs/data-model.md -> Settling and completing, marked not yet built).
+        # The portion is fully accounted for, so the claim is spent and the membership stays: the record
+        # goes on listing the transaction from `prior_claims` (`_shown_claims`).
         settled_claims[target["txn_id"]] = {**settled_claims[target["txn_id"]], "amount": 0.0}
     else:
         settled_claims[target["txn_id"]] = {**settled_claims[target["txn_id"]], "amount": reduced}
@@ -1359,27 +1394,94 @@ def complete(
     return _load(conn, link_id)
 
 
-def reopen(conn: sqlite3.Connection, link_id: str) -> dict:
-    """Reopen a completed reimbursement, restoring any allocations and claims it moved.
+def _as_completed(
+    completion: dict, amount: float, current: Sequence[dict], leaves: set[str]
+) -> bool:
+    """Whether the settled transaction still has the amount, categories and split that completing gave it."""
+    prior = completion["prior"]
+    before = prior["parts"] or [{"category_id": prior["category_id"], "amount": amount, "label": None}]
+    if abs(round(sum(part["amount"] for part in before), 2) - amount) >= _CENT:
+        return False
+    expected = _settled_allocations(amount, before, completion["residual"], completion["category_id"], leaves)
+    if expected is None:
+        return False
+    if len(expected) == 1:
+        expected = [{**expected[0], "label": None}]
+    return [(p["category_id"], round(p["amount"], 2), p["label"]) for p in expected] == [
+        (p["category_id"], round(p["amount"], 2), p["label"]) for p in current
+    ]
 
-    The reversal reads the stashed prior rather than recomputing an inverse: a residual moved into a
-    category that may since have been edited, and re-deriving "what it must have been" would quietly
-    launder those edits into the restore. A completion that moved nothing has nothing to restore, which
-    is why the transaction half is conditional rather than assumed.
+
+def _restorable_state(
+    conn: sqlite3.Connection, prior: dict, amount: float, claimed: float
+) -> Optional[dict]:
+    """The saved copy in a form that can be stored now, or None where a category it needs is gone or it would no
+    longer hold `claimed` in the Reimbursable group."""
+    parts = prior["parts"]
+    if parts:
+        try:
+            validate_parts(conn, amount, parts)
+        except SplitValidationError:
+            return None
+        held = receivable_of_allocations(conn, parts)
+        # The category from before the split only matters if the split is later removed, so one deleted since
+        # leaves the row uncategorized then and does not stop this.
+        usable = conn.execute(
+            "SELECT 1 FROM category WHERE id = ? AND is_active = 1", (prior["category_id"],)
+        ).fetchone()
+        prior = prior if usable else {**prior, "category_id": None}
+    else:
+        held = receivable_of_category(conn, prior["category_id"], amount)
+    fits = abs(claimed) < _CENT or (_same_direction(held, claimed) and abs(claimed) - abs(held) < _CENT)
+    return prior if fits else None
+
+
+def reopen(conn: sqlite3.Connection, link_id: str) -> dict:
+    """Reopen a completed reimbursement, putting back what completing it moved.
+
+    - **The transaction is as completing left it**: the saved copy is restored.
+    - **It was changed since, and holds the money again**: only the claim comes back. The transaction keeps the
+      change.
+    - **Otherwise it is refused**, saying how much to put back, because restoring would discard the change.
     """
     reimbursement = _load(conn, link_id)
     completion = reimbursement.get("completion")
     if not completion:
         raise ReimbursementError("This reimbursement is not complete.")
-    if completion.get("txn_id"):
-        _restore_state(conn, completion["txn_id"], completion.get("prior") or {})
-        owe_recurring_rescan(conn, [completion["txn_id"]])
     link = get_link(conn, link_id)
+    # A transaction deleted for good since is no longer a member, and there is nothing left to claim.
+    members = {member["txn_id"] for member in link["members"]}
+    claims = {
+        txn_id: claim
+        for txn_id, claim in _read_claims({"claims": completion.get("prior_claims") or {}}).items()
+        if txn_id in members
+    }
+
+    restore = None
+    txn_id = completion.get("txn_id")
+    if txn_id in claims:
+        amount, current = _current_allocations(conn, txn_id)
+        wanted = claims[txn_id]["amount"]
+        others = round(sum(
+            claim["amount"] for claim in _claims_by_txn(conn, [txn_id]).get(txn_id, []) if claim["link_id"] != link_id
+        ), 2)
+        unchanged = _as_completed(completion, amount, current, set(reimbursable_leaf_ids(conn)))
+        if unchanged:
+            restore = _restorable_state(conn, completion["prior"], amount, round(wanted + others, 2))
+        if restore is None:
+            claims[txn_id] = {
+                **claims[txn_id],
+                "amount": _claim_in_place(conn, reimbursement, txn_id, amount, wanted, others, unchanged),
+            }
+
+    if restore is not None:
+        _restore_state(conn, txn_id, restore)
+        owe_recurring_rescan(conn, [txn_id])
     set_metadata(
         conn,
         link_id,
         _metadata(
-            _read_claims({"claims": completion.get("prior_claims") or {}}),
+            claims,
             None,
             # The reminder is not part of what completing moved, so reopening leaves it alone. A record
             # reopened past its date is due again immediately, which is the honest reading: it is
@@ -1388,6 +1490,34 @@ def reopen(conn: sqlite3.Connection, link_id: str) -> dict:
         ),
     )
     return _load(conn, link_id)
+
+
+def _claim_in_place(
+    conn: sqlite3.Connection,
+    reimbursement: dict,
+    txn_id: str,
+    amount: float,
+    wanted: float,
+    others: float,
+    unchanged: bool,
+) -> float:
+    """The claim to reopen with on a transaction that cannot be restored, from the Reimbursable money it holds now.
+    Refused where it holds too little. A transaction now smaller than the claim can only be claimed whole."""
+    payee = next((m["payee"] for m in reimbursement["members"] if m["txn_id"] == txn_id), "") or "A transaction"
+    reason = (
+        f"{payee} cannot be put back as it was, because a category it used has been deleted or moved."
+        if unchanged
+        else f"{payee} was changed after this reimbursement was completed."
+    )
+    room = round(amount - others, 2)
+    if abs(room) < _CENT or not _same_direction(room, wanted):
+        raise ReimbursementError(f"{reason} It no longer has an amount this reimbursement can claim.")
+    claim = wanted if abs(wanted) <= abs(room) else room
+    available = round(receivable_amounts(conn, [txn_id])[txn_id] - others, 2)
+    missing = round((claim - available) * (1 if claim > 0 else -1), 2)
+    if missing >= _CENT:
+        raise ReimbursementError(f"{reason} Put {missing:.2f} back in the Reimbursable group, then reopen.")
+    return claim
 
 
 # ---------------------------------------------------------------------------
@@ -1403,7 +1533,7 @@ def outstanding(conn: sqlite3.Connection) -> dict:
     state of a reimbursable between the purchase and the repayment.
 
     **Only open reimbursements are listed.** A completed one has no work left on it and is deliberately
-    not offered as a second list to read; it is reached from a transaction it still claims. The headline
+    not offered as a second list to read; it is reached from a transaction it lists. The headline
     total is unaffected either way, because a completed reimbursement's claims sum to zero.
 
     Loose is measured per *portion*, not per row, so a $750 charge with one $250 portion already claimed
@@ -1670,7 +1800,7 @@ def reimbursement_map_for(conn: sqlite3.Connection, txn_ids) -> dict[str, list[d
     ids = _unique(txn_ids)
     if not ids:
         return {}
-    by_txn = _claims_by_txn(conn, ids)
+    by_txn = _claims_by_txn(conn, ids, as_shown=True)
     if not by_txn:
         return {}
     wanted_links = {claim["link_id"] for claims in by_txn.values() for claim in claims}
