@@ -3,7 +3,8 @@
 
 import { useState } from 'react'
 import { api } from '../../lib/api.js'
-import { statementText, statementsNeeded } from '../../lib/dataProblems.js'
+import { daysOf, statementText, statementsNeeded } from '../../lib/dataProblems.js'
+import { providerLabel } from '../../lib/importSourceFields.js'
 import { formatTransactionAmount, getTransactionAmountColor } from '../../lib/moneyDisplay.js'
 import { formatDate } from '../../lib/utils.js'
 import DropZone from '../DropZone.jsx'
@@ -53,7 +54,7 @@ export default function StatementEvidenceDialog({ problem, onChanged, onClose })
   return (
     <AppDialog
       title="Statement evidence"
-      description="A statement from the bank, card company or payment service that holds the account shows what the source should have sent. The lines that show it go in the report, and the file is not kept."
+      description="The supporting documentation with the evidence for the problem report."
       width="min(860px, 100%)"
       onClose={onClose}
       error={error}
@@ -67,7 +68,7 @@ export default function StatementEvidenceDialog({ problem, onChanged, onClose })
       <div style={{ display: 'grid', gap: 14, fontSize: 13 }}>
         <div role="status" style={{ display: 'grid', gap: 4 }}>
           <div style={{ fontWeight: 600, color: needed.length ? undefined : 'var(--success)' }}>
-            {needed.length ? `${covered} of ${total} covered by a statement` : 'Every transaction is covered by a statement'}
+            {needed.length ? `${covered} of ${total} issues have supporting documentation` : 'All of the issues have supporting evidence'}
           </div>
           {needed.length ? <div>Statements still needed:</div> : null}
           {needed.map(({ account, days }) => (
@@ -86,16 +87,17 @@ export default function StatementEvidenceDialog({ problem, onChanged, onClose })
             ))}
           </div>
         ) : null}
-        {problem.transactions.map(entry => <TransactionVerdict key={entry.id} kind={problem.kind} entry={entry} />)}
+        {problem.transactions.map(entry => <TransactionVerdict key={entry.id} problem={problem} entry={entry} />)}
       </div>
     </AppDialog>
   )
 }
 
 // One transaction as it was sent, what the statement makes of it, and the lines that show it.
-function TransactionVerdict({ kind, entry }) {
-  const { text, tone } = statementText(kind, entry)
-  const lines = entry.statement?.lines || []
+function TransactionVerdict({ problem, entry }) {
+  const { text, tone } = statementText(problem.kind, entry)
+  const { lines = [], sides, around, verdict } = entry.statement || {}
+  const wholeDay = problem.kind === 'extra' && verdict === 'wrong'
   return (
     <section aria-label={`${entry.description} ${formatDate(entry.date)}`}
       style={{ display: 'grid', gap: 6, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
@@ -110,9 +112,12 @@ function TransactionVerdict({ kind, entry }) {
         <span style={{ flex: 1, color: TONE_COLORS[tone] }}>{text}</span>
         <span style={{ color: 'var(--muted)', fontSize: 12 }}>{entry.account_name}</span>
       </div>
-      {lines.length ? (
+      {sides ? <SideBySide problem={problem} entry={entry} sides={sides} /> : lines.length ? (
         <div style={{ display: 'grid', gap: 4, paddingLeft: 12 }}>
-          <div style={{ color: 'var(--muted)', fontSize: 12 }}>The statement shows</div>
+          <div style={{ color: 'var(--muted)', fontSize: 12 }}>
+            {around ? 'The statement has nothing from that day. Surrounding dates'
+              : wholeDay ? `Everything on the statement for ${daysOf(entry)}` : 'The statement contains'}
+          </div>
           {lines.map((line, index) => (
             <div key={index} className="ui-selectable" title={line.page ? `Page ${line.page}` : undefined}
               style={{ fontFamily: 'monospace', fontSize: 12, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{line.text}</div>
@@ -120,5 +125,47 @@ function TransactionVerdict({ kind, entry }) {
         </div>
       ) : null}
     </section>
+  )
+}
+
+const SIDES_GRID = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', columnGap: 16, padding: '5px 8px' }
+
+// An extra transaction's day as it was sent beside the statement's, so the one with no partner stands out.
+function SideBySide({ problem, entry, sides }) {
+  const day = entry.posted_date || entry.date
+  return (
+    <div role="table" aria-label={`Everything for ${daysOf(entry)}`} style={{ fontSize: 12 }}>
+      <div style={{ color: 'var(--muted)', padding: '0 8px 4px' }}>Everything for {daysOf(entry)}</div>
+      <div role="row" style={{ ...SIDES_GRID, fontWeight: 600, borderBottom: '1px solid var(--border)' }}>
+        <span role="columnheader">{problem.provider ? `${providerLabel(problem.provider)} sent` : 'The source sent'}</span>
+        <span role="columnheader">Statement contains</span>
+      </div>
+      {sides.map(({ sent, line }, index) => {
+        // The server puts the transaction in question last.
+        const absent = index === sides.length - 1
+        return (
+          <div key={index} role="row" style={{
+            ...SIDES_GRID, borderBottom: '1px solid var(--border)',
+            ...(absent ? { fontWeight: 600, background: 'color-mix(in srgb, var(--warning) 12%, transparent)' } : null),
+          }}>
+            <div role="cell" style={{ display: 'flex', gap: 10, minWidth: 0 }}>
+              {sent ? (
+                <>
+                  <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
+                    {sent.description}
+                    {sent.date !== day ? <span style={{ color: 'var(--muted)' }}> ({formatDate(sent.date)})</span> : null}
+                  </span>
+                  <span style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{formatTransactionAmount(sent.amount)}</span>
+                </>
+              ) : <span style={{ color: 'var(--muted)' }}>No match</span>}
+            </div>
+            <div role="cell" className="ui-selectable" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+              {line ? <span style={{ fontFamily: 'monospace', whiteSpace: 'pre-wrap' }}>{line}</span>
+                : absent ? 'Missing from the statement' : <span style={{ color: 'var(--muted)' }}>No match</span>}
+            </div>
+          </div>
+        )
+      })}
+    </div>
   )
 }

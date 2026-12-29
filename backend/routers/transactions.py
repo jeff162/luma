@@ -14,7 +14,6 @@ from typing import NamedTuple, Optional
 from datetime import datetime
 from decimal import Decimal
 import re
-import uuid
 from backend.db.database import compact_if_worthwhile, get_db
 from backend.json_utils import safe_json_dict
 from backend.services.demo_gate import require_no_demo_data
@@ -24,6 +23,7 @@ from backend.services.input_format import (
     DATE_ORDER_DMY, DATE_ORDER_MDY, DATE_ORDER_YMD, DEFAULT_INPUT_FORMAT, InputFormat,
     caller_input_format, coerce_input_format,
 )
+from backend.services.hand_entry import enter_transaction
 from backend.services.recurring_detection import owe_recurring_rescan, payee_keys_for_ids, settle_owed_rescans
 from backend.services.import_batch_totals import delete_transactions
 from backend.services.storage_summary import TRASH_DELETED_SQL, TRASH_DUPLICATES_SQL
@@ -1383,24 +1383,7 @@ class TransactionCreate(BaseModel):
 
 @router.post("")
 def create_transaction(body: TransactionCreate):
-    """Record a transaction by hand.
-
-    Two decisions are worth stating because neither is visible in the row afterwards:
-
-    **The content hash is the *same* function the importers use.** That is what lets a later import or
-    sync of the same charge recognize the hand-entered row as its duplicate — the behavior duplicate
-    detection already documents. A second hash implementation here would compute a different digest for
-    identical data and the match would silently never happen.
-
-    **An uncategorized entry is run through the rules**, exactly as an imported row is. Skipping it would
-    drop every hand-entered transaction into the uncategorized pile the app then nags about, for no
-    reason other than which door it came through.
-    """
-    # Local import: the hash belongs to the import pipeline and is shared rather than reimplemented (see
-    # the docstring). Imported inside the function to keep this router free of a load-order dependency
-    # on the import package.
-    from backend.routers.import_export.core import make_hash
-
+    """Record a transaction by hand (`services/hand_entry.py`)."""
     payee = (body.payee or "").strip()
     if not payee:
         raise HTTPException(status_code=400, detail="A payee or description is required")
@@ -1423,37 +1406,8 @@ def create_transaction(body: TransactionCreate):
         if category_id:
             require_assignable_category(conn, category_id)
 
-        txn_id = str(uuid.uuid4())
-        conn.execute(
-            """
-            INSERT INTO txn
-              (id, account_id, category_id, amount, merchant_name, display_name, raw_name,
-               date, is_pending, content_hash, category_overridden, category_source,
-               display_name_source, needs_review)
-            VALUES (?,?,?,?,?,?,?,?,0,?,?,?,'manual',0)
-            """,
-            (
-                txn_id,
-                account["id"],
-                category_id,
-                amount,
-                payee,
-                payee,
-                payee,
-                date,
-                make_hash(date, amount, payee),
-                1 if category_id else 0,
-                "manual" if category_id else None,
-            ),
-        )
-        if body.notes and body.notes.strip():
-            conn.execute("UPDATE txn SET notes = ? WHERE id = ?", (body.notes.strip(), txn_id))
-        if not category_id:
-            recategorize_all(conn, txn_ids=[txn_id])
-        # The recurring detector's membership cache is only rewritten by a scan, and none of its
-        # triggers cover a row appearing outside an import — so a hand-entered charge would never join
-        # the series it belongs to without this.
-        owe_recurring_rescan(conn, [txn_id])
+        txn_id = enter_transaction(conn, account_id=account["id"], date=date, amount=amount, payee=payee,
+                                   category_id=category_id, notes=(body.notes or "").strip() or None)
         row = conn.execute(
             """SELECT t.id, t.date, t.amount, t.display_name, t.category_id, t.notes,
                       COALESCE(c.name, '') AS category_name

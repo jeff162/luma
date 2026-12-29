@@ -22,6 +22,7 @@ export const PICKER_IDS = {
   amazonImport: 'amazon-import',
   documents: 'documents',
   statementEvidence: 'statement-evidence',
+  dataValidation: 'data-validation',
   importProfileSample: 'import-profile-sample',
 }
 

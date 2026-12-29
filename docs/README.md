@@ -64,6 +64,7 @@ index in [`backlog/README.md`](backlog/README.md).
 - [Duplicate detection](data-model.md#duplicate-detection)
 - [Syncs](data-model.md#syncs)
 - [Data problems](data-model.md#data-problems)
+- [Data validation](data-model.md#data-validation)
 - [Watched import folders](data-model.md#watched-import-folders)
 - [Transaction links and Amazon order import](data-model.md#transaction-links-and-amazon-order-import)
 - [Backups](data-model.md#backups)

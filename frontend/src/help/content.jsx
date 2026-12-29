@@ -2027,7 +2027,9 @@ export const HELP_TOPICS = [
           becomes an alert. The first date is when the account last reconciled, and the second is the first
           reported balance that differs. Clicking the report&apos;s line lists the transactions between the
           two, with both balances to compare with the Balance column: a transaction missing from those dates,
-          or recorded twice in them, explains the difference. Each can be dismissed with its &times;; a later
+          or recorded twice in them, explains the difference. Where exactly one transaction fits, it is named: an
+          extra one on the account, or a transfer another account has and this one lacks. <strong>Add to list of
+          problems</strong> adds it to <HelpLink to="/help/data-problems">Data problems</HelpLink>. Each can be dismissed with its &times;; a later
           one on the same account is reported again. Where a source sends
           only some of an account&apos;s transactions, such as a payment service&apos;s purchases without the
           bank funding behind them, <strong>Disable reconciliation check for this account</strong> stops the comparison;
@@ -2407,6 +2409,11 @@ export const HELP_TOPICS = [
                 <td><strong>Data problems&hellip;</strong></td>
                 <td>Following up <HelpLink to="/help/data-problems">wrong data</HelpLink> a connection or file
                   sent, with the number still open. At the top of the page, on both tabs.</td>
+              </tr>
+              <tr>
+                <td><strong>Data validation&hellip;</strong></td>
+                <td>Comparing synced transactions with <HelpLink to="/help/data-validation">files from
+                  elsewhere</HelpLink>, without importing them. Beside Data problems.</td>
               </tr>
             </tbody>
           </table>
@@ -3981,6 +3988,74 @@ export const HELP_TOPICS = [
     ),
   },
   {
+    id: 'data-validation',
+    section: 'importing',
+    title: 'Data validation',
+    surfaces: ['Import (Data validation)'],
+    summary: 'Comparing synced transactions with the bank’s own export, to find transactions that are missing or should not exist.',
+    body: () => (
+      <>
+        <p>*needs review*</p>
+        <p>
+          <strong>Data validation</strong> on the Import page compares the transactions in Luma with CSV files
+          from somewhere else and lists the problems it finds. It is separate from importing: the files are not
+          imported, so they add no duplicates and do not appear in the import history, and the ledger does not change.
+        </p>
+        <h4>Who the file is from</h4>
+        <p>
+          A file from the bank or card company that holds the account is proof of what happened. It also becomes
+          evidence for the problems already recorded in its accounts and dates, the same as a statement added in{' '}
+          <HelpLink to="/help/data-problems">Data problems</HelpLink>. An export from another service, such as a
+          budgeting app, covers many accounts at once and can reveal problems, but it can have errors of its own, so it
+          is not kept as evidence. Its name goes in a report on a transaction only it shows.
+        </p>
+        <h4>What is compared</h4>
+        <ul>
+          <li>
+            Only accounts synced through a connection, from the first synced transaction on. Earlier history came
+            from imported files and is left out.
+          </li>
+          <li>
+            Only days that the file covers too. The last few days before the latest sync are left out, because a connection can
+            deliver a transaction days late.
+          </li>
+          <li>
+            Two transactions match when the amount is the same and the dates are within five days. Descriptions are not
+            compared, because each source writes its own.
+          </li>
+        </ul>
+        <h4>The problems</h4>
+        <ul>
+          <li><strong>Not in the file</strong>: Luma has it and the file does not. It may never have happened.</li>
+          <li><strong>Missing from Luma</strong>: the connection may have missed it.</li>
+          <li>
+            <strong>Possibly the wrong amount</strong>: one transaction on each side with different amounts, close
+            in date, that have a similar description or amounts that differ by lost cents or a moved decimal point.{' '}
+            <strong>Not the same transaction</strong> shows them as two separate problems.
+          </li>
+          <li>
+            <strong>Dates exchanged</strong>: transactions of the same amount whose charge and posting dates were
+            combined wrongly, such as two equal fares where each has the other&apos;s charge date. This needs a file with
+            both dates, set as <strong>Date</strong> and <strong>Posting date</strong> under{' '}
+            <strong>Settings</strong>. It cannot be added to the list when the transactions are from different merchants,
+            because the posting dates may be the wrong ones.
+          </li>
+        </ul>
+        <p>
+          A file transaction that is in Luma&apos;s Trash is listed separately. It was deleted, or set aside as a
+          duplicate, perhaps by mistake.
+        </p>
+        <h4>Adding them to the list of problems</h4>
+        <p>
+          <strong>Add to list of problems</strong> adds the ticked ones to the list that{' '}
+          <HelpLink to="/help/data-problems">Data problems</HelpLink> on the Import page opens, where each is resolved. Possible wrong amounts
+          start unticked, because they are a guess. Those left unticked are listed again the next time. Those
+          dismissed in Data problems are not, unless <strong>Show</strong> is chosen.
+        </p>
+      </>
+    ),
+  },
+  {
     id: 'data-problems',
     section: 'importing',
     title: 'Data problems',
@@ -3992,15 +4067,16 @@ export const HELP_TOPICS = [
         <p>
           A connection or a file sometimes carries wrong data, such as a second copy of a deposit with a
           garbled amount, or a charge with the wrong date. <strong>Data problems</strong> on the Import page
-          keeps track of each one until the source is right. Nothing in the ledger changes until{' '}
-          <strong>Remove</strong> or <strong>Update the transaction</strong> is chosen.
+          keeps track of each one until the source is right. Resolving one has two
+          separate parts, and each problem shows where both stand: making the ledger right, and getting the source to
+          fix its data.
         </p>
         <h4>How a problem gets listed</h4>
         <ul>
           <li>
             Extra copies are looked for after every sync and file import: two transactions on the same day
             with the same description, where one amount has lost its cents or is at least a hundred times too
-            large. Some of these are genuine charges, and <strong>It&apos;s fine</strong> takes one off the
+            large. Some of these are genuine charges, and <strong>Dismiss</strong> takes one off the
             list for good.
           </li>
           <li>
@@ -4014,14 +4090,29 @@ export const HELP_TOPICS = [
             set aside as a duplicate and is not in the ledger.
           </li>
         </ul>
+        <h4>Missing transactions</h4>
+        <p>
+          <HelpLink to="/help/data-validation">Data validation</HelpLink> finds transactions that a connection never
+          sent, along with other problems. Each missing one is followed until the connection sends it. If it was added to the ledger by hand
+          and then arrives, <strong>Keep the one sent</strong> moves the added one to the Trash and gives its
+          category, notes and tags to the one that arrived.
+        </p>
+        <p>
+          A balance that does not reconcile can show one without a file, when another account has the other side of a
+          transfer. It is added from the balance&apos;s &#9888; or the account&apos;s report, and takes the
+          category of the other side when it is added to the ledger. The account&apos;s own statement
+          is still the proof to send with a report.
+        </p>
         <h4>Reporting it</h4>
         <p>
-          <strong>Report&hellip;</strong> writes the text to send, from the data exactly as the source sent it.
+          <strong>Generate problem report&hellip;</strong> writes the text to send, from the data exactly as the source sent it.
           For a connection that data is fetched by the check that follows a sync, or with <strong>Get the
           provider&apos;s data</strong>. <strong>Statement&hellip;</strong> reads
           statements downloaded from the bank, card company or payment service that holds the account, as proof
           that does not depend on the source. It says whether each transaction is on them, and lists the accounts
-          and days that still need one. An extra transaction the statement does have may be genuine.{' '}
+          and days that still need one. For an extra transaction it sets
+          everything the source sent for that day beside what the statement has. An extra transaction the
+          statement does have may be genuine.{' '}
           <strong>Mark as reported</strong>{' '}
           keeps the text as sent.
         </p>
@@ -4042,12 +4133,24 @@ export const HELP_TOPICS = [
         <h4>The ledger</h4>
         <ul>
           <li>
-            <strong>Remove</strong> moves an extra copy to the Trash. Later syncs leave it out, even after the
+            <strong>Add to ledger</strong> enters a missing transaction by hand.
+          </li>
+          <li>
+            <strong>Remove from ledger</strong> moves an extra copy to the Trash. Later syncs leave it out, even after the
             Trash is emptied, unless the provider changes it. Restoring it lets it back in.
           </li>
           <li>
-            <strong>Update the transaction</strong> appears when the provider sends corrected values, and
-            writes them onto the transaction.
+            <strong>Correct in ledger</strong> gives a transaction its right date or amount, without waiting for the
+            source. The amount of a split or reimbursable transaction cannot change until its parts are undone.
+          </li>
+          <li>
+            <strong>Use the values now sent</strong> appears when the provider sends values that are neither the wrong
+            ones nor the right ones.
+          </li>
+          <li>
+            <strong>Dismiss</strong> takes a transaction off the list for good, with the ledger as it is. Data
+            validation does not raise it again either. Once the ledger is right it is no longer offered, and the
+            transaction stays listed until <strong>Close&hellip;</strong>, for following up with the source.
           </li>
           <li>
             <strong>Close&hellip;</strong> deletes the problem and everything kept for it. A summary can be

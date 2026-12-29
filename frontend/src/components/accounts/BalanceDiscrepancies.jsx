@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { api } from '../../lib/api.js'
-import { describeDiscrepancy } from '../../lib/balanceTotals.js'
+import { describeDiscrepancy, describeLikelyCause } from '../../lib/balanceTotals.js'
 import { Button, IconButton, LinkButton } from '../ui.jsx'
 
 /*
  * The places an account's stated balances stopped reconciling with its transactions, wherever an account's
  * figures are shown: the account's page, the Accounts page's balance column and the Balances table. Each
- * line has its own × to dismiss it. Disabling the check applies to the whole account, so it is offered once,
+ * line has its own × to dismiss it, and names the transaction that probably explains it where one does. Disabling the check applies to the whole account, so it is offered once,
  * below them: it is for a source that sends only some of an account's transactions, so the difference will
  * never close, and the account's ⋯ menu turns it back on. `onChanged` re-reads whatever shows them.
  * `onError(title, error)` reports a write that failed: it is raised by the caller, because these lines often
@@ -36,6 +36,24 @@ export default function BalanceDiscrepancies({ accountId, discrepancies, onChang
                 {describeDiscrepancy(item)}
               </LinkButton>
             ) : describeDiscrepancy(item)}
+            {item.likely ? (
+              <div style={{ marginTop: 4 }}>
+                {describeLikelyCause(item.likely)}{item.likely.listed ? ' (in the list of problems)' : ''}
+              </div>
+            ) : null}
+            {item.likely?.can_list ? (
+              <Button
+                variant="secondary"
+                size="compact"
+                style={{ marginTop: 4 }}
+                onClick={() => act(
+                  () => api.listBalanceDiscrepancyProblem(accountId, item.since),
+                  'Could not add it to the list of problems',
+                )}
+              >
+                Add to list of problems
+              </Button>
+            ) : null}
           </div>
           <IconButton
             size="compact"

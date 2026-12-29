@@ -25,7 +25,7 @@ from typing import Optional
 from backend.db.epochs import BALANCE_HISTORY_EPOCH_KEY, db_meta_epoch
 from backend.services.account_balances import BALANCE_DAY_SQL, NORMAL_BALANCE_SIDE, STALE_AFTER_DAYS
 from backend.services.account_groups import group_account_ids
-from backend.services.balance_reconciliation import shown_discrepancies
+from backend.services.balance_explanations import explained_discrepancies
 from backend.services.cache_fill import MISS, database_file, fill_once
 from backend.services.signal_dismissals import dismissed_keys
 from backend.services.transaction_facets import OWNER_LENS_PARAM, append_facets
@@ -387,7 +387,7 @@ def balance_total_groups(conn, owner_filters: Optional[dict] = None) -> list[dic
     root_ids = [row["id"] for row in roots]
     balances = load_group_balances(conn, root_ids)
     flags = history_flags(conn, root_ids)
-    unreconciled = shown_discrepancies(conn, root_ids)
+    unreconciled = explained_discrepancies(conn, root_ids)
     groups = []
     for row in roots:
         group = balances[row["id"]]

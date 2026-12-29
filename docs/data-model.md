@@ -18,6 +18,7 @@ they are exposed through the API and the UI is in `architecture.md`.
 - [Duplicate detection](#duplicate-detection)
 - [Syncs](#syncs)
 - [Data problems](#data-problems)
+- [Data validation](#data-validation)
 - [Watched import folders](#watched-import-folders)
 - [Transaction links and Amazon order import](#transaction-links-and-amazon-order-import)
 - [Backups](#backups)
@@ -423,6 +424,18 @@ An account's stated balances are compared with its transactions to find a missin
 - **A group whose transactions cannot account for its balance is not checked.** That is detected from the data
   where a balance never moves while rows arrive: a wallet whose feed sends its payments and not its funding.
   Otherwise the user sets it (`account.skip_balance_reconcile`).
+
+**A discrepancy names what probably explains it** when exactly one transaction fits its amount and dates
+(`services/balance_explanations.py`). It stays a discrepancy and is not listed as a data problem by itself, because a
+late transaction looks the same; the user adds the named one.
+
+- **An extra one** is a row on the account of that amount, without which the balances reconcile.
+- **A missing one** is the other side of a transfer: another account has a money-movement row of that amount, and no
+  row in the opposite direction is near it on any other account. Categories are not compared for that, and a row in
+  this account's Trash counts, because the source did send it.
+- What is in a data problem already is still named, and what was dismissed is not.
+- It rests on categories, data problems and other accounts, which the epoch below does not watch, so it is worked out
+  on each read and never cached.
 
 **The findings are cached** in `db_meta`, as are the balance totals' history flags, and are worked out again
 when `balance_history_epoch` moves (`db/epochs.py`). A new field either one reads has to be added to that
@@ -1751,11 +1764,28 @@ reaches a row set aside as a duplicate and so in no list to click.
   which Tasks shows.
 - **Closing deletes the problem, its evidence and the report text.** Nothing closes by itself.
 
-**A mark is all that remains.** `settled` (called fine, or closed while still in the ledger) stops a row from
-being listed again. `keep_out` is set when a suspect is removed: a sync that receives that row again skips it
+**The ledger and the source are resolved apart.** Adding, removing or correcting in the ledger does not touch the
+problem's status, which is about the source, and `ledger_right` says whether the ledger still needs anything.
+
+**A mark is all that remains.** `settled` (dismissed, or closed while the ledger still has it wrong or lacks it)
+stops it from being listed again, and data validation from raising it. A missing transaction has no received row to
+name, so its mark is keyed by account group and matched by amount and date. `keep_out` is set when a suspect is removed: a sync that receives that row again skips it
 (`skipped_bad_copy`) while its amount, dates and description are unchanged, so emptying the Trash does not let
 it back, and a corrected version does come in. Restoring the row from the Trash clears its mark. It can then be
 listed again, but only when another row arrives for that account and day.
+
+**A missing transaction** (`missing`) is one the source never sent, found by [data validation](#data-validation) or as
+the likely cause of a [balance discrepancy](#balance-reconciliation). Its values and `record_json` come from the other
+export, with account numbers cut to their last four digits and whose export it is, or from the other side of the
+transfer (`other_side`), named by the source's own ids. That side's category is given to the row if it is added to the
+ledger, which would otherwise count as income or spending.
+
+- **It is fixed when a record not sent before matches it**: the same amount, dated within `CHECK_MARGIN_DAYS`, whether
+  a sync delivers it (`settle_arrivals`) or a check finds it. `record_json.known` holds the ids already received for
+  that amount when it was listed, so an equal charge from the day before is not taken for it.
+- **Adding it to the ledger always lists it here too.** Duplicate detection does not compare a hand-entered row with
+  its own account's, so a transaction sent later with another date would be counted twice unnoticed. `txn_id` is the
+  hand-entered row. Once the ledger has both, *Keep the one sent* moves the user's edits to the source's row.
 
 **Checking a connection** asks the provider for one account's records over the dates involved, including the
 expected ones, through `ProviderAdapter.fetch_records`. It does not depend on the sync's position and changes
@@ -1772,12 +1802,18 @@ open, at a limited rate for each problem, and on request.
 | not sent, though the listing is whole and another row of that day is | an extra copy is `fixed`; another kind is `gone` |
 | anything else | `unknown` |
 
+A missing transaction is `fixed` as above, `unchanged` when the listing is whole and reaches back to its day, and
+otherwise `unknown`.
+
 The other row has to be there for an absence to count, because a provider that stops returning old dates
 would otherwise look like one that fixed them.
 
-**A correction reaches the ledger only when asked.** A sync ignores changes to a posted row of a provider
-with no change feed, so a checked row whose values moved offers *Update the transaction*, which writes the
-provider's values. An amount is refused on a split or reimbursable row, whose parts rest on it.
+**A correction reaches the ledger only when asked**, and it does not have to wait for the source. *Correct in ledger*
+writes the provider's own correction once a check has found one, and until then the right value recorded with the
+problem. A date written that way counts as the user's (`date_source`), so a source that sends the row again does not
+put its own back. A sync ignores changes to a posted row of a provider with no change feed, so a row now sent with
+values that are neither the wrong ones nor the right ones offers those separately. An amount is refused on a split or
+reimbursable row, whose parts rest on it.
 
 **A file's problem cannot be checked**, since there is nothing to ask again. It carries the line from the
 file, kept when the import finds the row, and is closed by hand. So is one whose connection was removed.
@@ -1793,10 +1829,51 @@ last four digits (`services/statement_evidence.py`).
   that day, or another of the same account's and some line for the day. A statement for another account or period
   lacks the wrong transaction too, which proves nothing.
 - An extra transaction the statement does have is reported as such, since it may be genuine.
+- **One the statement lacks is shown among its whole day**, what the source sent beside what the statement has,
+  because an extra copy can differ from the real transaction by its cents alone. The pairs are worked out when
+  the statement is read, since the partner of a transaction can be dated up to `NEAR_DAYS` away, on a line that is
+  not kept otherwise.
 
 A problem names transactions by id with no foreign key, because it outlives the row it is about. A `found`
 suspect is dropped once its row is permanently deleted without being removed here (an undone import). One in the
 Trash stays.
+
+## Data validation
+
+Data validation compares what a connection delivered with a file from elsewhere, such as the bank's own export
+(`services/data_validation.py`). It finds what Data problems cannot recognize: a transaction that never arrived, and
+a false one that looks genuine. **The file is never imported**, so its rows add no duplicates or import history, and
+neither it nor the result is kept. **It finds and records; Data problems resolves**, so nothing here changes the
+ledger. What the user leaves unrecorded is raised again the next time, and what is already recorded or was dismissed
+is not.
+
+- **The account holder's own file is evidence for the problems already recorded** in its account and days, added when
+  it is compared. An aggregator's is not, because it can be wrong too, or have the same supplier as the connection. So
+  the user has to say whose the file is.
+- **The file has to match first.** One where fewer than half the rows match is probably another account's, so it gives
+  no evidence, and nothing it shows is ticked for recording.
+- The account is known and the file reaches either side of the day, so an extra transaction is contradicted even on a
+  day the file has nothing for. The rows before and after it are kept as the evidence.
+
+- **Only days a connection covers are judged**, from its first transaction in the account group. Earlier rows
+  came from files, possibly the same source as the one being compared, so agreement there proves nothing.
+  `coverage_start_date` is not that day: the provider's earlier rows were set aside as duplicates of the files'.
+- **The latest days are not judged**, because a source can deliver late (`REPORT_AFTER_DAYS`).
+- **Pairing is one to one, by exact amount and nearest date**, on either the charge or the posting date.
+  Descriptions are not compared. Rows just outside the judged days still pair, so that two sources dating one
+  transaction on either side of an edge is not a difference.
+- **One left over on each side can be a single transaction with a wrong amount.** The dates have to be close, and
+  either the descriptions name someone in common or one amount is the other with lost cents or a moved decimal
+  point. Each has to be the other's single best choice. It is shown as a possibility, because a false transaction
+  and an unrelated missing one can fall on the same day.
+- **Exchanged dates are found only in a file with both a charge and a posting date.** Equal charges whose dates were
+  crossed have the same dates on both sides, so they pair, and only the combinations differ. A date that merely
+  differs is not reported, since sources often date a charge a day apart. The posting date is taken as saying which
+  transaction is which, so the charge date is the wrong one. That does not hold across merchants, so such a group
+  is shown but cannot be recorded.
+- **A file row that matches only a row in the Trash is reported as that**, not as missing.
+- An account is read with its signs reversed when that is what makes most of its rows match, since card exports
+  often write charges as positive amounts.
 
 ## Watched import folders
 

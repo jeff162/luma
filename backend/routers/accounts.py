@@ -68,10 +68,12 @@ from backend.services.balance_totals import (
     HISTORY_FLAG_KIND, account_history_flag, any_balance_stated, balance_totals_by_day, balance_totals_by_month,
     balance_totals_on, history_flag_key, history_flags,
 )
-from backend.services.balance_reconciliation import (
-    RECONCILE_KIND, account_discrepancies, reconcile_key, shown_discrepancies,
+from backend.services.balance_explanations import (
+    explained_account_discrepancies, explained_discrepancies, list_as_problem,
 )
+from backend.services.balance_reconciliation import RECONCILE_KIND, account_discrepancies, reconcile_key
 from backend.services.closed_accounts import CLOSED_BALANCE_KIND, closed_balance_flags, closed_balance_key
+from backend.services.data_problems import ProblemError
 from backend.services.signal_dismissals import dismiss as dismiss_signal
 from backend.services.group_root_change import move_group_root
 from backend.services.documents import reclaim_unreferenced_files, return_documents_to_stored
@@ -375,7 +377,7 @@ def list_accounts(include_children: bool = False, include_trashed: bool = False)
         closed_flags = closed_balance_flags(conn, balances)
         root_ids = [account["id"] for account in accounts if not account["parent_account_id"]]
         flags = history_flags(conn, root_ids)
-        unreconciled = shown_discrepancies(conn, root_ids)
+        unreconciled = explained_discrepancies(conn, root_ids)
         for account in accounts:
             root = not account["parent_account_id"]
             account["balance"] = balances.get(account["id"]) if root else None
@@ -577,7 +579,7 @@ def get_balance_checks(account_id: str):
             # The group's type, which says which side of zero its balance normally sits on.
             "account_type": root["type"] if root else None,
             "balance": current_balances(conn, root_id=root_id).get(root_id),
-            "discrepancies": account_discrepancies(conn, root_id),
+            "discrepancies": explained_account_discrepancies(conn, root_id),
             "history_flag": account_history_flag(conn, root_id),
             "balance_totals_from": root["balance_totals_from"] if root else None,
             # Whether the account report offers a Posted column: only where it would ever show something
@@ -616,12 +618,12 @@ def dismiss_history_flag(account_id: str):
     return {"ok": True}
 
 
-class DiscrepancyDismissRequest(BaseModel):
+class DiscrepancyRequest(BaseModel):
     since: str
 
 
 @router.post("/{account_id}/balance-discrepancy/dismiss")
-def dismiss_balance_discrepancy(account_id: str, body: DiscrepancyDismissRequest):
+def dismiss_balance_discrepancy(account_id: str, body: DiscrepancyRequest):
     """Stop reporting one place the group's stated balances stopped reconciling with its transactions. The
     dismissal names the day it began, so a later one is reported afresh (`services/balance_reconciliation.py`)."""
     with get_db() as conn:
@@ -630,6 +632,19 @@ def dismiss_balance_discrepancy(account_id: str, body: DiscrepancyDismissRequest
         root_id = effective_account_id(conn, account_id)
         if any(item["since"] == body.since for item in account_discrepancies(conn, root_id)):
             dismiss_signal(conn, reconcile_key(root_id, body.since), RECONCILE_KIND)
+    return {"ok": True}
+
+
+@router.post("/{account_id}/balance-discrepancy/list-problem")
+def list_balance_discrepancy_problem(account_id: str, body: DiscrepancyRequest):
+    """Add the transaction that probably explains a discrepancy to the data problems."""
+    with get_db() as conn:
+        if not _get_account_row(conn, account_id):
+            raise HTTPException(status_code=404, detail="Account not found")
+        try:
+            list_as_problem(conn, effective_account_id(conn, account_id), body.since)
+        except ProblemError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
     return {"ok": True}
 
 

@@ -81,6 +81,24 @@ class VerdictTests(unittest.TestCase):
             {"page": None, "text": "x6789,42.17,12/31/2026,HARBOR GROCERY"},
             {"page": None, "text": "x6789,18.35,12/31/2026,CORNER FUEL"}])
 
+    def test_an_absent_transaction_is_set_among_what_else_was_sent_that_day(self):
+        text = ("12/31/2026  HARBOR GROCERY  42.17\n12/31/2026  CORNER FUEL  18.35\n12/31/2026  BANK FEE  3.00\n"
+                "12/29/2026  QUIET TEA  9.99\n12/28/2026  FERRY  6.50")
+        sent = [row("real", 42.17), row("fuel", 18.35, "2027-01-02"), row("tea", 9.99), row("odd", 7.77),
+                row("ferry", 6.5, "2026-12-28")]
+        sent = [{**entry, "description": entry["id"]} for entry in sent]
+        found = judge(text, is_csv=False, suspects=[{**BAD, "txn_id": "bad", "description": "bad"}], beside=REAL, sent={"bad": sent})
+        self.assertEqual(
+            [(side["sent"] and side["sent"]["id"], side["line"] and side["line"].split("  ")[1]) for side in found["bad"]["sides"]],
+            [("real", "HARBOR GROCERY"), ("fuel", "CORNER FUEL"), ("tea", "QUIET TEA"), ("odd", None),
+             (None, "BANK FEE"), ("bad", None)])
+
+    def test_two_equal_charges_need_two_lines(self):
+        sent = [{**row(name, 5.0), "description": name} for name in ("one", "two")]
+        found = judge("12/31/2026  HARBOR GROCERY  42.17\n12/31/2026  RIDE  5.00", is_csv=False,
+                      suspects=[{**BAD, "txn_id": "bad", "description": "bad"}], beside=REAL, sent={"bad": sent})
+        self.assertEqual([bool(side["line"]) for side in found["bad"]["sides"] if side["sent"]], [True, False, False])
+
     def test_the_files_own_dates_settle_which_number_is_the_month(self):
         bad, real = row("bad", 42.0, "2026-12-11"), {"bad": row("real", 42.17, "2026-12-11")}
         text = "11/12/2026  HARBOR GROCERY  42.17\n{}  CORNER FUEL  18.35"

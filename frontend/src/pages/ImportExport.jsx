@@ -132,6 +132,7 @@ import {
 import { mergePreviewAmounts, usePreviewAmounts } from '../lib/importExport/previewAmounts.js'
 import { runImportWithProgress } from '../lib/importExport/importRunProgress.js'
 import { sessionStore } from '../lib/browserStorage.js'
+import DataValidationDialog from '../components/dataProblems/DataValidationDialog.jsx'
 import DataProblemsDialog from '../components/dataProblems/DataProblemsDialog.jsx'
 import { useDataProblemCount } from '../lib/useDataProblemCount.js'
 import {
@@ -4159,6 +4160,7 @@ export default function ImportExport() {
   }, [searchParams, setSearchParams, showInHistory, chooseTab, movedTo, navigate])
   // `?problems=1` is how Tasks and a newly added problem open the list.
   const [problemsOpen, setProblemsOpen] = useState(false)
+  const [validationOpen, setValidationOpen] = useState(false)
   const problemCount = useDataProblemCount()
   useEffect(() => {
     if (!searchParams.get('problems')) return
@@ -4171,14 +4173,19 @@ export default function ImportExport() {
   return (
     <div data-browser-context-passthrough="true" style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
       <div style={{ padding: '32px 32px 0', flexShrink: 0 }}>
-        {/* As wide as the cards below, so the button sits over their right edge on a wide window. */}
+        {/* As wide as the cards below, so the buttons sit over their right edge on a wide window. */}
         <div style={{ maxWidth: IMPORT_CONFIG_MAX_WIDTH }}>
           <PageHeader title="Import" help={<FeatureExplainer topic="page-import-export" placement="bottom-left" />}>
+            <Button variant="secondary" onClick={() => setValidationOpen(true)}>Data validation…</Button>
             <Button variant="secondary" onClick={() => setProblemsOpen(true)}>
               {problemCount ? `Data problems (${problemCount})…` : 'Data problems…'}
             </Button>
           </PageHeader>
         </div>
+        {validationOpen ? (
+          <DataValidationDialog onClose={() => setValidationOpen(false)}
+            onOpenProblems={() => { setValidationOpen(false); setProblemsOpen(true) }} />
+        ) : null}
         {problemsOpen ? <DataProblemsDialog onClose={() => setProblemsOpen(false)} /> : null}
         {/* Outside the scroll area, so the tabs stay put while a tab's content scrolls. */}
         <div style={{ display: 'flex', borderBottom: '1px solid var(--border)' }}>

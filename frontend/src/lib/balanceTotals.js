@@ -219,7 +219,14 @@ export function describeHistoryFlag(flag) {
 export function describeDiscrepancy(item) {
   return `Between ${formatDate(item.agreed_on)} and ${formatDate(item.since)} the reported balance became `
     + `${formatMoneyMagnitude(item.amount)} ${item.amount > 0 ? 'higher' : 'lower'} than calculated from the `
-    + 'transactions. A transaction may be missing or recorded twice.'
+    + `transactions.${item.likely ? '' : ' A transaction may be missing or recorded twice.'}`
+}
+
+// The one transaction that fits a discrepancy (`backend/services/balance_explanations.py`).
+export function describeLikelyCause(likely) {
+  if (likely.kind === 'extra') return `Likely extra: ${formatDate(likely.date)}, ${formatMoneyMagnitude(likely.amount)}`
+  return `Likely missing: the other side of the ${formatDate(likely.date)} transfer `
+    + `${likely.amount < 0 ? 'from' : 'to'} ${likely.account_name}`
 }
 
 // The two balances either side of a discrepancy, for the list of the transactions that can explain it.

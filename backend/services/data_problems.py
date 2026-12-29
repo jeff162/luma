@@ -12,6 +12,8 @@ or corrects one unasked: a suspect stays in the ledger until the user removes it
   since the ledger row may since have been removed or redated. What goes in a report is the source's record.
 - **A problem and its evidence are deleted when it is closed.** A `data_problem_mark` is what stays, so a row
   already dealt with is neither listed again nor brought back by a sync.
+- **A missing transaction is one the source never sent**, so its suspect has no provider id. It is fixed when a
+  record the source had not sent before matches it (`_find_arrival`).
 - **No write transaction is held across a provider request** (`check_problems`).
 """
 
@@ -33,8 +35,11 @@ from backend.services import statement_evidence
 from backend.services.statement_evidence import AS_SENT
 from backend.services.txn_trash import trash_txns
 
-KIND_EXTRA, KIND_DATE, KIND_AMOUNT = "extra", "wrong_date", "wrong_amount"
+KIND_EXTRA, KIND_DATE, KIND_AMOUNT, KIND_MISSING = "extra", "wrong_date", "wrong_amount", "missing"
+# The kinds that are about a transaction the source sent.
 KINDS = (KIND_EXTRA, KIND_DATE, KIND_AMOUNT)
+# Those with a right value, which the ledger row can be given.
+CORRECTABLE = (KIND_DATE, KIND_AMOUNT)
 
 FOUND, REPORTED, CLAIMED_FIXED, FIXED = "found", "reported", "claimed_fixed", "fixed"
 
@@ -295,6 +300,233 @@ def report_by_hand(conn, kind: str, *, txn_id: str | None = None, provider_id: s
     return problem_id
 
 
+# ---- what the source left out ---------------------------------------------
+
+
+def report_missing(conn, *, account_id: str, day: str, amount: float, description: str, record: dict[str, str],
+                   from_holder: bool = False, service: str | None = None) -> tuple[str, str]:
+    """List a transaction another export of the account has and its connection did not send, returning the
+    problem's id and the suspect's. `record` is the export's row, which is the evidence. The export is the
+    account holder's own (`from_holder`) or that of `service`."""
+    root = _root_of(conn, account_id)
+    evidence = {name: statement_evidence.mask_numbers(value) for name, value in record.items() if value.strip()}
+    return _list_missing(conn, root, day, amount, description, {
+        "record": evidence, "from_holder": from_holder, "service": (service or "").strip() or None})
+
+
+def report_missing_side(conn, *, account_id: str, other_id: str, day: str) -> tuple[str, str]:
+    """List the side of a transfer that the account's connection did not send, going by the side another account
+    has (`other_id`). That one is the evidence, named by the source's own ids where the same source sent it."""
+    root = _root_of(conn, account_id)
+    # Not `_row_for`, which has only what a source sent: the other side can have been entered by hand.
+    other = conn.execute(
+        """
+        SELECT t.amount, t.category_id, t.external_transaction_id, COALESCE(NULLIF(t.raw_name, ''), t.merchant_name) AS description,
+               COALESCE(t.posted_date, t.date) AS day, a.external_account_id, b.connection_id,
+               COALESCE(NULLIF(r.display_name, ''), r.name) AS account_name
+        FROM   txn t JOIN account a ON a.id = t.account_id JOIN account r ON r.id = COALESCE(a.parent_account_id, a.id)
+        LEFT   JOIN import_batch b ON b.id = t.import_batch_id
+        WHERE  t.id = ?
+        """, (other_id,)).fetchone()
+    if not other:
+        raise ProblemError("The transfer is no longer in the ledger.")
+    held = {"Date": other["day"], "Amount": f"{abs(other['amount']):.2f} {'out' if other['amount'] > 0 else 'in'}",
+            "Description": statement_evidence.mask_numbers(other["description"] or "")}
+    source = feeding_connection(conn, root)
+    if source and other["connection_id"] == source["connection_id"] and other["external_transaction_id"]:
+        held = {"Account": (other["external_account_id"] or "").rsplit(":", 1)[-1], "Id": _bare_id(other), **held}
+    return _list_missing(conn, root, day, -other["amount"],
+                         f"Transfer {'from' if other['amount'] > 0 else 'to'} {other['account_name']}",
+                         {"record": {key: value for key, value in held.items() if value}, "other_side": True,
+                          "category_id": other["category_id"]})
+
+
+def feeding_connection(conn, root: str):
+    """The connection account that delivers to an account group, or None."""
+    return conn.execute(
+        """
+        SELECT ca.connection_id, ca.external_account_id
+        FROM   connection_account ca JOIN account a ON a.id = ca.account_id
+        WHERE  COALESCE(a.parent_account_id, a.id) = ? AND COALESCE(ca.mapping_mode, 'skip') != 'skip'
+        ORDER  BY ca.coverage_through_date DESC LIMIT 1
+        """, (root,)).fetchone()
+
+
+# A mark on a missing transaction, found by its account group, amount and a date near it.
+_MISSING_MARK_SQL = """
+    SELECT mark_key FROM data_problem_mark
+    WHERE  mark_key LIKE ? AND ABS(amount - ?) < 0.005 AND ABS(julianday(date) - julianday(?)) <= ?
+    ORDER  BY ABS(julianday(date) - julianday(?)) LIMIT 1
+"""
+
+
+def _missing_mark_params(root: str, day: str, amount: float) -> tuple:
+    return (f"{missing_mark_prefix(root)}%", amount, day, CHECK_MARGIN_DAYS, day)
+
+
+def missing_state(conn, root: str, day: str, amount: float) -> str | None:
+    """Whether a transaction the source did not send is already in a problem (`listed`) or was settled
+    (`fine`), else None."""
+    if conn.execute(
+        """
+        SELECT 1 FROM data_problem_txn p JOIN data_problem d ON d.id = p.problem_id
+        JOIN   account a ON a.external_account_id = p.external_account_id
+        WHERE  d.kind = ? AND COALESCE(a.parent_account_id, a.id) = ? AND ABS(p.amount - ?) < 0.005
+          AND  ABS(julianday(p.date) - julianday(?)) <= ?
+        """, (KIND_MISSING, root, amount, day, CHECK_MARGIN_DAYS)).fetchone():
+        return "listed"
+    return "fine" if conn.execute(_MISSING_MARK_SQL, _missing_mark_params(root, day, amount)).fetchone() else None
+
+
+def _list_missing(conn, root: str, day: str, amount: float, description: str, held: dict) -> tuple[str, str]:
+    source = feeding_connection(conn, root)
+    if not source:
+        raise ProblemError("Only a transaction of an account that a connection delivers to can be missing.")
+    try:
+        day = date.fromisoformat(day).isoformat()
+    except ValueError:
+        raise ProblemError("The transaction needs a date.") from None
+    if not round(amount * 100):
+        raise ProblemError("The transaction needs an amount.")
+    # The user is raising again what was once called fine.
+    conn.execute(f"DELETE FROM data_problem_mark WHERE mark_key = ({_MISSING_MARK_SQL})",
+                 _missing_mark_params(root, day, amount))
+    problem_id = _open_problem(conn, KIND_MISSING, {
+        "source_id": source["connection_id"], "connection_id": source["connection_id"], "profile_id": None})
+    entry_id = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO data_problem_txn (id, problem_id, role, external_account_id, date, amount, description, record_json)"
+        " VALUES (?, ?, 'suspect', ?, ?, ?, ?, ?)",
+        (entry_id, problem_id, source["external_account_id"], day, round(amount, 2), description.strip(),
+         json.dumps({**held, "known": _ids_already_sent(conn, root, day, amount)})))
+    return problem_id, entry_id
+
+
+def _root_of(conn, account_id: str) -> str:
+    row = conn.execute("SELECT COALESCE(parent_account_id, id) AS root FROM account WHERE id = ?", (account_id,)).fetchone()
+    if not row:
+        raise ProblemError("That account no longer exists.")
+    return row["root"]
+
+
+def _ids_already_sent(conn, root: str, day: str, amount: float) -> list[str]:
+    """The provider ids already received for the same amount around that day, wherever they ended up. They are
+    other transactions, such as an equal charge the day before, so none of them is the missing one arriving."""
+    ids = {row["id"] for row in conn.execute(
+        """
+        SELECT t.external_transaction_id AS id FROM txn t JOIN account a ON a.id = t.account_id
+        WHERE  COALESCE(a.parent_account_id, a.id) = ? AND ABS(t.amount - ?) < 0.005
+          AND  t.external_transaction_id IS NOT NULL AND ABS(julianday(COALESCE(t.posted_date, t.date)) - julianday(?)) <= ?
+        UNION
+        SELECT json_extract(d.txn_payload_json, '$.external_transaction_id') FROM import_batch_duplicate d
+        WHERE  json_valid(d.txn_payload_json) AND ABS(json_extract(d.txn_payload_json, '$.amount') - ?) < 0.005
+        UNION
+        SELECT mark_key FROM data_problem_mark WHERE ABS(amount - ?) < 0.005
+        """, (root, amount, day, 2 * CHECK_MARGIN_DAYS, amount, amount))}
+    return sorted(ids - {None})
+
+
+def _find_arrival(conn, entry: dict, rows: Iterable[dict]) -> dict | None:
+    """The row that is a missing transaction sent at last: its amount, a date within the check's margin, and
+    an id neither received before it was listed nor already taken as another one's arrival."""
+    taken = {json.loads(row["latest_json"])["row"]["external_transaction_id"] for row in conn.execute(
+        "SELECT p.latest_json FROM data_problem_txn p JOIN data_problem d ON d.id = p.problem_id"
+        " WHERE d.kind = ? AND p.latest_json IS NOT NULL AND p.id != ?", (KIND_MISSING, entry["id"]))}
+    excluded = taken | set(json.loads(entry["record_json"])["known"])
+    day, near = date.fromisoformat(entry["date"]), []
+    for row in rows:
+        if row["external_transaction_id"] in excluded or row["is_pending"] or abs(row["amount"] - entry["amount"]) >= 0.005:
+            continue
+        apart = min(abs((date.fromisoformat(sent) - day).days) for sent in (row["date"], row["posted_date"]) if sent)
+        if apart <= CHECK_MARGIN_DAYS:
+            near.append((apart, row["external_transaction_id"], row))
+    return min(near, key=lambda found: found[:2])[2] if near else None
+
+
+def _set_arrival(conn, entry: dict, arrived: dict) -> None:
+    conn.execute("UPDATE data_problem_txn SET result = 'fixed', latest_json = ? WHERE id = ?",
+                 (json.dumps(arrived, default=str), entry["id"]))
+
+
+def settle_arrivals(conn, txn_ids: Iterable[str]) -> None:
+    """Mark the missing transactions that are among rows a connection just delivered."""
+    entries = [dict(row) for row in conn.execute(
+        """
+        SELECT p.*, COALESCE(a.parent_account_id, a.id) AS root
+        FROM   data_problem_txn p JOIN data_problem d ON d.id = p.problem_id
+        JOIN   account a ON a.external_account_id = p.external_account_id
+        WHERE  d.kind = ? AND p.result IS NOT 'fixed' ORDER BY p.rowid
+        """, (KIND_MISSING,))]
+    if not entries:
+        return
+    arrived = defaultdict(list)
+    for chunk in _chunks(txn_ids):
+        for row in conn.execute(
+            f"""
+            SELECT t.external_transaction_id, t.amount, t.date, t.posted_date, t.raw_name, t.merchant_name, t.is_pending,
+                   COALESCE(a.parent_account_id, a.id) AS root
+            FROM   txn t JOIN import_batch b ON b.id = t.import_batch_id JOIN account a ON a.id = t.account_id
+            WHERE  b.connection_id IS NOT NULL AND t.external_transaction_id IS NOT NULL AND t.id IN ({_in(chunk)})
+            """, chunk):
+            arrived[row["root"]].append(dict(row))
+    settled = set()
+    for entry in entries:
+        if row := _find_arrival(conn, entry, arrived[entry["root"]]):
+            _set_arrival(conn, entry, {"row": row})
+            settled.add(entry["problem_id"])
+    _settle_statuses(conn, sorted(settled))
+
+
+def _missing(conn, problem_id: str, entry_id: str) -> dict:
+    problem, entry = _problem(conn, problem_id), _suspect(conn, problem_id, entry_id)
+    if problem["kind"] != KIND_MISSING:
+        raise ProblemError("Only a missing transaction can be added.")
+    return entry
+
+
+def _delivered_id(conn, entry: dict) -> str | None:
+    """The live ledger row a missing transaction arrived as."""
+    if not entry["latest_json"]:
+        return None
+    row = conn.execute("SELECT id FROM txn WHERE external_transaction_id = ? AND trashed_at IS NULL",
+                       (json.loads(entry["latest_json"])["row"]["external_transaction_id"],)).fetchone()
+    return row["id"] if row else None
+
+
+def add_to_ledger(conn, problem_id: str, entry_id: str) -> None:
+    """Enter a missing transaction by hand. The problem keeps hold of the row, because duplicate detection does
+    not compare a hand-entered one with its own account's: this is what notices when the source sends it too.
+    The caller settles the recurring rescan it owes."""
+    from backend.services.hand_entry import enter_transaction
+
+    entry = _missing(conn, problem_id, entry_id)
+    if _delivered_id(conn, entry) or _live_row(conn, entry):
+        raise ProblemError("The transaction is already in the ledger.")
+    account = conn.execute("SELECT id FROM account WHERE external_account_id = ? AND trashed_at IS NULL",
+                           (entry["external_account_id"],)).fetchone()
+    if not account:
+        raise ProblemError("The account is no longer there.")
+    # A transfer's side takes the other side's category, or it would count as income or spending.
+    category = conn.execute("SELECT id FROM category WHERE id = ?",
+                            (json.loads(entry["record_json"]).get("category_id"),)).fetchone()
+    txn_id = enter_transaction(conn, account_id=_root_of(conn, account["id"]), date=entry["date"],
+                               amount=entry["amount"], payee=entry["description"] or "Unknown",
+                               category_id=category["id"] if category else None)
+    conn.execute("UPDATE data_problem_txn SET txn_id = ? WHERE id = ?", (txn_id, entry_id))
+
+
+def drop_added_copy(conn, problem_id: str, entry_id: str) -> None:
+    """Keep the row the source sent in place of the one entered by hand, with the user's edits."""
+    from backend.services.duplicate_detection import confirm_duplicate
+
+    entry = _missing(conn, problem_id, entry_id)
+    delivered = _delivered_id(conn, entry)
+    added = _live_row(conn, entry)
+    if not delivered or not added:
+        raise ProblemError("The ledger does not have it twice.")
+    confirm_duplicate(conn, keep_id=delivered, drop_id=added["id"], reason=None)
+
+
 def _id_and_value(line: str) -> tuple[str, str] | None:
     """Split a line into the provider's id and the value after it. The value is the last word and the id
     is everything before the spaces or commas ahead of it, so an id may contain either. A line with no
@@ -365,6 +597,28 @@ def _set_mark(conn, entry, mark: str) -> None:
     )
 
 
+def missing_mark_prefix(root: str) -> str:
+    """How the marks of one account group's missing transactions begin. There is no received row to name."""
+    return f"missing:{root}:"
+
+
+def _settle(conn, problem: dict, entry: dict) -> None:
+    """Keep a suspect from being listed again. A missing transaction the ledger has by now needs no mark."""
+    if problem["kind"] != KIND_MISSING:
+        _set_mark(conn, entry, SETTLED)
+        return
+    account = conn.execute("SELECT id FROM account WHERE external_account_id = ?", (entry["external_account_id"],)).fetchone()
+    if account and not _delivered_id(conn, entry) and not _live_row(conn, entry):
+        conn.execute(
+            "INSERT OR REPLACE INTO data_problem_mark (mark_key, mark, amount, date, description) VALUES (?, ?, ?, ?, ?)",
+            (missing_mark_prefix(_root_of(conn, account["id"])) + entry["id"], SETTLED, entry["amount"], entry["date"],
+             entry["description"]))
+
+
+def _live_row(conn, entry: dict):
+    return conn.execute("SELECT * FROM txn WHERE id = ? AND trashed_at IS NULL", (entry["txn_id"],)).fetchone()
+
+
 def kept_out_rows(conn) -> dict[str, dict]:
     """The removed copies a sync leaves out, by provider id."""
     return {row["mark_key"]: dict(row) for row in conn.execute(
@@ -414,8 +668,8 @@ def _drop_suspect(conn, entry: dict) -> None:
 
 
 def call_fine(conn, problem_id: str, entry_id: str) -> None:
-    entry = _suspect(conn, problem_id, entry_id)
-    _set_mark(conn, entry, SETTLED)
+    problem, entry = _problem(conn, problem_id), _suspect(conn, problem_id, entry_id)
+    _settle(conn, problem, entry)
     _drop_suspect(conn, entry)
 
 
@@ -430,21 +684,76 @@ def remove_from_ledger(conn, problem_id: str, entry_id: str) -> None:
     _set_mark(conn, entry, KEEP_OUT)
 
 
+def _amount_blocked(conn, row) -> str | None:
+    """Why a ledger row's amount cannot change, or None: other figures rest on it."""
+    if row["is_split"]:
+        return "The amount of a split transaction cannot change. Remove the split first."
+    if reimbursements_for_txn(conn, row["id"]):
+        return "The amount of a transaction that is part of a reimbursement cannot change."
+    return None
+
+
+def correct_in_ledger(conn, problem_id: str, entry_id: str) -> None:
+    """Give a ledger row its right date or amount: the source's own correction once a check has found one, else
+    the value recorded with the problem. The problem stays open, since the source may still be wrong. The caller
+    settles the recurring rescan it owes."""
+    from backend.routers.import_export.core import make_hash  # lazy: core pulls in many services
+
+    problem, entry = _problem(conn, problem_id), _suspect(conn, problem_id, entry_id)
+    row = _live_row(conn, entry)
+    if problem["kind"] not in CORRECTABLE or not row:
+        raise ProblemError("There is nothing to correct in the ledger.")
+    if entry["result"] == "fixed" and _source_differs(entry, row):
+        update_from_source(conn, problem_id, entry_id)
+        return
+    if _has_right_value(entry, row):
+        raise ProblemError("The ledger already has the right value.")
+    amount, day, source = row["amount"], row["date"], row["date_source"]
+    if problem["kind"] == KIND_AMOUNT:
+        if blocked := _amount_blocked(conn, row):
+            raise ProblemError(blocked)
+        amount = entry["expected_amount"]
+    else:
+        # Marked as the user's, so a source that sends the row again does not put its own date back.
+        day, source = entry["expected_date"], "manual"
+    prior_keys = payee_keys_for_ids(conn, [row["id"]])
+    batch = conn.execute("SELECT source_kind FROM import_batch WHERE id = ?", (row["import_batch_id"],)).fetchone()
+    digest = row["content_hash"]
+    # A marketplace row's is made from its order id and stays as it is (`routers/transactions.py`).
+    if digest and not (batch and (batch["source_kind"] or "").startswith("marketplace:")):
+        digest = make_hash(day, amount, row["raw_name"] or row["merchant_name"] or "")
+    conn.execute("UPDATE txn SET amount = ?, date = ?, date_source = ?, content_hash = ? WHERE id = ?",
+                 (amount, day, source, digest, row["id"]))
+    owe_recurring_rescan(conn, [row["id"]], prior_payee_keys=prior_keys)
+
+
+def _source_differs(entry: dict, row) -> bool:
+    """Whether the last check received other values than the ledger row has."""
+    latest = (json.loads(entry["latest_json"]) if entry["latest_json"] else {}).get("row")
+    return bool(latest) and (abs(latest["amount"] - row["amount"]) >= 0.005 or latest["date"] != row["date"]
+                             or latest.get("posted_date") != row["posted_date"])
+
+
+def _has_right_value(entry: dict, row) -> bool:
+    if entry["expected_date"]:
+        return row["date"] == entry["expected_date"]
+    return abs(row["amount"] - entry["expected_amount"]) < 0.005
+
+
 def update_from_source(conn, problem_id: str, entry_id: str) -> None:
     """Write the values a check received onto the ledger row. The caller settles the rescan it owes."""
     from backend.routers.import_export.core import make_hash  # lazy: core pulls in many services
     from backend.services.categorizer import recategorize_all
 
-    entry = _suspect(conn, problem_id, entry_id)
+    problem, entry = _problem(conn, problem_id), _suspect(conn, problem_id, entry_id)
+    if problem["kind"] == KIND_MISSING:
+        raise ProblemError("There is nothing to update.")
     latest = (json.loads(entry["latest_json"]) if entry["latest_json"] else {}).get("row")
     row = conn.execute("SELECT * FROM txn WHERE id = ?", (entry["txn_id"],)).fetchone()
     if not latest or not row or row["trashed_at"]:
         raise ProblemError("There is nothing to update.")
-    if abs(latest["amount"] - row["amount"]) >= 0.005:
-        if row["is_split"]:
-            raise ProblemError("The amount of a split transaction cannot change. Remove the split first.")
-        if reimbursements_for_txn(conn, row["id"]):
-            raise ProblemError("The amount of a transaction that is part of a reimbursement cannot change.")
+    if abs(latest["amount"] - row["amount"]) >= 0.005 and (blocked := _amount_blocked(conn, row)):
+        raise ProblemError(blocked)
     holder = conn.execute("SELECT id FROM txn WHERE external_transaction_id = ? AND id != ?",
                           (latest["external_transaction_id"], row["id"])).fetchone()
     if holder:
@@ -543,13 +852,12 @@ def mark_claimed_fixed(conn, problem_id: str) -> None:
 
 
 def close_problem(conn, problem_id: str) -> None:
-    """Delete a problem and all its evidence. A suspect still in the ledger is settled, so it is not listed
-    again at the next check; one removed already carries its own mark."""
-    _problem(conn, problem_id)
-    for entry in conn.execute(
-        "SELECT p.* FROM data_problem_txn p JOIN txn t ON t.id = p.txn_id"
-        " WHERE p.problem_id = ? AND p.role = 'suspect' AND t.trashed_at IS NULL", (problem_id,)).fetchall():
-        _set_mark(conn, entry, SETTLED)
+    """Delete a problem and all its evidence. What the ledger still has wrong or lacks is settled, so it is not
+    listed again at the next check; a row removed already carries its own mark."""
+    problem = _problem(conn, problem_id)
+    for entry in _chosen(conn, problem_id, None):
+        if problem["kind"] == KIND_MISSING or _live_row(conn, entry):
+            _settle(conn, problem, entry)
     conn.execute("DELETE FROM data_problem WHERE id = ?", (problem_id,))
 
 
@@ -559,10 +867,10 @@ def drop_vanished(conn) -> None:
     for entry in conn.execute(
         """
         SELECT p.* FROM data_problem_txn p JOIN data_problem d ON d.id = p.problem_id
-        WHERE  d.status = ? AND p.role = 'suspect' AND p.txn_id IS NOT NULL
+        WHERE  d.status = ? AND d.kind != ? AND p.role = 'suspect' AND p.txn_id IS NOT NULL
           AND  NOT EXISTS (SELECT 1 FROM txn t WHERE t.id = p.txn_id)
           AND  NOT EXISTS (SELECT 1 FROM data_problem_mark m WHERE m.txn_id = p.txn_id)
-        """, (FOUND,)).fetchall():
+        """, (FOUND, KIND_MISSING)).fetchall():
         _drop_suspect(conn, dict(entry))
 
 
@@ -644,7 +952,7 @@ def check_problems(conn, problem_ids: list[str], fetch: Callable[[str, date, dat
                      [(problem_id,) for problem_id in problem_ids])
     by_account = defaultdict(list)
     for entry in entries:
-        if entry["external_account_id"] and entry["external_transaction_id"]:
+        if entry["external_account_id"] and (entry["external_transaction_id"] or entry["kind"] == KIND_MISSING):
             by_account[entry["external_account_id"]].append(entry)
     for account_id, group in by_account.items():
         records, complete = {}, True
@@ -666,6 +974,9 @@ def _record_results(conn, group: list[dict], records: dict[str, dict], complete:
     held_ids = {row["external_transaction_id"] for chunk in _chunks(sent_ids) for row in conn.execute(
         f"SELECT external_transaction_id FROM txn WHERE external_transaction_id IN ({_in(chunk)})", chunk)}
     for entry in group:
+        if entry["kind"] == KIND_MISSING:
+            _record_missing(conn, entry, records, complete)
+            continue
         day = entry["posted_date"] or entry["date"]
         if entry["role"] == "suspect":
             # A real row beside it is the witness where there is one; otherwise any other row of the day.
@@ -683,6 +994,20 @@ def _record_results(conn, group: list[dict], records: dict[str, dict], complete:
         conn.execute(
             "UPDATE data_problem_txn SET result = ?, latest_json = ?, record_json = COALESCE(record_json, ?)"
             " WHERE id = ?", (result, stored, stored, entry["id"]))
+
+
+def _record_missing(conn, entry: dict, records: dict[str, dict], complete: bool) -> None:
+    if entry["result"] == "fixed":
+        return
+    if row := _find_arrival(conn, entry, (record["row"] for record in records.values())):
+        _set_arrival(conn, entry, records[row["external_transaction_id"]])
+        return
+    # Its absence counts only where the answer reaches back to its day, as another row on or before it shows.
+    earliest = (date.fromisoformat(entry["date"]) - timedelta(days=CHECK_MARGIN_DAYS)).isoformat()
+    reaches = any(earliest <= (record["row"].get("posted_date") or record["row"]["date"]) <= entry["date"]
+                  for record in records.values())
+    conn.execute("UPDATE data_problem_txn SET result = ? WHERE id = ?",
+                 ("unchanged" if complete and reaches else "unknown", entry["id"]))
 
 
 def _settle_statuses(conn, problem_ids: list[str]) -> None:
@@ -724,7 +1049,7 @@ def task_counts(conn) -> dict[str, int]:
                COUNT(*) AS open
         FROM   data_problem d
         JOIN   data_problem_txn p ON p.problem_id = d.id AND p.role = 'suspect'
-        WHERE  d.status != 'found' OR p.txn_id IS NULL
+        WHERE  d.status != 'found' OR d.kind = 'missing' OR p.txn_id IS NULL
            OR  EXISTS (SELECT 1 FROM txn t WHERE t.id = p.txn_id)
            OR  EXISTS (SELECT 1 FROM data_problem_mark m WHERE m.txn_id = p.txn_id)
         """).fetchone()
@@ -747,7 +1072,7 @@ def list_problems(conn, can_check: Callable[[str], bool]) -> list[dict]:
     for row in conn.execute(
         """
         SELECT p.*, t.id AS ledger_id, t.trashed_at, t.amount AS ledger_amount, t.date AS ledger_date,
-               t.posted_date AS ledger_posted_date,
+               t.posted_date AS ledger_posted_date, t.is_split AS ledger_is_split,
                COALESCE(NULLIF(a.display_name, ''), a.name) AS account_name, t.account_id,
                COALESCE(a.parent_account_id, a.id) AS root_id
         FROM   data_problem_txn p
@@ -776,12 +1101,35 @@ def list_problems(conn, can_check: Callable[[str], bool]) -> list[dict]:
             "can_check": bool(problem["live_connection"]) and can_check(problem["provider"]),
             "transactions": [{
                 **_entry_view(entry),
+                **_ledger_view(conn, problem["kind"], entry),
+                **(_missing_view(conn, entry) if problem["kind"] == KIND_MISSING else {}),
                 "balance": balance.get(entry["root_id"]) if entry in live else None,
                 "statement": verdicts.get(entry["id"]),
                 "beside": next((_entry_view(other) for other in group if other["suspect_id"] == entry["id"]), None),
             } for entry in suspects],
         })
     return out
+
+
+def _missing_view(conn, entry: dict) -> dict:
+    """What a missing transaction's row offers. `ledger` is about the copy entered by hand."""
+    added, delivered = bool(entry["ledger_id"]) and not entry["trashed_at"], _delivered_id(conn, entry) is not None
+    return {"can_update": False, "can_add": not added and not delivered, "in_ledger_twice": added and delivered,
+            "ledger_right": added != delivered, "other_side": bool(json.loads(entry["record_json"]).get("other_side"))}
+
+
+def _ledger_view(conn, kind: str, entry: dict) -> dict:
+    """Whether the ledger is right about a transaction the source sent, whatever the source still sends, and
+    whether it can be corrected here."""
+    live = bool(entry["ledger_id"]) and not entry["trashed_at"]
+    if kind not in CORRECTABLE or not live:
+        return {"ledger_right": not live, "can_correct": False, "correct_blocked": None}
+    row = {"id": entry["ledger_id"], "amount": entry["ledger_amount"], "date": entry["ledger_date"],
+           "posted_date": entry["ledger_posted_date"], "is_split": entry["ledger_is_split"]}
+    right = _has_right_value(entry, row)
+    can_correct = not right or (entry["result"] == "fixed" and _source_differs(entry, row))
+    return {"ledger_right": right, "can_correct": can_correct,
+            "correct_blocked": _amount_blocked(conn, row) if kind == KIND_AMOUNT and not right else None}
 
 
 def _entry_view(entry: dict) -> dict:
@@ -796,11 +1144,9 @@ def _entry_view(entry: dict) -> dict:
         "has_record": bool(entry["record_json"]),
         "record": json.loads(entry["record_json"]).get("record") if entry["record_json"] else None,
         "sent": sent,
-        # The provider now says something the ledger does not.
-        "can_update": bool(sent) and in_ledger == "live" and (
-            abs(sent["amount"] - entry["ledger_amount"]) >= 0.005
-            or sent["date"] != entry["ledger_date"] or sent["posted_date"] != entry["ledger_posted_date"])
-        and entry["result"] in ("fixed", "changed"),
+        # The provider now says something the ledger does not, and it is not the correction expected.
+        "can_update": in_ledger == "live" and entry["result"] == "changed" and _source_differs(entry, {
+            "amount": entry["ledger_amount"], "date": entry["ledger_date"], "posted_date": entry["ledger_posted_date"]}),
     }
 
 
@@ -809,19 +1155,46 @@ def _entry_view(entry: dict) -> dict:
 
 def read_statement(conn, problem_id: str, text: str, *, is_csv: bool) -> int:
     """Keep what a statement says about the problem's transactions, beside what earlier ones said, returning
-    how many it covers. One that has a transaction as sent outranks one that lacks it."""
+    how many it covers."""
     problem = _problem(conn, problem_id)
     entries = [dict(row) for row in conn.execute(
         "SELECT * FROM data_problem_txn WHERE problem_id = ? ORDER BY COALESCE(posted_date, date), rowid", (problem_id,))]
+    suspects = [entry for entry in entries if entry["role"] == "suspect"]
     found = statement_evidence.judge(
-        text, is_csv=is_csv, suspects=[entry for entry in entries if entry["role"] == "suspect"],
-        beside={entry["suspect_id"]: entry for entry in entries if entry["role"] == "beside"})
-    verdicts = _verdicts(problem)
+        text, is_csv=is_csv, suspects=suspects,
+        beside={entry["suspect_id"]: entry for entry in entries if entry["role"] == "beside"},
+        missing=problem["kind"] == KIND_MISSING,
+        sent={entry["id"]: sent_near(conn, entry["id"]) for entry in suspects} if problem["kind"] == KIND_EXTRA else None)
+    keep_verdicts(conn, problem_id, found)
+    return len(found)
+
+
+def sent_near(conn, suspect_id: str) -> list[dict]:
+    """What else a suspect's source sent for its account around its days. One in the Trash was still sent."""
+    suspect = conn.execute(
+        """
+        SELECT p.txn_id, p.date, COALESCE(p.posted_date, p.date) AS posted_date, d.source_id,
+               COALESCE(t.account_id, (SELECT id FROM account WHERE external_account_id = p.external_account_id)) AS account_id
+        FROM   data_problem_txn p JOIN data_problem d ON d.id = p.problem_id LEFT JOIN txn t ON t.id = p.txn_id
+        WHERE  p.id = ?
+        """, (suspect_id,)).fetchone()
+    days = sorted((suspect["date"], suspect["posted_date"]))
+    reach = timedelta(days=statement_evidence.NEAR_DAYS)
+    first, last = (date.fromisoformat(days[0]) - reach).isoformat(), (date.fromisoformat(days[1]) + reach).isoformat()
+    return [dict(row) for row in conn.execute(
+        f"{_ROW_SQL} WHERE t.account_id = ? AND COALESCE(b.connection_id, b.profile_id) = ? AND t.is_pending = 0"
+        " AND t.id IS NOT ? AND (t.date BETWEEN ? AND ? OR t.posted_date BETWEEN ? AND ?)"
+        " ORDER BY day, t.rowid",
+        (suspect["account_id"], suspect["source_id"], suspect["txn_id"], first, last, first, last))]
+
+
+def keep_verdicts(conn, problem_id: str, found: dict[str, dict]) -> None:
+    """Add verdicts to a problem's. One that has a transaction as sent outranks one that contradicts it."""
+    verdicts = _verdicts(_problem(conn, problem_id))
     for entry_id, verdict in found.items():
         if verdicts.get(entry_id, {}).get("verdict") != AS_SENT:
             verdicts[entry_id] = verdict
     _save_verdicts(conn, problem_id, verdicts)
-    return len(found)
 
 
 def clear_statements(conn, problem_id: str) -> None:
@@ -840,7 +1213,10 @@ _KIND_TEXT = {
     KIND_EXTRA: "The data contains transactions that the account does not have.",
     KIND_DATE: "The data gives these transactions the wrong date.",
     KIND_AMOUNT: "The data gives these transactions the wrong amount.",
+    KIND_MISSING: "The data lacks transactions that the account has.",
 }
+
+_KIND_WORD = {KIND_EXTRA: "Extra", KIND_MISSING: "Missing"}
 
 # What the statement says of a transaction, by whether it has it as sent.
 _STATEMENT_TEXT = {
@@ -848,12 +1224,25 @@ _STATEMENT_TEXT = {
         KIND_EXTRA: "It is not on the account's own statement, which shows for that day:",
         KIND_DATE: "The account's own statement has the right date:",
         KIND_AMOUNT: "The account's own statement has the right amount:",
+        KIND_MISSING: "The account's own statement has it:",
     },
     True: dict.fromkeys(KINDS, "The account's own statement has a transaction like the one sent:"),
 }
 
 
-def _bare_id(entry: dict) -> str:
+# Where the statement has nothing at all on the day, so the lines are the ones on either side of it.
+_AROUND_TEXT = "It is not on the account's own statement, which has nothing that day. Before and after it:"
+
+
+def _missing_evidence_title(entry: dict) -> str:
+    held = json.loads(entry["record_json"])
+    if held.get("other_side"):
+        return "The other side of the transfer, in another account:"
+    name = "the account's own export" if held.get("from_holder") else held.get("service") or "another export of the account"
+    return f"As {name} has it:"
+
+
+def _bare_id(entry) -> str:
     """The provider's own id, without the prefix it is stored under."""
     return (entry["external_transaction_id"] or "").rsplit(":", 1)[-1]
 
@@ -876,9 +1265,10 @@ def report_text(conn, problem_id: str, entry_ids: Iterable[str] | None = None) -
         lines += [f"Last checked: {problem['last_checked_at'][:10]}", ""]
     for number, entry in enumerate(suspects, start=1):
         beside = next((other for other in entries if other["suspect_id"] == entry["id"]), None)
-        lines.append(f"{number}. {'Wrong' if problem['kind'] != KIND_EXTRA else 'Extra'} transaction")
+        lines.append(f"{number}. {_KIND_WORD.get(problem['kind'], 'Wrong')} transaction")
         if entry["external_transaction_id"]:
             lines.append(f"   Id: {_bare_id(entry)}")
+        if entry["external_transaction_id"] or problem["kind"] == KIND_MISSING:
             lines.append(f"   Account: {(entry['external_account_id'] or '').rsplit(':', 1)[-1]}")
         if entry["expected_date"]:
             lines.append(f"   Date sent: {entry['date']}. Right date: {entry['expected_date']}")
@@ -886,11 +1276,15 @@ def report_text(conn, problem_id: str, entry_ids: Iterable[str] | None = None) -
             sent = json.loads(entry["record_json"])["record"].get("amount")
             lines.append(f"   Amount sent: {sent if sent is not None else 'see the record'}."
                          f" Right amount (positive is money out): {entry['expected_amount']:.2f}")
-        lines += ["   As sent:", _indented(entry["record_json"])]
+        if problem["kind"] == KIND_MISSING:
+            lines += [f"   Date: {entry['date']}", f"   Amount (positive is money out): {entry['amount']:.2f}",
+                      f"   {_missing_evidence_title(entry)}", _indented(entry["record_json"])]
+        else:
+            lines += ["   As sent:", _indented(entry["record_json"])]
         if beside and beside["record_json"]:
             lines += ["   The real transaction, as sent:", _indented(beside["record_json"])]
         if verdict := verdicts.get(entry["id"]):
-            lines.append(f"   {_STATEMENT_TEXT[verdict['verdict'] == AS_SENT][problem['kind']]}")
+            lines.append(f"   {_AROUND_TEXT if verdict.get('around') else _STATEMENT_TEXT[verdict['verdict'] == AS_SENT][problem['kind']]}")
             lines += [f"      {'' if line['page'] is None else 'page %d: ' % line['page']}{line['text']}"
                       for line in verdict["lines"]]
         elif verdicts:
@@ -911,6 +1305,7 @@ _RESULT_TEXT = {
     "fixed": "fixed", "unchanged": "still sent unchanged", "changed": "sent with other values",
     "gone": "no longer sent", "unknown": "could not be checked",
 }
+_MISSING_RESULT_TEXT = {**_RESULT_TEXT, "fixed": "now sent", "unchanged": "still not sent"}
 
 
 def closing_summary(conn, problem_id: str) -> str:
@@ -925,6 +1320,7 @@ def closing_summary(conn, problem_id: str) -> str:
         if value:
             lines.append(f"{label}: {value[:10]}")
     lines.append("")
+    result_text = _MISSING_RESULT_TEXT if problem["kind"] == KIND_MISSING else _RESULT_TEXT
     for entry in conn.execute(
         "SELECT * FROM data_problem_txn WHERE problem_id = ? AND role = 'suspect'"
         " ORDER BY COALESCE(posted_date, date), rowid", (problem_id,)):
@@ -932,7 +1328,7 @@ def closing_summary(conn, problem_id: str) -> str:
             f"{entry['expected_amount']:.2f}" if entry["expected_amount"] is not None else None)
         lines.append("  ".join(part for part in (
             entry["date"], f"{entry['amount']:.2f}", entry["description"], _bare_id(dict(entry)),
-            f"should be {right}" if right else None, _RESULT_TEXT.get(entry["result"])) if part))
+            f"should be {right}" if right else None, result_text.get(entry["result"])) if part))
     if problem["report_text"]:
         lines += ["", "Report sent:", "", problem["report_text"].rstrip()]
     return "\n".join(lines) + "\n"

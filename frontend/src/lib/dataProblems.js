@@ -3,10 +3,12 @@
 
 // Wording and choices for data problems (`docs/data-model.md` → *Data problems*). The server holds the rules.
 
-import { localIsoDate } from './utils.js'
+import { formatMoneyMagnitude } from './moneyDisplay.js'
+import { formatDate, localIsoDate } from './utils.js'
 
 export const DATA_PROBLEMS_ROUTE = '/import-export?problems=1'
 
+// The kinds chosen for a transaction the source sent. A missing one is found by data validation instead.
 export const PROBLEM_KINDS = [
   { value: 'extra', label: 'Extra transaction', title: 'Extra transactions' },
   { value: 'wrong_date', label: 'Wrong date', title: 'Wrong dates' },
@@ -21,15 +23,26 @@ const STATUSES = {
 }
 
 export function kindTitle(kind) {
+  if (kind === 'missing') return 'Missing transactions'
   return PROBLEM_KINDS.find(k => k.value === kind)?.title || 'Wrong data'
 }
 
+// Where the source stands: whether it was told, and what came of it.
 export function statusOf(problem) {
   return STATUSES[problem.status] || { label: problem.status, tone: 'muted' }
 }
 
+const LEDGER_DONE = { extra: 'removed', missing: 'added', wrong_date: 'corrected', wrong_amount: 'corrected' }
+
+// Where the ledger stands, which does not wait for the source.
+export function ledgerStatusOf(problem) {
+  const left = problem.transactions.filter(entry => !entry.ledger_right).length
+  return left ? { label: `${left} to resolve`, tone: 'warning' } : { label: LEDGER_DONE[problem.kind] || 'right', tone: 'success' }
+}
+
 // What the last check said about one transaction, or null before any check.
 export function resultText(kind, entry) {
+  if (kind === 'missing') return { fixed: 'Now sent', unchanged: 'Still not sent', unknown: 'Could not be checked' }[entry.result] || null
   switch (entry.result) {
     case 'fixed': return kind === 'extra' ? 'No longer sent' : 'Now sent correctly'
     case 'unchanged': return kind === 'extra' ? 'Still sent' : 'Still sent with the wrong value'
@@ -65,14 +78,30 @@ export function statementText(kind, entry) {
   switch (entry.statement?.verdict) {
     case 'wrong': return {
       tone: 'success',
-      text: { extra: 'Not on the statement', wrong_date: 'The statement has the right date', wrong_amount: 'The statement has the right amount' }[kind],
+      text: { extra: absentText(entry), wrong_date: 'The statement has the correct date', wrong_amount: 'The statement has the correct amount', missing: 'On the statement' }[kind],
     }
     case 'as_sent': return {
       tone: 'warning',
-      text: kind === 'extra' ? 'The statement has a transaction like this, so it may be genuine' : 'The statement has it as it was sent',
+      text: {
+        extra: 'The statement contains a matching transaction, so this may be genuine',
+        wrong_date: 'The statement has the same date as the source, so this may not be wrong',
+        wrong_amount: 'The statement has the same amount as the source, so this may not be wrong',
+      }[kind],
     }
-    default: return { tone: null, text: 'No statement yet' }
+    default: return { tone: null, text: 'Needs evidence' }
   }
+}
+
+// An extra copy differs from the real transaction by as little as its cents, so both amounts are named.
+function absentText(entry) {
+  const absent = `No ${formatMoneyMagnitude(entry.amount)} on the statement`
+  const real = entry.beside && entry.statement.sides?.find(side => side.line && side.sent?.id === entry.beside.txn_id)
+  return real ? `${absent}, only the ${formatMoneyMagnitude(real.sent.amount)} matching the other transaction` : absent
+}
+
+// The day an extra transaction was sent for, or both where it was charged and posted on different ones.
+export function daysOf(entry) {
+  return [...new Set([entry.date, entry.posted_date || entry.date])].sort().map(formatDate).join(' and ')
 }
 
 // The accounts and days no statement covers yet, `[{ account, days }]`.

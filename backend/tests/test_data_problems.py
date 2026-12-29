@@ -131,6 +131,127 @@ class SyncedProblemTests(LedgerCase):
         self.assertEqual(self.live_ids(), {stored_id("real"), stored_id("bad")}, "nothing is removed unasked")
         self.assertEqual(self.task_ids(), ["data_problems_found"])
 
+    # ---- a transaction the source left out
+
+    def miss(self, amount: float = 75.0, day: str = DAY, *, add: bool = False) -> tuple[str, str]:
+        with get_db() as conn:
+            problem_id, entry_id = data_problems.report_missing(
+                conn, account_id="acct", day=day, amount=amount, description="Harbor Rent",
+                record={"Date": day, "Amount": str(-amount), "Account": "123456789", "Note": ""})
+            if add:
+                data_problems.add_to_ledger(conn, problem_id, entry_id)
+        return problem_id, entry_id
+
+    def start_clean(self) -> None:
+        self.bank_sends(charge("real", "-42.17"))
+        self.sync()
+
+    def test_a_missing_transaction_is_followed_until_the_bank_sends_it(self):
+        self.start_clean()
+        problem_id, _ = self.miss()
+        self.assertEqual(self.task_ids(), ["data_problems_found"])
+        self.sync()
+        problem, entry = self.only()
+        self.assertEqual((problem["kind"], problem["status"], entry["result"]), ("missing", "found", "unchanged"))
+        self.act(data_problems.mark_claimed_fixed, problem_id)
+        self.sync()
+        self.assertIsNotNone(self.only()[0]["still_wrong_at"])
+
+        self.bank_sends(charge("real", "-42.17"), charge("late", "-75.00", day=NEXT_DAY, memo="RENT 0305"))
+        self.sync()
+        problem, entry = self.only()
+        self.assertEqual((problem["status"], entry["can_add"], entry["in_ledger_twice"]), ("fixed", False, False))
+        self.assertEqual(entry["sent"]["amount"], 75.0)
+
+    def test_an_added_transaction_the_bank_then_sends_is_noticed_and_replaced(self):
+        self.start_clean()
+        problem_id, entry_id = self.miss(add=True)
+        with self.assertRaises(data_problems.ProblemError):
+            self.act(data_problems.add_to_ledger, problem_id, entry_id)
+        with self.assertRaises(data_problems.ProblemError):
+            self.act(data_problems.drop_added_copy, problem_id, entry_id)
+        added = self.only()[1]["txn_id"]
+        with get_db() as conn:
+            conn.execute("UPDATE txn SET notes = 'mine' WHERE id = ?", (added,))
+        # On another day: one dated the same is refused as a duplicate of the added row on arrival.
+        self.bank_sends(charge("real", "-42.17"), charge("late", "-75.00", day=NEXT_DAY, memo="RENT 0305"))
+        self.sync()
+        problem, entry = self.only()
+        self.assertEqual((problem["status"], entry["in_ledger_twice"], entry["can_update"]), ("fixed", True, False))
+        self.act(data_problems.drop_added_copy, problem_id, entry_id)
+        self.assertFalse(self.only()[1]["in_ledger_twice"])
+        with get_db() as conn:
+            rows = conn.execute("SELECT external_transaction_id, notes FROM txn WHERE amount = 75 AND trashed_at IS NULL").fetchall()
+        self.assertEqual([tuple(row) for row in rows], [(stored_id("late"), "mine")])
+
+    def test_an_added_transaction_sent_with_the_same_date_is_fixed_without_a_second_copy(self):
+        self.start_clean()
+        self.miss(add=True)
+        self.bank_sends(charge("real", "-42.17"), charge("late", "-75.00", memo="RENT 0305"))
+        self.sync()
+        problem, entry = self.only()
+        self.assertEqual((problem["status"], entry["in_ledger_twice"], entry["ledger"]), ("fixed", False, "live"))
+        with get_db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM txn WHERE amount = 75").fetchone()[0], 1)
+
+    def test_an_equal_charge_already_received_is_not_the_missing_one(self):
+        self.start_clean()
+        self.miss(42.17)
+        self.sync()
+        self.assertEqual(self.only()[1]["result"], "unchanged")
+
+    def test_one_arrival_settles_one_of_two_equal_missing_transactions(self):
+        self.start_clean()
+        self.miss()
+        self.miss()
+        self.bank_sends(charge("real", "-42.17"), charge("late", "-75.00"))
+        self.sync()
+        (problem,) = self.problems()
+        self.assertEqual(problem["status"], "found")
+        self.assertEqual(sorted(entry["result"] for entry in problem["transactions"]), ["fixed", "unchanged"])
+
+    def test_deleting_the_added_row_keeps_the_problem_and_calling_it_fine_is_remembered(self):
+        self.start_clean()
+        problem_id, entry_id = self.miss(add=True)
+        with get_db() as conn:
+            conn.execute("DELETE FROM txn WHERE id = ?", (self.only()[1]["txn_id"],))
+            data_problems.drop_vanished(conn)
+        self.assertTrue(self.only()[1]["can_add"])
+        self.act(data_problems.call_fine, problem_id, entry_id)
+        self.assertEqual(self.problems(), [])
+        with get_db() as conn:
+            self.assertEqual(conn.execute("SELECT mark, amount FROM data_problem_mark").fetchone()[:], ("settled", 75.0))
+        self.miss(day=NEXT_DAY)
+        with get_db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM data_problem_mark").fetchone()[0], 0, "raised again")
+
+    def test_closing_a_missing_transaction_that_was_added_leaves_no_mark(self):
+        self.start_clean()
+        problem_id, _ = self.miss(add=True)
+        self.assertTrue(self.only()[1]["ledger_right"])
+        self.act(data_problems.close_problem, problem_id)
+        with get_db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM data_problem_mark").fetchone()[0], 0)
+
+    def test_the_report_on_a_missing_transaction_quotes_the_other_export_and_the_statement(self):
+        self.start_clean()
+        problem_id, _ = self.miss()
+        text = self.act(data_problems.report_text, problem_id)
+        self.assertIn("1. Missing transaction", text)
+        self.assertIn('"Account": "x6789"', text)
+        self.assertNotIn("123456789", text)
+        self.assertNotIn("Note", text)
+        statement = f"Date,Description,Amount\n{DAY},HARBOR RENT,-75.00\n"
+        self.assertEqual(self.act(data_problems.read_statement, problem_id, "Date,Description,Amount\n", is_csv=True), 0)
+        self.assertEqual(self.act(data_problems.read_statement, problem_id, statement, is_csv=True), 1)
+        self.assertIn("own statement has it:\n      " + f"{DAY},HARBOR RENT", self.act(data_problems.report_text, problem_id))
+
+    def test_an_account_no_connection_feeds_has_nothing_missing(self):
+        with get_db() as conn:
+            conn.execute("UPDATE connection_account SET mapping_mode = 'skip'")
+        with self.assertRaises(data_problems.ProblemError):
+            self.miss()
+
     def test_the_real_copy_arriving_second_still_exposes_the_bad_one(self):
         self.bank_sends(charge("bad", "-42.00"))
         self.sync()
@@ -224,13 +345,60 @@ class SyncedProblemTests(LedgerCase):
         self.bank_sends(charge("c1", "-42.17"))
         self.sync()
         problem, entry = self.only()
-        self.assertEqual((problem["status"], entry["result"], entry["can_update"]), ("fixed", "fixed", True))
+        self.assertEqual((problem["status"], entry["result"], entry["can_correct"]), ("fixed", "fixed", True))
         with get_db() as conn:
             self.assertEqual(conn.execute("SELECT amount FROM txn").fetchone()["amount"], 420.0)
-        self.act(data_problems.update_from_source, problem["id"], entry["id"])
+        self.act(data_problems.correct_in_ledger, problem["id"], entry["id"])
         with get_db() as conn:
             self.assertEqual(conn.execute("SELECT amount FROM txn").fetchone()["amount"], 42.17)
-        self.assertFalse(self.only()[1]["can_update"])
+        self.assertFalse(self.only()[1]["can_correct"])
+
+    def wrong(self, kind: str, **expected) -> tuple[str, str]:
+        """One charge, listed as wrong before the bank has corrected anything."""
+        self.bank_sends(charge("c1", "-420.00"))
+        self.sync()
+        with get_db() as conn:
+            txn_id = conn.execute("SELECT id FROM txn").fetchone()["id"]
+            problem_id = data_problems.report_by_hand(conn, kind, txn_id=txn_id, **expected)
+        return problem_id, self.only()[1]["id"]
+
+    def test_the_ledger_is_corrected_without_waiting_for_the_bank(self):
+        ids = self.wrong("wrong_amount", expected_amount=42.17)
+        self.assertEqual((self.only()[1]["ledger_right"], self.only()[1]["can_correct"]), (False, True))
+        self.act(data_problems.correct_in_ledger, *ids)
+        problem, entry = self.only()
+        self.assertEqual((entry["ledger_right"], entry["can_correct"], problem["status"]), (True, False, "found"))
+        with self.assertRaises(data_problems.ProblemError):
+            self.act(data_problems.correct_in_ledger, *ids)
+        self.a_day_passes()
+        self.sync()
+        self.assertEqual(self.only()[1]["result"], "unchanged", "the bank is still judged by what it sends")
+        with get_db() as conn:
+            self.assertEqual([row["amount"] for row in conn.execute("SELECT amount FROM txn")], [42.17])
+
+    def test_a_date_corrected_here_is_kept_as_the_users(self):
+        ids = self.wrong("wrong_date", expected_date=NEXT_DAY)
+        self.act(data_problems.correct_in_ledger, *ids)
+        with get_db() as conn:
+            row = conn.execute("SELECT date, posted_date, date_source FROM txn").fetchone()
+        self.assertEqual(tuple(row), (NEXT_DAY, DAY, "manual"))
+        self.assertTrue(self.only()[1]["ledger_right"])
+
+    def test_an_amount_that_other_figures_rest_on_is_not_corrected_and_says_why(self):
+        ids = self.wrong("wrong_amount", expected_amount=42.17)
+        with get_db() as conn:
+            conn.execute("UPDATE txn SET is_split = 1")
+        self.assertIn("split", self.only()[1]["correct_blocked"])
+        with self.assertRaises(data_problems.ProblemError):
+            self.act(data_problems.correct_in_ledger, *ids)
+        with get_db() as conn:
+            conn.execute("UPDATE txn SET is_split = 0")
+        with mock.patch.object(data_problems, "reimbursements_for_txn", return_value=[{"id": "r"}]):
+            self.assertIn("reimbursement", self.only()[1]["correct_blocked"])
+            with self.assertRaises(data_problems.ProblemError):
+                self.act(data_problems.correct_in_ledger, *ids)
+        with get_db() as conn:
+            self.assertEqual(conn.execute("SELECT amount FROM txn").fetchone()["amount"], 420.0)
 
     def test_a_date_corrected_under_a_new_id_is_recognized_and_the_second_row_not_doubled(self):
         self.bank_sends(charge("d1", "-31.10"))
@@ -247,8 +415,8 @@ class SyncedProblemTests(LedgerCase):
             corrected["row"]["raw_name"] = held
             data_problems.check_problems(conn, [problem_id], lambda *_: {"records": [corrected], "complete": True})
         problem, entry = self.only()
-        self.assertEqual((problem["status"], entry["can_update"]), ("fixed", True))
-        self.act(data_problems.update_from_source, problem["id"], entry["id"])
+        self.assertEqual((problem["status"], entry["can_correct"]), ("fixed", True))
+        self.act(data_problems.correct_in_ledger, problem["id"], entry["id"])
         with get_db() as conn:
             (row,) = conn.execute("SELECT date, external_transaction_id, date_source, merchant_name FROM txn").fetchall()
         self.assertEqual(tuple(row)[:2], (NEXT_DAY, stored_id("d2")), "a later sync meets the new id as already held")
@@ -293,6 +461,11 @@ class SyncedProblemTests(LedgerCase):
             self.assertIn("[Add the matching lines", data_problems.report_text(conn, problem["id"]))
             statement = f"{DAY}  HARBOR GROCERY  42.17\n{DAY}  CORNER FUEL  18.35"
             self.assertEqual(data_problems.read_statement(conn, problem["id"], statement, is_csv=False), 1)
+            (listed,) = data_problems.list_problems(conn, lambda _provider: True)
+            self.assertEqual(
+                [(side["sent"] and side["sent"]["amount"], bool(side["line"]))
+                 for side in listed["transactions"][0]["statement"]["sides"]],
+                [(42.17, True), (None, True), (42.0, False)])
             text = data_problems.report_text(conn, problem["id"])
             self.assertIn("Id: bad\n", text)
             self.assertIn('"amount": "-42.00"', text)

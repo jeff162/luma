@@ -21,6 +21,7 @@ from backend.db.database import get_db
 from backend.routers.import_export.core import decode_import_text, read_import_upload
 from backend.services import crypto_service, data_problems
 from backend.services.connection_checks import can_refetch, record_fetcher
+from backend.services.demo_gate import require_no_demo_data
 from backend.services.paypal_statement import is_pdf
 from backend.services.providers.base import ProviderCredentialRejected
 from backend.services.recurring_detection import settle_owed_rescans
@@ -31,10 +32,23 @@ router = APIRouter()
 
 class ReportBody(BaseModel):
     kind: str
+    # For one the source sent.
     txn_id: Optional[str] = None
     provider_id: Optional[str] = None
     expected_date: Optional[str] = None
     expected_amount: Optional[float] = None
+    # For a missing one, from the file that has it.
+    account_id: Optional[str] = None
+    date: str = ""
+    amount: float = 0    # signed as the ledger signs amounts
+    description: str = Field("", max_length=2_000)
+    record: dict[str, str] = {}
+    from_holder: bool = False
+    service: Optional[str] = Field(None, max_length=100)
+
+
+class ReportSeveralBody(BaseModel):
+    transactions: list[ReportBody] = Field(min_length=1, max_length=500)
 
 
 class StatusBody(BaseModel):
@@ -98,6 +112,22 @@ def report_transaction(body: ReportBody):
         return {**_listing(conn), "problem_id": problem_id}
 
 
+@router.post("/several")
+def report_transactions(body: ReportSeveralBody):
+    """List several transactions at once, of any kinds, all or none."""
+    with _refusals(), get_db() as conn:
+        for one in body.transactions:
+            if one.kind == data_problems.KIND_MISSING:
+                data_problems.report_missing(
+                    conn, account_id=one.account_id or "", day=one.date, amount=one.amount, description=one.description,
+                    record=one.record, from_holder=one.from_holder, service=one.service)
+                continue
+            data_problems.report_by_hand(
+                conn, one.kind, txn_id=one.txn_id, provider_id=one.provider_id,
+                expected_date=one.expected_date, expected_amount=one.expected_amount)
+        return _listing(conn)
+
+
 @router.post("/by-id")
 def report_by_ids(body: ReportIdsBody):
     """List several transactions at once, all or none."""
@@ -106,6 +136,25 @@ def report_by_ids(body: ReportIdsBody):
     with _refusals(), get_db() as conn:
         data_problems.report_by_ids(conn, body.kind, body.text)
         return _listing(conn)
+
+
+@router.post("/{problem_id}/transactions/{entry_id}/add")
+def add_to_ledger(problem_id: str, entry_id: str):
+    with _refusals(), get_db() as conn:
+        require_no_demo_data(conn, "adding your own transactions")
+        data_problems.add_to_ledger(conn, problem_id, entry_id)
+        listing = _listing(conn)
+    settle_owed_rescans()
+    return listing
+
+
+@router.post("/{problem_id}/transactions/{entry_id}/drop-added")
+def drop_added_copy(problem_id: str, entry_id: str):
+    with _refusals(), get_db() as conn:
+        data_problems.drop_added_copy(conn, problem_id, entry_id)
+        listing = _listing(conn)
+    settle_owed_rescans()
+    return listing
 
 
 @router.post("/{problem_id}/check")
@@ -143,6 +192,15 @@ def call_fine(problem_id: str, entry_id: str):
 def remove_from_ledger(problem_id: str, entry_id: str):
     with _refusals(), get_db() as conn:
         data_problems.remove_from_ledger(conn, problem_id, entry_id)
+        listing = _listing(conn)
+    settle_owed_rescans()
+    return listing
+
+
+@router.post("/{problem_id}/transactions/{entry_id}/correct")
+def correct_in_ledger(problem_id: str, entry_id: str):
+    with _refusals(), get_db() as conn:
+        data_problems.correct_in_ledger(conn, problem_id, entry_id)
         listing = _listing(conn)
     settle_owed_rescans()
     return listing

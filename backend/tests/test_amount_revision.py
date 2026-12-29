@@ -182,7 +182,7 @@ class ClaimTests(AmountRevisionCase):
 
 class EveryAmountWriteTests(AmountRevisionCase):
     # The writes that refuse a split or claimed row before changing it.
-    REFUSE_FIRST = {"routers/transactions.py": 1, "services/data_problems.py": 1}
+    REFUSE_FIRST = {"routers/transactions.py": 1, "services/data_problems.py": 2}
 
     def test_no_other_code_writes_an_amount(self):
         found = {}

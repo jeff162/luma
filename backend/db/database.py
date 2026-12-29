@@ -743,7 +743,7 @@ def init_db(db_path: str | None = None):
             -- those; neither is a foreign key, since a problem outlives its connection.
             CREATE TABLE IF NOT EXISTS data_problem (
                 id               TEXT PRIMARY KEY,
-                kind             TEXT NOT NULL,   -- 'extra' | 'wrong_date' | 'wrong_amount'
+                kind             TEXT NOT NULL,   -- 'extra' | 'wrong_date' | 'wrong_amount' | 'missing'
                 status           TEXT NOT NULL,   -- 'found' | 'reported' | 'claimed_fixed' | 'fixed'
                 source_id        TEXT,
                 connection_id    TEXT,
@@ -781,7 +781,8 @@ def init_db(db_path: str | None = None):
             );
             CREATE INDEX IF NOT EXISTS idx_data_problem_txn_problem ON data_problem_txn(problem_id);
             -- What outlives a problem: 'settled' rows are not listed again, 'keep_out' rows are not synced
-            -- again while unchanged. Keyed by the provider's id, or 'txn:<id>' for a file's row.
+            -- again while unchanged. Keyed by the provider's id, 'txn:<id>' for a file's row, or
+            -- 'missing:<account group>:<id>' for one the source never sent.
             CREATE TABLE IF NOT EXISTS data_problem_mark (
                 mark_key    TEXT PRIMARY KEY,
                 mark        TEXT NOT NULL,

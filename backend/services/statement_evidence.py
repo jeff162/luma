@@ -6,7 +6,7 @@ What the account's own statement says about a data problem's transactions (`docs
 problems*).
 
 - **Two verdicts.** `wrong`: the statement contradicts the source, by lacking an extra transaction or by
-  giving another date or amount. `as_sent`: the statement has the transaction as the source sent it.
+  giving another date or amount, or by having one the source left out. `as_sent`: the statement has the transaction as the source sent it.
 - **No verdict means the statement does not cover the transaction**, and another one is needed. Lacking a
   transaction proves nothing by itself, because a statement for another account or period lacks it too. A
   statement counts as the account's only once it states a real transaction of that account.
@@ -45,10 +45,21 @@ _TRANSFER_WORD = re.compile(r"\btransfer\s+(to|from)\b", re.IGNORECASE)
 _LONG_NUMBER = re.compile(r"(?<!\d)\d{5,}(\d{4})(?!\d)")
 
 
-def judge(text: str, *, is_csv: bool, suspects: list[dict], beside: dict[str, dict]) -> dict[str, dict]:
+def mask_numbers(text: str) -> str:
+    """The text with its account numbers cut to their last four digits."""
+    return _LONG_NUMBER.sub(r"x\1", text)
+
+
+def judge(text: str, *, is_csv: bool, suspects: list[dict], beside: dict[str, dict],
+          missing: bool = False, sent: dict[str, list[dict]] | None = None) -> dict[str, dict]:
     """The verdict on each suspect the statement covers, by its id: `{"verdict", "lines"}`, each line
-    `{"page", "text"}` with a null page for a CSV file. `beside` is the real row by suspect id."""
+    `{"page", "text"}` with a null page for a CSV file. `beside` is the real row by suspect id. For `missing`
+    suspects, which the source did not send, the statement contradicts it by having them. `sent` is what else the
+    source sent around each extra suspect's days, which adds `sides` (`side_by_side`) to its verdict."""
     lines = _read(text, is_csv=is_csv)
+    if missing:
+        found = {suspect["id"]: _matching(lines, suspect["amount"], True, _days(suspect), NEAR_DAYS) for suspect in suspects}
+        return {suspect_id: _verdict(WRONG, shown) for suspect_id, shown in found.items() if shown}
     stated = {suspect["id"]: _matching(lines, *_right(suspect, beside.get(suspect["id"]))) for suspect in suspects}
     accounts = {suspect["external_account_id"] for suspect in suspects
                 if suspect["external_account_id"] and stated[suspect["id"]]}
@@ -69,9 +80,52 @@ def judge(text: str, *, is_csv: bool, suspects: list[dict], beside: dict[str, di
         else:
             verdict, shown = (WRONG, right) if right else (AS_SENT, received)
         if shown:
-            out[suspect["id"]] = {"verdict": verdict, "lines": [
-                {"page": line["page"], "text": _LONG_NUMBER.sub(r"x\1", line["text"])} for line in shown[:MAX_LINES]]}
+            out[suspect["id"]] = _verdict(verdict, shown)
+            if _is_extra(suspect) and verdict == WRONG and sent is not None:
+                out[suspect["id"]]["sides"] = side_by_side(suspect, sent.get(suspect["id"], []), lines)
     return out
+
+
+def stated_line(text: str, amount: float, days: Iterable[str]) -> dict:
+    """A line whose amount, signed as the ledger signs amounts, and dates are already known."""
+    return {"page": None, "text": text, "cents": {_cents(amount)}, "direction": 1 if amount > 0 else -1,
+            "dates": [(d.year, d.month, d.day) for d in map(date.fromisoformat, days)]}
+
+
+def side_by_side(suspect: dict, sent: list[dict], lines: list[dict]) -> list[dict]:
+    """An absent transaction's days, as the source sent them beside what the statement has:
+    `{"sent": {"id", "date", "amount", "description"} | None, "line": text | None}`, the absent one last. The
+    two can date a transaction differently, so a partner can come from up to `NEAR_DAYS` away."""
+    days = _days(suspect)
+    gaps = {(s, n): min(_days_apart(found, day) for found in line["dates"] for day in _days(row))
+            for s, row in enumerate(sent) for n, line in enumerate(lines)
+            if _matching([line], row["amount"], True, _days(row), NEAR_DAYS)}
+    line_of: dict[int, int] = {}
+    for s, n in sorted(gaps, key=lambda pair: (gaps[pair], pair)):
+        if s not in line_of and n not in line_of.values():
+            line_of[s] = n
+    sent_of = {n: s for s, n in line_of.items()}
+    on_day = [any(_days_apart(found, day) == 0 for found in line["dates"] for day in days) for line in lines]
+    pairs = [(s, line_of.get(s)) for s, row in enumerate(sent)
+             if set(_days(row)) & set(days) or (s in line_of and on_day[line_of[s]])]
+    pairs += [(None, n) for n in range(len(lines)) if on_day[n] and n not in sent_of]
+    return [{"sent": None if s is None else _sent_view(sent[s]),
+             "line": None if n is None else mask_numbers(lines[n]["text"])} for s, n in pairs
+            ] + [{"sent": {**_sent_view(suspect), "id": suspect["txn_id"]}, "line": None}]
+
+
+def _sent_view(row: dict) -> dict:
+    return {"id": row["id"], "date": row["posted_date"] or row["date"], "amount": row["amount"],
+            "description": row["description"]}
+
+
+def _cents(amount: float) -> int:
+    return round(abs(amount) * 100)
+
+
+def _verdict(verdict: str, shown: list[dict]) -> dict:
+    return {"verdict": verdict, "lines": [
+        {"page": line["page"], "text": mask_numbers(line["text"])} for line in shown[:MAX_LINES]]}
 
 
 # ---- what a line would have to say ----------------------------------------
@@ -106,7 +160,7 @@ def _right(suspect: dict, real: dict | None) -> tuple:
 def _matching(lines: list[dict], amount: float | None, signed: bool, days: list[date], leeway: int) -> list[dict]:
     if amount is None:
         return []
-    cents, direction = round(abs(amount) * 100), 1 if amount > 0 else -1
+    cents, direction = _cents(amount), 1 if amount > 0 else -1
     return [line for line in lines
             if cents in line["cents"]
             and not (signed and line["direction"] and line["direction"] != direction)

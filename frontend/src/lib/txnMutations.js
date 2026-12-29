@@ -207,10 +207,27 @@ export const txnMutations = {
     return result
   },
 
-  // The two data-problem actions that change the ledger: an extra copy to the Trash, and the provider's
-  // corrected values onto a row.
+  // The data-problem actions that change the ledger.
   async removeDataProblemRow(problemId, entryId) {
     const result = await api.removeDataProblemRow(problemId, entryId)
+    notifyTransactionsChanged()
+    return result
+  },
+
+  async addMissingTransaction(problemId, entryId) {
+    const result = await api.addMissingTransaction(problemId, entryId)
+    notifyTransactionsChanged()
+    return result
+  },
+
+  async dropAddedCopy(problemId, entryId) {
+    const result = await api.dropAddedCopy(problemId, entryId)
+    notifyTransactionsChanged()
+    return result
+  },
+
+  async correctDataProblemRow(problemId, entryId) {
+    const result = await api.correctDataProblemRow(problemId, entryId)
     notifyTransactionsChanged()
     return result
   },

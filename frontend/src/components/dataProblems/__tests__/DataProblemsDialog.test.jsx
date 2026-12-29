@@ -25,6 +25,7 @@ vi.mock('../../../lib/api.js', () => ({
     'getDataProblems', 'reportDataProblem', 'checkDataProblem', 'callDataProblemFine',
     'updateDataProblemRow', 'getDataProblemReport', 'getDataProblemSummary', 'setDataProblemStatus',
     'readDataProblemStatement', 'clearDataProblemStatements', 'closeDataProblem', 'logClientLoadFailure', 'reportDataProblemsById', 'editDataProblemReport', 'getTransactionDataProblem',
+    'addMissingTransaction', 'dropAddedCopy', 'correctDataProblemRow',
   ].map(name => [name, vi.fn()]).concat([['removeDataProblemRow', removeRow]])),
 }))
 
@@ -32,6 +33,7 @@ const ENTRY = {
   id: 'e1', txn_id: 't1', external_transaction_id: 'x:bad', date: '2026-03-04', posted_date: '2026-03-04',
   amount: 42, description: 'HARBOR GROCERY', account_name: 'Checking', expected_date: null, expected_amount: null,
   result: 'unchanged', ledger: 'live', has_record: true, record: { id: 'bad' }, sent: null, can_update: false,
+  ledger_right: false, can_correct: false, correct_blocked: null,
   balance: null, beside: null, statement: null,
 }
 const problem = (over = {}, entry = {}) => ({
@@ -54,11 +56,11 @@ afterEach(cleanup)
 describe('DataProblemsDialog', () => {
   it('asks for the evidence before it will write a report', async () => {
     await show(problem({}, { has_record: false, record: null, result: null }))
-    expect(button('Report…').disabled).toBe(true)
+    expect(button('Generate problem report…').disabled).toBe(true)
     api.checkDataProblem.mockResolvedValue({ problems: [problem()] })
     await userEvent.click(button('Get the provider’s data'))
     await waitFor(() => expect(button('Check now')).toBeTruthy())
-    expect(button('Report…').disabled).toBe(false)
+    expect(button('Generate problem report…').disabled).toBe(false)
   })
 
   it('never offers to check a file, and says it is closed by hand', async () => {
@@ -68,13 +70,58 @@ describe('DataProblemsDialog', () => {
   })
 
   it('offers the correction only where the server says there is one, and removal only for a live extra copy', async () => {
-    await show(problem({ kind: 'wrong_date', status: 'fixed' }, { result: 'fixed', can_update: true, sent: { date: '2026-03-06', amount: 42 } }))
-    expect(button('Update the transaction')).toBeTruthy()
-    expect(button('Remove')).toBeNull()
+    await show(problem({ kind: 'wrong_date', status: 'fixed' }, { result: 'fixed', can_correct: true, sent: { date: '2026-03-06', amount: 42 } }))
+    expect(button('Correct in ledger')).toBeTruthy()
+    expect(button('Remove from ledger')).toBeNull()
     cleanup()
     await show(problem({}, { ledger: 'trash' }))
-    expect(button('Remove')).toBeNull()
+    expect(button('Remove from ledger')).toBeNull()
     expect(screen.getByText('Removed from the ledger')).toBeTruthy()
+  })
+
+  it('offers a missing transaction for the ledger, and one copy to drop once the source has sent it too', async () => {
+    const missing = { txn_id: null, ledger: 'gone', external_transaction_id: null, result: 'unchanged', can_add: true, in_ledger_twice: false }
+    await show(problem({ kind: 'missing' }, missing))
+    expect(screen.getByText('Still not sent')).toBeTruthy()
+    expect(button('Dismiss')).toBeTruthy()
+    expect(button('Keep the one sent')).toBeNull()
+    const twice = problem({ kind: 'missing', status: 'fixed' }, { ...missing, ledger: 'live', result: 'fixed', can_add: false, in_ledger_twice: true })
+    api.addMissingTransaction.mockResolvedValue({ problems: [twice] })
+    await userEvent.click(button('Add to ledger'))
+    await screen.findByText(/the ledger has it twice/)
+    expect(button('Add to ledger')).toBeNull()
+    api.dropAddedCopy.mockResolvedValue({ problems: [] })
+    await userEvent.click(button('Keep the one sent'))
+    expect(api.dropAddedCopy).toHaveBeenCalledWith('p1', 'e1')
+  })
+
+  it('shows the ledger and the source apart, and corrects the ledger while the source is still wrong', async () => {
+    const wrong = (over, entry) => problem({ kind: 'wrong_amount', status: 'reported', reported_at: '2026-03-05', ...over }, { expected_amount: 42.17, can_correct: true, ...entry })
+    await show(wrong())
+    expect(screen.getByText('Ledger: 1 to resolve')).toBeTruthy()
+    expect(screen.getByText('Harborline Bank: reported Mar 5, 2026')).toBeTruthy()
+    api.correctDataProblemRow.mockResolvedValue({ problems: [wrong({}, { can_correct: false, ledger_right: true })] })
+    await userEvent.click(button('Correct in ledger'))
+    await screen.findByText('Ledger: corrected')
+    expect(api.correctDataProblemRow).toHaveBeenCalledWith('p1', 'e1')
+    expect(button('Correct in ledger')).toBeNull()
+  })
+
+  it('offers to dismiss a missing transaction only until it is in the ledger', async () => {
+    const missing = { result: 'unchanged', can_add: true, ledger: 'gone' }
+    await show(problem({ kind: 'missing' }, missing))
+    api.addMissingTransaction.mockResolvedValue({
+      problems: [problem({ kind: 'missing' }, { ...missing, can_add: false, ledger: 'live', ledger_right: true })] })
+    await userEvent.click(button('Add to ledger'))
+    await screen.findByText('Added to the ledger by hand')
+    expect(button('Dismiss')).toBeNull()
+    expect(button('Close…')).toBeTruthy()
+  })
+
+  it('says why an amount cannot be corrected instead of offering it', async () => {
+    await show(problem({ kind: 'wrong_amount' }, { expected_amount: 42.17, can_correct: true, correct_blocked: 'It is split.' }))
+    expect(screen.getByText('It is split.')).toBeTruthy()
+    expect(button('Correct in ledger')).toBeNull()
   })
 
   it('removes through the mutation layer, so figures elsewhere follow', async () => {
@@ -82,7 +129,7 @@ describe('DataProblemsDialog', () => {
     window.addEventListener('luma:transactions-changed', changed)
     await show(problem())
     removeRow.mockResolvedValue({ problems: [problem({}, { ledger: 'trash' })] })
-    await userEvent.click(button('Remove'))
+    await userEvent.click(button('Remove from ledger'))
     await screen.findByText(/Later syncs leave it out/)
     window.removeEventListener('luma:transactions-changed', changed)
     expect(removeRow).toHaveBeenCalledWith('p1', 'e1')
@@ -108,17 +155,41 @@ describe('DataProblemsDialog', () => {
     expect(screen.queryByText(/^Checking: /)).toBeNull()
     expect(screen.getByText('other.csv: covers none of these transactions')).toBeTruthy()
     const grocery = within(screen.getByRole('region', { name: /^HARBOR GROCERY/ }))
-    expect(grocery.getByText('Not on the statement')).toBeTruthy()
+    expect(grocery.getByText('No $42.00 on the statement')).toBeTruthy()
     await add('savings.csv')
-    expect(await screen.findByText('Every transaction is covered by a statement')).toBeTruthy()
+    expect(await screen.findByText('All of the issues have supporting evidence')).toBeTruthy()
     await userEvent.click(button('Done'))
     expect(button('Statement (2 of 2)…')).toBeTruthy()
+  })
+
+  it('sets the day as it was sent beside the statement, with the extra one unmatched', async () => {
+    const sent = (id, amount, date = '2026-03-04') => ({ id, amount, date, description: id })
+    await show(problem({}, {
+      beside: { ...ENTRY, id: 'b1', txn_id: 'real', amount: 42.17 },
+      statement: {
+        verdict: 'wrong', lines: [{ page: null, text: '03/04 HARBOR GROCERY 42.17' }],
+        sides: [
+          { sent: sent('real', 42.17), line: '03/04 HARBOR GROCERY 42.17' },
+          { sent: sent('fuel', 18.35, '2026-03-05'), line: '03/04 CORNER FUEL 18.35' },
+          { sent: null, line: '03/04 BANK FEE 3.00' },
+          { sent: sent('t1', 42), line: null },
+        ],
+      },
+    }))
+    await userEvent.click(button('Statement (1 of 1)…'))
+    expect(screen.getByText('No $42.00 on the statement, only the $42.17 matching the other transaction')).toBeTruthy()
+    const table = within(screen.getByRole('table', { name: 'Everything for Mar 4, 2026' }))
+    expect(table.getByText('SimpleFIN sent')).toBeTruthy()
+    const rows = table.getAllByRole('row').slice(1).map(row => row.textContent)
+    expect(rows[1]).toContain('(Mar 5, 2026)')
+    expect(rows[2]).toBe('No match03/04 BANK FEE 3.00')
+    expect(rows[3]).toMatch(/^t1.*Missing from the statement$/)
   })
 
   it('saves the report as it was edited', async () => {
     await show(problem())
     api.getDataProblemReport.mockResolvedValue({ text: 'Draft' })
-    await userEvent.click(button('Report…'))
+    await userEvent.click(button('Generate problem report…'))
     await userEvent.type(await screen.findByLabelText('Report text'), ' edited')
     api.setDataProblemStatus.mockResolvedValue({ problems: [problem({ status: 'reported' })] })
     await userEvent.click(button('Mark as reported'))
@@ -129,7 +200,7 @@ describe('DataProblemsDialog', () => {
   it('reports only the chosen transactions, and cannot choose one without its original data', async () => {
     const entries = [ENTRY, { ...ENTRY, id: 'e2', description: 'CORNER FUEL' }, { ...ENTRY, id: 'e3', description: 'QUIET TEA', has_record: false }]
     await show(problem({ transactions: entries }))
-    await userEvent.click(button('Report…'))
+    await userEvent.click(button('Generate problem report…'))
     expect(screen.getByRole('checkbox', { name: /QUIET TEA/ }).disabled).toBe(true)
     await userEvent.click(screen.getByRole('checkbox', { name: /CORNER FUEL/ }))
     api.getDataProblemReport.mockResolvedValue({ text: 'Draft' })

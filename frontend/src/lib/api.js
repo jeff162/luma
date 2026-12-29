@@ -611,6 +611,7 @@ export const api = {
   getAnyBalance: () => request('/accounts/balance-totals/any'),
   // Stop flagging a history the account's transactions do not explain (`describeHistoryFlag`).
   dismissHistoryFlag: (id) => request(`/accounts/${id}/history-flag/dismiss`, { method: 'POST' }),
+  listBalanceDiscrepancyProblem: (id, since) => request(`/accounts/${id}/balance-discrepancy/list-problem`, { method: 'POST', body: JSON.stringify({ since }) }),
   dismissBalanceDiscrepancy: (id, since) => request(`/accounts/${id}/balance-discrepancy/dismiss`, { method: 'POST', body: JSON.stringify({ since }) }),
   dismissClosedBalanceFlag: (id) => request(`/accounts/${id}/closed-balance-flag/dismiss`, { method: 'POST' }),
   setAccountTags: (id, tag_ids) =>
@@ -977,10 +978,14 @@ export const api = {
   getDataProblemCount: () => request('/data-problems/count'),
   getTransactionDataProblem: (txnId) => request(`/data-problems/for-transaction/${txnId}`),
   reportDataProblem: (body) => request('/data-problems', { method: 'POST', body: JSON.stringify(body) }),
+  reportDataProblems: (transactions) => request('/data-problems/several', { method: 'POST', body: JSON.stringify({ transactions }) }),
   reportDataProblemsById: (body) => request('/data-problems/by-id', { method: 'POST', body: JSON.stringify(body) }),
   checkDataProblem: (id) => request(`/data-problems/${id}/check`, { method: 'POST' }),
   callDataProblemFine: (id, entryId) => request(`/data-problems/${id}/transactions/${entryId}/fine`, { method: 'POST' }),
   removeDataProblemRow: (id, entryId) => request(`/data-problems/${id}/transactions/${entryId}/remove`, { method: 'POST' }),
+  addMissingTransaction: (id, entryId) => request(`/data-problems/${id}/transactions/${entryId}/add`, { method: 'POST' }),
+  dropAddedCopy: (id, entryId) => request(`/data-problems/${id}/transactions/${entryId}/drop-added`, { method: 'POST' }),
+  correctDataProblemRow: (id, entryId) => request(`/data-problems/${id}/transactions/${entryId}/correct`, { method: 'POST' }),
   updateDataProblemRow: (id, entryId) => request(`/data-problems/${id}/transactions/${entryId}/update`, { method: 'POST' }),
   // `entryIds` limits the report to some of the problem's transactions.
   getDataProblemReport: (id, entryIds = []) => request(
@@ -991,6 +996,17 @@ export const api = {
   readDataProblemStatement: (id, file) => uploadDocument(`/api/data-problems/${id}/statement`, file),
   clearDataProblemStatements: (id) => request(`/data-problems/${id}/statement`, { method: 'DELETE' }),
   closeDataProblem: (id) => request(`/data-problems/${id}`, { method: 'DELETE' }),
+  getValidationAccounts: () => request('/data-validation/accounts'),
+  // A POST that only reads: it compares the file with the ledger and stores nothing.
+  checkFile: (file, settings) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('settings', JSON.stringify(settings))
+    return trackedFetch('/api/data-validation', { method: 'POST', body: fd }).then(async res => {
+      if (!res.ok) throw buildResponseError(await res.json().catch(() => ({ detail: res.statusText })), res.status)
+      return res.json()
+    })
+  },
   // Attached documents (receipts/invoices), and stored ones waiting for their transaction. The file itself
   // is never carried through JSON — it is uploaded as multipart and fetched back from its own URL, which is
   // what `documentFileUrl` is for. An upload is named by the File it sends: a paste names its file before

@@ -10,5 +10,3 @@ left out.
 - **Dates out of order.** For repeat charges of one amount at one merchant, a charge order that contradicts
   the posting order suggests swapped dates. It misses a date that is wrong without changing the order, and
   two charges can genuinely post out of order, so it would be a hint and never a Task.
-- **A transaction that never arrived.** There is no provider id to check for, so it needs its own matching by
-  account, amount and date.

@@ -160,9 +160,11 @@ def _sweep(conn, batch_id, txn_ids, options, _file_lines) -> None:
 
 
 def _garbled_copies(conn, batch_id, txn_ids, _options, file_lines) -> None:
-    from backend.services.data_problems import list_garbled
+    from backend.services.data_problems import list_garbled, settle_arrivals
 
-    list_garbled(conn, _rows(conn, batch_id, txn_ids), file_lines=file_lines)
+    rows = _rows(conn, batch_id, txn_ids)
+    list_garbled(conn, rows, file_lines=file_lines)
+    settle_arrivals(conn, rows)
 
 
 def _marketplace_link(conn, batch_id, txn_ids, _options, _file_lines) -> None:

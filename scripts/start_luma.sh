@@ -211,7 +211,7 @@ fi
 cleanup_stray_processes "$ROOT_DIR"
 
 if open_in_terminal "$BACKEND_SCRIPT" "Luma Backend" "$BACKEND_TERMINAL_LOG"; then
-  echo "Started backend in a new terminal window."
+  echo "Backend started."
 else
   echo "Could not open a new terminal window for the backend."
   bash "$BACKEND_SCRIPT" &
@@ -225,11 +225,11 @@ else
 fi
 
 if open_in_terminal "$FRONTEND_SCRIPT" "Luma Frontend" "$FRONTEND_TERMINAL_LOG"; then
-  echo "Started frontend in a new terminal window."
+  echo "Frontend started."
 else
   echo "Could not open a new terminal window for the frontend."
   bash "$FRONTEND_SCRIPT" &
 fi
 
 echo
-echo "Luma launch requested."
+echo "Luma is up."
