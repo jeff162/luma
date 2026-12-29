@@ -9,7 +9,7 @@
 // this runs under jsdom (api is stubbed — the select path never calls it).
 
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { render, screen, cleanup, fireEvent } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 vi.mock('../../lib/api.js', () => ({ api: {} }))
@@ -108,5 +108,22 @@ describe('CategoryPicker search + selection', () => {
     expect(onChange).toHaveBeenCalledWith('c1')
     expect(rowTexts()).toHaveLength(0)
     expect(document.activeElement).toBe(screen.getByLabelText('Next field'))
+  })
+
+  it('steps from the current category with the arrow keys, showing where the highlight is', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<CategoryPicker categories={categories} value="c2" onChange={onChange} />)
+
+    await user.click(screen.getByTitle('Browse categories'))
+    const highlighted = () =>
+      [...document.querySelectorAll('[data-picker-row-active="true"]')].map(el => el.textContent)
+    await waitFor(() => expect(highlighted()).toEqual([expect.stringContaining('Home Projects')]))
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Search categories')))
+
+    await user.keyboard('{ArrowDown}{ArrowDown}')
+    expect(highlighted()).toEqual([expect.stringContaining('Groceries')])
+    await user.keyboard('{Enter}')
+    expect(onChange).toHaveBeenCalledWith('c4')
   })
 })

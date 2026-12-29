@@ -83,3 +83,43 @@ test('a category created from the inline picker is listed once afterwards', asyn
     }
   }
 })
+
+// Only a real browser lays the list out and scrolls it under the pointer, which is what once re-ran the
+// opening scroll and pulled the list back to the current category on every wheel turn.
+test('the open category list stays where it is scrolled, and follows the arrow keys', async ({ page }) => {
+  await page.goto('/transactions')
+  await page.getByPlaceholder('Search…', { exact: true }).fill('Interest Payment')
+  const categoryCell = page.locator('[title="Click to change category"]')
+  await expect(categoryCell).toHaveCount(1)
+  await categoryCell.click()
+
+  const current = page.locator('[data-picker-row-selected="true"]')
+  const highlighted = page.locator('[data-picker-row-active="true"]')
+  await expect(current).toBeInViewport()
+  await expect(highlighted).toHaveAttribute('data-picker-row-selected', 'true')
+
+  // The pointer rests on the list throughout, so rows pass beneath it as the list scrolls.
+  await current.hover()
+  await page.mouse.wheel(0, 600)
+  await expect(current).not.toBeInViewport()
+  await page.mouse.move(...await page.evaluate(() => {
+    const row = [...document.querySelectorAll('[data-picker-row-active]')].find(el => {
+      const box = el.getBoundingClientRect()
+      return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest('[data-picker-row-active]') === el
+    })
+    const box = row.getBoundingClientRect()
+    return [box.x + box.width / 2, box.y + box.height / 2]
+  }))
+  await expect(highlighted).toHaveAttribute('data-picker-row-selected', 'false')
+  await expect(current).not.toBeInViewport()
+
+  const position = () => page.locator('[data-picker-row-active]').evaluateAll(
+    rows => rows.findIndex(row => row.dataset.pickerRowActive === 'true'))
+  const start = await position()
+  for (let step = 1; step <= 25; step += 1) {
+    await page.keyboard.press('ArrowDown')
+    await expect.poll(position).toBe(start + step)
+  }
+  await expect(highlighted).toBeInViewport({ ratio: 0.9 })
+  await page.keyboard.press('Escape')
+})

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Jeffrey Orlin
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api } from '../lib/api.js'
 import { Badge, Button, CategoryMarker, SectionEyebrow, getFormControlStyle, SegmentedToggle, BusyLabel } from './ui.jsx'
@@ -20,6 +20,12 @@ const ENTRIES_TOWARD_FIELD = 4
  */
 
 const SUBSTRING_RANK = 2
+
+// Where a row starts within the panel's scrolled content.
+function getRowTop(panel, row) {
+  const offset = row.getBoundingClientRect().top - panel.getBoundingClientRect().top
+  return toCssPx(offset) - panel.clientTop + panel.scrollTop
+}
 
 // How well a name matches a lowercased query: 0 starts with it, 1 a word starts with it, SUBSTRING_RANK
 // contains it, null no match.
@@ -297,6 +303,10 @@ export default function CategoryPicker({
   // arrows. Only then does tabbing out accept it: a picker opened and tabbed straight through must not
   // pick whatever happens to sit at the top.
   const steeredRef = useRef(false)
+  // Whether the unsearched list has been placed on the current category since it was last shown.
+  const placedRef = useRef(false)
+  // Whether the highlight last moved by an arrow key, which is when the list follows it.
+  const steppedRef = useRef(false)
   const hasReportedInitialOpenStateRef = useRef(false)
   const groups = categories.filter(c => !c.parent_id)
   const leaves = categories.filter(c => c.parent_id)
@@ -395,31 +405,49 @@ export default function CategoryPicker({
     panelRef.current.scrollTop = 0
   }, [open, trimmedQuery])
 
-  // Opening the (unsearched) list while a category is already chosen: put the keyboard cursor on it and
-  // scroll the list so it sits a few entries from the field's end of the list (the top when the list
-  // opened below the field, the bottom when it opened above), so the current choice is visibly selected
-  // with the categories around it. Only the list scrolls: `scrollIntoView` would also scroll the page,
-  // which with an on-screen keyboard fights the page keeping the focused field in view, and the screen
-  // jumps.
+  // Showing the unsearched list, on opening or when a search is cleared: put the highlight on the current
+  // category and scroll the list so it sits a few entries from the field's end of the list (the top when
+  // the list opened below the field, the bottom when it opened above), so the current choice is visibly
+  // selected with the categories around it. This happens once per showing; after that the scroll position
+  // and the highlight are the user's, and a re-render must not take them back. Only the list scrolls:
+  // `scrollIntoView` would also scroll the page, which with an on-screen keyboard fights the page keeping
+  // the focused field in view, and the screen jumps.
   useEffect(() => {
-    if (!open || trimmedQuery || value == null) return
-    const idx = displayedIndexById.get(value)
-    if (idx == null) return
-    setCursor(idx)
+    if (!open || trimmedQuery) {
+      placedRef.current = false
+      return
+    }
+    if (placedRef.current || displayedIndexById.size === 0) return
+    setCursor(displayedIndexById.get(value) ?? 0)
     const timer = setTimeout(() => {
+      placedRef.current = true
       const panel = panelRef.current
       const row = panel?.querySelector('[data-picker-row-selected="true"]')
       if (!row || !ref.current) return
-      const panelRect = panel.getBoundingClientRect()
-      const rowTop = toCssPx(row.getBoundingClientRect().top - panelRect.top) - panel.clientTop + panel.scrollTop
+      const rowTop = getRowTop(panel, row)
       const margin = ENTRIES_TOWARD_FIELD * row.offsetHeight
-      const opensAbove = panelRect.bottom <= ref.current.getBoundingClientRect().top + 1
+      const opensAbove = panel.getBoundingClientRect().bottom <= ref.current.getBoundingClientRect().top + 1
       panel.scrollTop = Math.max(0, opensAbove
         ? rowTop + row.offsetHeight + margin - panel.clientHeight
         : rowTop - margin)
     }, 0)
     return () => clearTimeout(timer)
   }, [open, trimmedQuery, value, displayedIndexById])
+
+  // Arrow keys bring the highlighted entry into view. The mouse only highlights what is already under it,
+  // so it never moves the list.
+  useLayoutEffect(() => {
+    if (!steppedRef.current) return
+    steppedRef.current = false
+    const panel = panelRef.current
+    const row = panel?.querySelector('[data-picker-row-active="true"]')
+    if (!row) return
+    const top = getRowTop(panel, row)
+    const bottom = top + row.offsetHeight
+    if (cursor === 0) panel.scrollTop = 0
+    else if (top < panel.scrollTop) panel.scrollTop = top
+    else if (bottom > panel.scrollTop + panel.clientHeight) panel.scrollTop = bottom - panel.clientHeight
+  }, [cursor])
 
   useEffect(() => {
     setQuery(initialQuery || '')
@@ -525,6 +553,14 @@ export default function CategoryPicker({
     setCreating(null)
   }
 
+  function stepCursor(step) {
+    steeredRef.current = true
+    const next = Math.min(Math.max(cursor + step, 0), displayedCategories.length - 1)
+    if (next === cursor) return
+    steppedRef.current = true
+    setCursor(next)
+  }
+
   function handleKeyDown(e) {
     e.stopPropagation()
     if (!open && (e.key === 'ArrowDown' || e.key === 'Enter')) {
@@ -546,12 +582,10 @@ export default function CategoryPicker({
     if (displayedCategories.length === 0) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      steeredRef.current = true
-      setCursor(c => Math.min(c + 1, displayedCategories.length - 1))
+      stepCursor(1)
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      steeredRef.current = true
-      setCursor(c => Math.max(c - 1, 0))
+      stepCursor(-1)
     } else if (e.key === 'Enter') {
       e.preventDefault()
       pick(displayedCategories[cursor])
@@ -756,20 +790,23 @@ export default function CategoryPicker({
                         <span>{groupMatched ? renderHighlightedCategoryName(group.name, trimmedQuery) : group.name}</span>
                       </SectionEyebrow>
                       {groupCategories.map(c => {
-                        const active = trimmedQuery && displayedIndexById.get(c.id) === cursor
+                        const active = displayedIndexById.get(c.id) === cursor
                         const selectedRow = value === c.id
-                        const background = active
+                        // Unsearched, the accent marks the current category and the highlight is
+                        // plainer, so the two stay distinct when they are on different rows.
+                        const accented = trimmedQuery ? active : selectedRow
+                        const background = accented
                           ? 'color-mix(in srgb, var(--accent) 12%, var(--surface2))'
-                          : (!trimmedQuery && selectedRow)
-                            ? 'color-mix(in srgb, var(--accent) 12%, var(--surface2))'
-                          : 'transparent'
+                          : active ? 'var(--surface2)' : 'transparent'
                         return (
                           <div
                             key={c.id}
                             data-picker-row-active={active ? 'true' : 'false'}
                             data-picker-row-selected={selectedRow ? 'true' : 'false'}
                             onMouseDown={e => { e.preventDefault(); pick(c) }}
-                            onMouseEnter={() => {
+                            // Not `onMouseEnter`: that also fires when the list scrolls beneath a still
+                            // pointer, which would take the highlight away from the arrow keys.
+                            onMouseMove={() => {
                               const nextCursor = displayedIndexById.get(c.id)
                               if (nextCursor != null) setCursor(nextCursor)
                             }}

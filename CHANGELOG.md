@@ -56,6 +56,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Rules, a file's categories and undoing an accepted suggestion no longer move money a reimbursement claims out of
   the **Reimbursable** group. The reimbursement stayed open, but what it was owed dropped out of the outstanding
   total.
+- The category list stays where it is scrolled instead of jumping back to the current category, and the arrow keys
+  work in it without a search.
 - Changing a transaction's category no longer erases its note. Notes already lost this way cannot be recovered.
 - **Refresh accounts** no longer puts a detached account back in the group it was mapped to, or hides the whole
   group after one of its accounts was made the primary.
