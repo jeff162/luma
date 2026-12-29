@@ -121,6 +121,7 @@ function ProblemCard({ problem, busy, on }) {
   ].filter(([, at]) => at)
   const name = `${kindTitle(problem.kind)} from ${problem.source_name || 'an unknown source'}`
   const blocked = reportBlocked(problem)
+  const covered = problem.transactions.filter(entry => entry.statement).length
   return (
     <section aria-label={problem.ticket ? `${name}, ticket ${problem.ticket}` : name} style={{
       display: 'grid', gap: 10, border: '1px solid var(--border)', borderRadius: 10, padding: 14,
@@ -157,7 +158,7 @@ function ProblemCard({ problem, busy, on }) {
           </Button>
         ) : null}
         <Button size="compact" variant="secondary" disabled={busy} onClick={() => on.statement(problem)}>
-          {problem.statement ? `Statement (${problem.statement.lines.length})…` : 'Statement…'}
+          {covered ? `Statement (${covered} of ${problem.transactions.length})…` : 'Statement…'}
         </Button>
         <Tooltip content={blocked} describeTrigger>
           <Button size="compact" variant="secondary" disabled={busy || !!blocked} onClick={() => on.report(problem)}>Report…</Button>
@@ -324,7 +325,8 @@ export default function DataProblemsDialog({ onClose }) {
         <ProblemReportDialog problem={open.problem} entryIds={open.entryIds} initialText={open.text} onReported={settle('Marked as reported.')} onClose={() => setOpen(null)} />
       ) : null}
       {open?.type === 'statement' ? (
-        <StatementEvidenceDialog problem={open.problem} onSaved={settle('The statement lines go in the report.')} onClose={() => setOpen(null)} />
+        <StatementEvidenceDialog problem={problems.find(p => p.id === open.problem.id) || open.problem}
+          onChanged={result => setProblems(result.problems)} onClose={() => setOpen(null)} />
       ) : null}
       {open?.type === 'close' ? (
         <CloseProblemDialog problem={open.problem} onClosed={settle('Closed.')} onCancel={() => setOpen(null)} />

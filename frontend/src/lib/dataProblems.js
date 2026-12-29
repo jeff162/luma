@@ -60,15 +60,30 @@ export function reportedDay(at) {
   return at.length === 10 ? at : localIsoDate(new Date(at))
 }
 
-function words(text) {
-  return new Set(String(text || '').toLowerCase().match(/\p{L}{4,}/gu) || [])
+// What the account's own statement makes of one transaction.
+export function statementText(kind, entry) {
+  switch (entry.statement?.verdict) {
+    case 'wrong': return {
+      tone: 'success',
+      text: { extra: 'Not on the statement', wrong_date: 'The statement has the right date', wrong_amount: 'The statement has the right amount' }[kind],
+    }
+    case 'as_sent': return {
+      tone: 'warning',
+      text: kind === 'extra' ? 'The statement has a transaction like this, so it may be genuine' : 'The statement has it as it was sent',
+    }
+    default: return { tone: null, text: 'No statement yet' }
+  }
 }
 
-// The statement lines to start ticked: those sharing a word with a transaction in the problem. An amount
-// alone also matches other charges and running balances.
-export function likelyLines(lines, problem) {
-  const wanted = new Set(problem.transactions.flatMap(entry => [...words(entry.description)]))
-  return new Set(lines.flatMap((line, index) => ([...words(line.text)].some(w => wanted.has(w)) ? [index] : [])))
+// The accounts and days no statement covers yet, `[{ account, days }]`.
+export function statementsNeeded(problem) {
+  const byAccount = new Map()
+  for (const entry of problem.transactions) {
+    if (entry.statement) continue
+    const account = entry.account_name || 'Unknown account'
+    byAccount.set(account, (byAccount.get(account) || new Set()).add(entry.date))
+  }
+  return [...byAccount].map(([account, days]) => ({ account, days: [...days].sort() }))
 }
 
 export function problemFilename(prefix, problem, today) {

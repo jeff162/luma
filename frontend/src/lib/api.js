@@ -989,7 +989,7 @@ export const api = {
   getDataProblemSummary: (id) => request(`/data-problems/${id}/summary`),
   setDataProblemStatus: (id, body) => request(`/data-problems/${id}/status`, { method: 'POST', body: JSON.stringify(body) }),
   readDataProblemStatement: (id, file) => uploadDocument(`/api/data-problems/${id}/statement`, file),
-  keepDataProblemStatement: (id, body) => request(`/data-problems/${id}/statement`, { method: 'PUT', body: JSON.stringify(body) }),
+  clearDataProblemStatements: (id) => request(`/data-problems/${id}/statement`, { method: 'DELETE' }),
   closeDataProblem: (id) => request(`/data-problems/${id}`, { method: 'DELETE' }),
   // Attached documents (receipts/invoices), and stored ones waiting for their transaction. The file itself
   // is never carried through JSON — it is uploaded as multipart and fetched back from its own URL, which is

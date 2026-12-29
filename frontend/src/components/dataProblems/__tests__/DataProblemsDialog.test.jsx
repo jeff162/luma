@@ -24,7 +24,7 @@ vi.mock('../../../lib/api.js', () => ({
   api: Object.fromEntries([
     'getDataProblems', 'reportDataProblem', 'checkDataProblem', 'callDataProblemFine',
     'updateDataProblemRow', 'getDataProblemReport', 'getDataProblemSummary', 'setDataProblemStatus',
-    'readDataProblemStatement', 'keepDataProblemStatement', 'closeDataProblem', 'logClientLoadFailure', 'reportDataProblemsById', 'editDataProblemReport', 'getTransactionDataProblem',
+    'readDataProblemStatement', 'clearDataProblemStatements', 'closeDataProblem', 'logClientLoadFailure', 'reportDataProblemsById', 'editDataProblemReport', 'getTransactionDataProblem',
   ].map(name => [name, vi.fn()]).concat([['removeDataProblemRow', removeRow]])),
 }))
 
@@ -32,12 +32,12 @@ const ENTRY = {
   id: 'e1', txn_id: 't1', external_transaction_id: 'x:bad', date: '2026-03-04', posted_date: '2026-03-04',
   amount: 42, description: 'HARBOR GROCERY', account_name: 'Checking', expected_date: null, expected_amount: null,
   result: 'unchanged', ledger: 'live', has_record: true, record: { id: 'bad' }, sent: null, can_update: false,
-  balance: null, beside: null,
+  balance: null, beside: null, statement: null,
 }
 const problem = (over = {}, entry = {}) => ({
   id: 'p1', kind: 'extra', status: 'found', provider: 'simplefin', source_name: 'Harborline Bank',
   created_at: '2026-03-05T10:00:00.000Z', reported_at: null, claimed_fixed_at: null, last_checked_at: null,
-  still_wrong_at: null, report_text: null, from_connection: true, can_check: true, statement: null,
+  still_wrong_at: null, report_text: null, from_connection: true, can_check: true,
   transactions: [{ ...ENTRY, ...entry }], ...over,
 })
 
@@ -89,18 +89,30 @@ describe('DataProblemsDialog', () => {
     expect(changed).toHaveBeenCalled()
   })
 
-  it('keeps the chosen statement lines, starting from those that name the merchant', async () => {
-    await show(problem())
-    await userEvent.click(button('Statement…'))
-    api.readDataProblemStatement.mockResolvedValue({
-      filename: 'march.pdf', missing: [42],
-      lines: [{ page: 1, text: '03/04 HARBOR GROCERY 42.17', amount: 42.17 }, { page: 1, text: '03/09 Parking 42.17', amount: 42.17 }],
+  it('says which accounts and days still need a statement, until every one is covered', async () => {
+    const savings = { ...ENTRY, id: 'e2', date: '2026-03-09', description: 'QUIET TEA', account_name: 'Savings' }
+    const verdict = { verdict: 'wrong', lines: [{ page: null, text: '03/04 HARBOR GROCERY 42.17' }] }
+    const covering = (...ids) => problem({
+      transactions: [ENTRY, savings].map(e => (ids.includes(e.id) ? { ...e, statement: verdict } : e)),
     })
-    await userEvent.upload(document.querySelector('input[type=file]'), new File(['x'], 'march.pdf', { type: 'application/pdf' }))
-    await screen.findByText(/No line states/)
-    api.keepDataProblemStatement.mockResolvedValue({ problems: [problem()] })
-    await userEvent.click(button('Use in the report'))
-    expect(api.keepDataProblemStatement.mock.calls[0][1].lines.map(line => line.text)).toEqual(['03/04 HARBOR GROCERY 42.17'])
+    await show(covering())
+    await userEvent.click(button('Statement…'))
+    api.readDataProblemStatement
+      .mockResolvedValueOnce({ covered: 1, problems: [covering('e1')] })
+      .mockResolvedValueOnce({ covered: 0, problems: [covering('e1')] })
+      .mockResolvedValueOnce({ covered: 1, problems: [covering('e1', 'e2')] })
+    const add = (...names) =>
+      userEvent.upload(document.querySelector('input[type=file]'), names.map(name => new File(['x'], name)))
+    await add('checking.csv', 'other.csv')
+    expect(await screen.findByText(/^Savings: Mar 9, 2026$/)).toBeTruthy()
+    expect(screen.queryByText(/^Checking: /)).toBeNull()
+    expect(screen.getByText('other.csv: covers none of these transactions')).toBeTruthy()
+    const grocery = within(screen.getByRole('region', { name: /^HARBOR GROCERY/ }))
+    expect(grocery.getByText('Not on the statement')).toBeTruthy()
+    await add('savings.csv')
+    expect(await screen.findByText('Every transaction is covered by a statement')).toBeTruthy()
+    await userEvent.click(button('Done'))
+    expect(button('Statement (2 of 2)…')).toBeTruthy()
   })
 
   it('saves the report as it was edited', async () => {

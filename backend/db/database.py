@@ -756,7 +756,7 @@ def init_db(db_path: str | None = None):
                 last_checked_at  TEXT,            -- the last attempt, whatever came of it
                 still_wrong_at   TEXT,            -- a check contradicted 'claimed_fixed'
                 report_text      TEXT,
-                statement_json   TEXT             -- {"filename", "lines": [{"page", "text", "amount"}]}
+                statement_json   TEXT             -- {"verdicts": {suspect id: {"verdict", "lines"}}}
             );
             -- A problem's transactions: each suspect, and the real row beside it (`suspect_id` names whose).
             -- The values are the ledger row's when it was listed, and the JSON is {"row", "record"}: the

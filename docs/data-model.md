@@ -1722,7 +1722,8 @@ wrong day. A **data problem** tracks such rows until the source is right
 - **Evidence is the source's own record**, the provider's response or the file's line, never Luma's stored
   row, which could be wrong through a fault of Luma's. On `data_problem_txn`, `record_json` is that record as
   first received and `latest_json` as last received, each with Luma's reading of it (`{"row", "record"}`; a
-  file's has only `record`). `statement_json` holds the chosen statement lines.
+  file's has only `record`). `statement_json` holds what the account's own statements say of each
+  transaction, with the lines that show it.
 
 **What is recognized.** A live, posted row is a suspect when another row of the same source, on the same
 account and posting date with the same description, has an amount the suspect's whole-number amount could be
@@ -1782,8 +1783,16 @@ provider's values. An amount is refused on a split or reimbursable row, whose pa
 file, kept when the import finds the row, and is closed by hand. So is one whose connection was removed.
 
 **The account's own statement is the independent proof.** It comes from whoever holds the account: a bank, a
-card company, or a payment service such as PayPal. Its text is read in memory, the lines that name an amount in
-the problem are offered, and only the lines chosen are kept, never the file.
+card company, or a payment service such as PayPal. Its text is read in memory, and only the lines
+that show something about the problem's transactions are kept, never the file, with account numbers cut to their
+last four digits (`services/statement_evidence.py`).
+
+- The user is asked only for statements, not to pick lines from them: what matters is whether the statements so far
+  cover every transaction, and which accounts and days still need one.
+- **A statement covers a transaction only once it is known to be that account's.** It has the real transaction on
+  that day, or another of the same account's and some line for the day. A statement for another account or period
+  lacks the wrong transaction too, which proves nothing.
+- An extra transaction the statement does have is reported as such, since it may be genuine.
 
 A problem names transactions by id with no foreign key, because it outlives the row it is about. A `found`
 suspect is dropped once its row is permanently deleted without being removed here (an undone import). One in the

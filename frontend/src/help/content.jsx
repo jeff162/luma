@@ -4018,9 +4018,11 @@ export const HELP_TOPICS = [
         <p>
           <strong>Report&hellip;</strong> writes the text to send, from the data exactly as the source sent it.
           For a connection that data is fetched by the check that follows a sync, or with <strong>Get the
-          provider&apos;s data</strong>. <strong>Statement&hellip;</strong> reads a statement downloaded
-          from the bank, card company or payment service that holds the account, and offers the lines with the
-          amounts in question, as proof that does not depend on the source. <strong>Mark as reported</strong>{' '}
+          provider&apos;s data</strong>. <strong>Statement&hellip;</strong> reads
+          statements downloaded from the bank, card company or payment service that holds the account, as proof
+          that does not depend on the source. It says whether each transaction is on them, and lists the accounts
+          and days that still need one. An extra transaction the statement does have may be genuine.{' '}
+          <strong>Mark as reported</strong>{' '}
           keeps the text as sent.
         </p>
         <p>

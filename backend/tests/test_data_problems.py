@@ -290,12 +290,14 @@ class SyncedProblemTests(LedgerCase):
         self.sync()
         problem, entry = self.only()
         with get_db() as conn:
-            data_problems.save_statement(conn, problem["id"], {
-                "filename": "june.pdf", "lines": [{"page": 2, "text": "06/04  HARBOR GROCERY  42.17", "amount": 42.17}]})
+            self.assertIn("[Add the matching lines", data_problems.report_text(conn, problem["id"]))
+            statement = f"{DAY}  HARBOR GROCERY  42.17\n{DAY}  CORNER FUEL  18.35"
+            self.assertEqual(data_problems.read_statement(conn, problem["id"], statement, is_csv=False), 1)
             text = data_problems.report_text(conn, problem["id"])
             self.assertIn("Id: bad\n", text)
             self.assertIn('"amount": "-42.00"', text)
-            self.assertIn("page 2: 06/04  HARBOR GROCERY  42.17", text)
+            self.assertIn("It is not on the account's own statement, which shows for that day:\n"
+                          f"      page 1: {DAY}  HARBOR GROCERY  42.17\n      page 1: {DAY}  CORNER FUEL  18.35", text)
             data_problems.mark_reported(conn, problem["id"], text)
             self.assertIn("still sent unchanged", data_problems.closing_summary(conn, problem["id"]))
             conn.execute("UPDATE data_problem_txn SET record_json = NULL")
@@ -307,25 +309,26 @@ class SyncedProblemTests(LedgerCase):
                         charge("fuel", "-18.35", memo="CORNER FUEL STOP"), charge("bad2", "-18.00", memo="CORNER FUEL STOP"))
         self.sync()
         (problem,) = self.problems()
-        chosen = next(e for e in problem["transactions"] if e["external_transaction_id"] == stored_id("bad"))
-        lines = [{"page": 1, "text": f"line {amount}", "amount": amount} for amount in (42.17, 18.35)]
         with get_db() as conn:
-            data_problems.save_statement(conn, problem["id"], {"filename": "june.pdf", "lines": lines})
+            self.assertEqual(data_problems.task_counts(conn)["open"], 2, "one problem, two transactions listed")
+        chosen = next(e for e in problem["transactions"] if e["external_transaction_id"] == stored_id("bad"))
+        with get_db() as conn:
+            data_problems.read_statement(
+                conn, problem["id"], f"{DAY},HARBOR GROCERY,42.17\n{DAY},CORNER FUEL STOP,18.35", is_csv=True)
             text = data_problems.report_text(conn, problem["id"], [chosen["id"]])
-            self.assertIn("line 42.17", text)
+            self.assertIn("HARBOR GROCERY,42.17", text)
             self.assertNotIn("bad2", text)
-            self.assertNotIn("18.35", text)
             sent_id = data_problems.mark_reported(conn, problem["id"], text, entry_ids=[chosen["id"]],
                                                   ticket=" T-100 ", reported_on="2026-03-04")
         by_id = {p["id"]: p for p in self.problems()}
         sent, rest = by_id[sent_id], by_id[problem["id"]]
         self.assertEqual((sent["status"], sent["ticket"], sent["reported_at"]), ("reported", "T-100", "2026-03-04"))
         self.assertEqual((rest["status"], rest["ticket"], rest["reported_at"]), ("found", None, None))
-        for part, bad, real, amount in ((sent, "bad", "real", 42.17), (rest, "bad2", "fuel", 18.35)):
+        for part, bad, real in ((sent, "bad", "real"), (rest, "bad2", "fuel")):
             (entry,) = part["transactions"]
             self.assertEqual(entry["external_transaction_id"], stored_id(bad))
             self.assertEqual(entry["beside"]["external_transaction_id"], stored_id(real))
-            self.assertEqual([line["amount"] for line in part["statement"]["lines"]], [amount])
+            self.assertEqual(entry["statement"]["verdict"], "wrong")
 
         # Each is then fixed apart, and a later copy joins the unreported one.
         self.bank_sends(charge("real", "-42.17"), charge("fuel", "-18.35", memo="CORNER FUEL STOP"),
@@ -383,11 +386,6 @@ class RuleTests(unittest.TestCase):
         ):
             with self.subTest(amount=amount, other=other):
                 self.assertEqual(data_problems.looks_garbled(amount, other), expected)
-
-    def test_statement_lines_match_on_digits_and_keep_their_page(self):
-        text = "06/04  Harbor Grocery   42.17   1,957.83\n06/05  Fuel   18.00\f06/09  Rent   1,250.00-\n06/10  1.250,00"
-        found = data_problems.statement_lines(text, [42.17, 42.0, -1250.0])
-        self.assertEqual([(line["page"], line["amount"]) for line in found], [(1, 42.17), (2, 1250.0), (2, 1250.0)])
 
 
 class FileProblemTests(LedgerCase):
@@ -461,12 +459,16 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(checked.status_code, 200, checked.text)
             self.assertEqual(checked.json()["problems"][0]["transactions"][0]["result"], "unchanged")
 
-            pdf = make_positioned_pdf([[(40, 700, "06/04"), (120, 700, "HARBOR GROCERY"), (400, 700, "42.17")]])
+            day = date.fromisoformat(DAY).strftime("%m/%d/%Y")
+            pdf = make_positioned_pdf([[(40, 700, day), (120, 700, "HARBOR GROCERY"), (400, 700, "42.17")]])
+            unrelated = client.post(f"{url}/statement", files={"file": ("other.csv", b"Date,Amount\n01/02/2020,5\n", "text/csv")})
+            self.assertEqual((unrelated.json()["covered"], unrelated.json()["problems"][0]["transactions"][0]["statement"]),
+                             (0, None))
             read = client.post(f"{url}/statement", files={"file": ("june.pdf", pdf, "application/pdf")}).json()
-            self.assertEqual([line["amount"] for line in read["lines"]], [42.17])
-            self.assertEqual(read["missing"], [42.0], "the statement lacking the bad copy is evidence too")
-            client.put(f"{url}/statement", json={"filename": read["filename"], "lines": read["lines"]})
+            self.assertEqual((read["covered"], read["problems"][0]["transactions"][0]["statement"]["verdict"]), (1, "wrong"))
             self.assertIn("HARBOR GROCERY", client.get(f"{url}/report").json()["text"].split("own statement")[1])
+            cleared = client.delete(f"{url}/statement").json()["problems"][0]
+            self.assertIsNone(cleared["transactions"][0]["statement"])
 
             self.assertEqual(client.post(f"{url}/transactions/{entry_id}/remove").status_code, 200)
             self.assertEqual(client.get(f"{url}/report", params={"entry": ["other"]}).status_code, 409)

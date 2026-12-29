@@ -29,6 +29,8 @@ from backend.app_logging import log_warning
 from backend.services.providers.base import provider_merchant_name
 from backend.services.recurring_detection import owe_recurring_rescan, payee_keys_for_ids
 from backend.services.reimbursements import reimbursements_for_txn
+from backend.services import statement_evidence
+from backend.services.statement_evidence import AS_SENT
 from backend.services.txn_trash import trash_txns
 
 KIND_EXTRA, KIND_DATE, KIND_AMOUNT = "extra", "wrong_date", "wrong_amount"
@@ -474,18 +476,9 @@ def _chosen(conn, problem_id: str, entry_ids: Iterable[str] | None) -> list[dict
     return [entry for entry in suspects if entry["id"] in wanted]
 
 
-def _statement_for(conn, statement_json: str | None, suspects: list[dict]) -> dict | None:
-    """The kept statement lines that state an amount of these suspects or of the rows beside them."""
-    if not statement_json:
-        return None
-    amounts = [amount for entry in suspects for amount in (entry["amount"], entry["expected_amount"])]
-    for chunk in _chunks(entry["id"] for entry in suspects):
-        amounts += [row["amount"] for row in conn.execute(
-            f"SELECT amount FROM data_problem_txn WHERE suspect_id IN ({_in(chunk)})", chunk)]
-    wanted = {round(abs(amount), 2) for amount in amounts if amount is not None}
-    statement = json.loads(statement_json)
-    lines = [line for line in statement["lines"] if round(line["amount"], 2) in wanted]
-    return {**statement, "lines": lines} if lines else None
+def _verdicts(problem: dict) -> dict[str, dict]:
+    """What the statements read so far say about a problem's suspects, by suspect id."""
+    return json.loads(problem["statement_json"] or "{}").get("verdicts", {})
 
 
 def _split_off(conn, problem: dict, chosen: list[dict]) -> str:
@@ -494,15 +487,14 @@ def _split_off(conn, problem: dict, chosen: list[dict]) -> str:
     new_id = str(uuid.uuid4())
     moved = {entry["id"] for entry in chosen}
     rest = [entry for entry in _chosen(conn, problem["id"], None) if entry["id"] not in moved]
-    statements = {problem_id: _statement_for(conn, problem["statement_json"], suspects)
-                  for problem_id, suspects in ((new_id, chosen), (problem["id"], rest))}
+    verdicts = _verdicts(problem)
     copied = {**problem, "id": new_id}
     conn.execute(f"INSERT INTO data_problem ({', '.join(copied)}) VALUES ({_in(list(copied))})", list(copied.values()))
     for chunk in _chunks(moved):
         conn.execute(f"UPDATE data_problem_txn SET problem_id = ? WHERE id IN ({_in(chunk)})"
                      f" OR suspect_id IN ({_in(chunk)})", (new_id, *chunk, *chunk))
-    for problem_id, statement in statements.items():
-        save_statement(conn, problem_id, statement)
+    for problem_id, suspects in ((new_id, chosen), (problem["id"], rest)):
+        _save_verdicts(conn, problem_id, {e["id"]: verdicts[e["id"]] for e in suspects if e["id"] in verdicts})
     return new_id
 
 
@@ -721,19 +713,20 @@ def check_after_sync(open_connection, connection_id: str, fetch) -> None:
 
 
 def task_counts(conn) -> dict[str, int]:
-    """How many problems each Task is about, and how many are `open` in all. One whose suspects have all
-    vanished is left out, since opening the list drops it (`drop_vanished`)."""
+    """How many suspects each Task is about, and how many are `open` in all. Suspects are counted and not
+    problems, because one problem gathers all of a source's and the list shows each. A vanished one is left
+    out, since opening the list drops it (`drop_vanished`)."""
     row = conn.execute(
         """
-        SELECT COALESCE(SUM(status = 'found'), 0) AS found,
-               COALESCE(SUM(status = 'fixed'), 0) AS fixed,
-               COALESCE(SUM(still_wrong_at IS NOT NULL), 0) AS still_wrong,
+        SELECT COALESCE(SUM(d.status = 'found'), 0) AS found,
+               COALESCE(SUM(d.status = 'fixed'), 0) AS fixed,
+               COALESCE(SUM(d.still_wrong_at IS NOT NULL AND p.result IS NOT 'fixed'), 0) AS still_wrong,
                COUNT(*) AS open
-        FROM   data_problem
-        WHERE  status != 'found' OR EXISTS (
-                   SELECT 1 FROM data_problem_txn p WHERE p.problem_id = data_problem.id AND p.role = 'suspect'
-                     AND (p.txn_id IS NULL OR EXISTS (SELECT 1 FROM txn t WHERE t.id = p.txn_id)
-                          OR EXISTS (SELECT 1 FROM data_problem_mark m WHERE m.txn_id = p.txn_id)))
+        FROM   data_problem d
+        JOIN   data_problem_txn p ON p.problem_id = d.id AND p.role = 'suspect'
+        WHERE  d.status != 'found' OR p.txn_id IS NULL
+           OR  EXISTS (SELECT 1 FROM txn t WHERE t.id = p.txn_id)
+           OR  EXISTS (SELECT 1 FROM data_problem_mark m WHERE m.txn_id = p.txn_id)
         """).fetchone()
     return dict(row)
 
@@ -771,6 +764,7 @@ def list_problems(conn, can_check: Callable[[str], bool]) -> list[dict]:
         problem = dict(row)
         group = entries[problem["id"]]
         suspects = [entry for entry in group if entry["role"] == "suspect"]
+        verdicts = _verdicts(problem)
         live = [entry for entry in suspects if entry["ledger_id"] and not entry["trashed_at"]]
         balance = reconciles_without(conn, {e["root_id"] for e in live}, {e["ledger_id"] for e in live}) \
             if problem["kind"] == KIND_EXTRA and live else {}
@@ -780,10 +774,10 @@ def list_problems(conn, can_check: Callable[[str], bool]) -> list[dict]:
                 "last_checked_at", "still_wrong_at", "report_text", "ticket")},
             "from_connection": bool(problem["connection_id"]),
             "can_check": bool(problem["live_connection"]) and can_check(problem["provider"]),
-            "statement": json.loads(problem["statement_json"]) if problem["statement_json"] else None,
             "transactions": [{
                 **_entry_view(entry),
                 "balance": balance.get(entry["root_id"]) if entry in live else None,
+                "statement": verdicts.get(entry["id"]),
                 "beside": next((_entry_view(other) for other in group if other["suspect_id"] == entry["id"]), None),
             } for entry in suspects],
         })
@@ -813,35 +807,31 @@ def _entry_view(entry: dict) -> dict:
 # ---- the account's statement ----------------------------------------------
 
 
-def statement_lines(text: str, amounts: Iterable[float]) -> list[dict]:
-    """The lines of a statement's text that state one of the amounts, `{"page", "text", "amount"}`. Matched
-    on digits, so the currency sign, separators and how a debit is marked do not matter."""
-    wanted = {f"{abs(amount):.2f}".replace(".", ""): abs(amount) for amount in amounts if amount}
-    found = []
-    for page, page_text in enumerate(text.split("\f"), start=1):
-        for line in page_text.splitlines():
-            for token in re.findall(r"\d[\d.,'\u00a0\u202f ]*[.,]\d{2}(?!\d)", line):
-                # Columns stand apart by several spaces; a single one can be a thousands separator.
-                digits = {re.sub(r"\D", "", part) for part in (token, *token.split(" "))}
-                hit = next((wanted[d] for d in digits if d in wanted), None)
-                if hit is not None:
-                    found.append({"page": page, "text": re.sub(r"\s{2,}", "  ", line.strip()), "amount": hit})
-                    break
-    return found
+def read_statement(conn, problem_id: str, text: str, *, is_csv: bool) -> int:
+    """Keep what a statement says about the problem's transactions, beside what earlier ones said, returning
+    how many it covers. One that has a transaction as sent outranks one that lacks it."""
+    problem = _problem(conn, problem_id)
+    entries = [dict(row) for row in conn.execute(
+        "SELECT * FROM data_problem_txn WHERE problem_id = ? ORDER BY COALESCE(posted_date, date), rowid", (problem_id,))]
+    found = statement_evidence.judge(
+        text, is_csv=is_csv, suspects=[entry for entry in entries if entry["role"] == "suspect"],
+        beside={entry["suspect_id"]: entry for entry in entries if entry["role"] == "beside"})
+    verdicts = _verdicts(problem)
+    for entry_id, verdict in found.items():
+        if verdicts.get(entry_id, {}).get("verdict") != AS_SENT:
+            verdicts[entry_id] = verdict
+    _save_verdicts(conn, problem_id, verdicts)
+    return len(found)
 
 
-def problem_amounts(conn, problem_id: str) -> list[float]:
-    """Every amount in a problem, right and wrong: a statement that lacks the wrong one is evidence too."""
+def clear_statements(conn, problem_id: str) -> None:
     _problem(conn, problem_id)
-    return [amount for row in conn.execute(
-        "SELECT amount, expected_amount FROM data_problem_txn WHERE problem_id = ?", (problem_id,))
-        for amount in (row["amount"], row["expected_amount"]) if amount is not None]
+    _save_verdicts(conn, problem_id, {})
 
 
-def save_statement(conn, problem_id: str, statement: dict | None) -> None:
-    _problem(conn, problem_id)
+def _save_verdicts(conn, problem_id: str, verdicts: dict[str, dict]) -> None:
     conn.execute("UPDATE data_problem SET statement_json = ? WHERE id = ?",
-                 (json.dumps(statement) if statement else None, problem_id))
+                 (json.dumps({"verdicts": verdicts}) if verdicts else None, problem_id))
 
 
 # ---- the report -----------------------------------------------------------
@@ -850,6 +840,16 @@ _KIND_TEXT = {
     KIND_EXTRA: "The data contains transactions that the account does not have.",
     KIND_DATE: "The data gives these transactions the wrong date.",
     KIND_AMOUNT: "The data gives these transactions the wrong amount.",
+}
+
+# What the statement says of a transaction, by whether it has it as sent.
+_STATEMENT_TEXT = {
+    False: {
+        KIND_EXTRA: "It is not on the account's own statement, which shows for that day:",
+        KIND_DATE: "The account's own statement has the right date:",
+        KIND_AMOUNT: "The account's own statement has the right amount:",
+    },
+    True: dict.fromkeys(KINDS, "The account's own statement has a transaction like the one sent:"),
 }
 
 
@@ -870,6 +870,7 @@ def report_text(conn, problem_id: str, entry_ids: Iterable[str] | None = None) -
             "The report needs the source's own data for every transaction. Get the provider's data first."
             if problem["connection_id"] else
             "The line from the file was not kept for every transaction, so there is no evidence to report.")
+    verdicts = {entry["id"]: verdict for entry in suspects if (verdict := _verdicts(problem).get(entry["id"]))}
     lines = [_KIND_TEXT[problem["kind"]], ""]
     if problem["last_checked_at"] and any(entry["result"] not in (None, "unknown") for entry in suspects):
         lines += [f"Last checked: {problem['last_checked_at'][:10]}", ""]
@@ -888,14 +889,16 @@ def report_text(conn, problem_id: str, entry_ids: Iterable[str] | None = None) -
         lines += ["   As sent:", _indented(entry["record_json"])]
         if beside and beside["record_json"]:
             lines += ["   The real transaction, as sent:", _indented(beside["record_json"])]
+        if verdict := verdicts.get(entry["id"]):
+            lines.append(f"   {_STATEMENT_TEXT[verdict['verdict'] == AS_SENT][problem['kind']]}")
+            lines += [f"      {'' if line['page'] is None else 'page %d: ' % line['page']}{line['text']}"
+                      for line in verdict["lines"]]
+        elif verdicts:
+            lines.append("   [Add what the account's own statement shows for this one here]")
         lines.append("")
-    statement = _statement_for(conn, problem["statement_json"], suspects)
-    if statement:
-        lines.append("From the account's own statement:")
-        lines += [f"   page {line['page']}: {line['text']}" for line in statement["lines"]]
-    else:
+    if not verdicts:
         lines.append("[Add the matching lines of the account's own statement here]")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 def _indented(record_json: str) -> str:

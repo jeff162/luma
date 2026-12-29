@@ -28,9 +28,6 @@ from backend.services.restore_state import require_no_pending_restore
 
 router = APIRouter()
 
-# The most lines offered from a statement: an amount like 5.00 can be on every page of a long one.
-MAX_STATEMENT_LINES = 100
-
 
 class ReportBody(BaseModel):
     kind: str
@@ -58,17 +55,6 @@ class ReportDetailsBody(BaseModel):
     text: str = ""
     ticket: Optional[str] = Field(None, max_length=200)
     reported_on: Optional[str] = None
-
-
-class StatementLine(BaseModel):
-    page: int
-    text: str = Field(max_length=500)
-    amount: float
-
-
-class StatementBody(BaseModel):
-    filename: str
-    lines: list[StatementLine] = Field(max_length=MAX_STATEMENT_LINES)
 
 
 @contextmanager
@@ -215,29 +201,28 @@ def _statement_text(data: bytes) -> str:
         raise HTTPException(status_code=400, detail="The PDF could not be read.") from e
 
 
-def _matching_lines(problem_id: str, filename: str, data: bytes) -> dict:
-    with _refusals(), get_db() as conn:
-        amounts = data_problems.problem_amounts(conn, problem_id)
+def _read_statement(problem_id: str, filename: str, data: bytes) -> dict:
     text = _statement_text(data)
     if not text.strip():
         raise HTTPException(status_code=400, detail="The file has no text to read. It may be a scanned image.")
-    lines = data_problems.statement_lines(text, amounts)
-    missing = sorted({abs(amount) for amount in amounts} - {line["amount"] for line in lines})
-    return {"filename": filename, "lines": lines[:MAX_STATEMENT_LINES], "missing": missing}
+    with _refusals(), get_db() as conn:
+        covered = data_problems.read_statement(
+            conn, problem_id, text, is_csv=filename.lower().endswith(".csv") and not is_pdf(data))
+        return {"covered": covered, **_listing(conn)}
 
 
 @router.post("/{problem_id}/statement")
 async def read_statement(problem_id: str, file: UploadFile = File(...)):
-    """The lines of an uploaded statement that state an amount in the problem, for the user to choose from.
-    Nothing is stored: the file is read in memory and dropped."""
+    """Read a statement for what it says about the problem's transactions, answering with how many it covers.
+    The lines that show it are kept. The file is read in memory and dropped."""
     data = await read_import_upload(file)
-    return await run_in_threadpool(_matching_lines, problem_id, file.filename or "statement", data)
+    return await run_in_threadpool(_read_statement, problem_id, file.filename or "statement", data)
 
 
-@router.put("/{problem_id}/statement")
-def keep_statement_lines(problem_id: str, body: StatementBody):
+@router.delete("/{problem_id}/statement")
+def clear_statements(problem_id: str):
     with _refusals(), get_db() as conn:
-        data_problems.save_statement(conn, problem_id, body.model_dump() if body.lines else None)
+        data_problems.clear_statements(conn, problem_id)
         return _listing(conn)
 
 
