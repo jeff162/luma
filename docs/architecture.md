@@ -19,6 +19,7 @@ This is one of a set of documents that describe Luma. The others include:
 - [Frontend structure](#frontend-structure)
 - [First run and demo data](#first-run-and-demo-data)
 - [Data flow](#data-flow)
+  - [How a transaction is added to the ledger](#how-a-transaction-is-added-to-the-ledger)
 - [Major subsystems](#major-subsystems)
   - [Transactions and summaries](#transactions-and-summaries)
   - [Rules and categorization](#rules-and-categorization)
@@ -154,6 +155,38 @@ re-derived there or worked out when read.
 
 **Preferences ride the same catch-up** but have no epoch: the read is small, and a preference change has
 no page to re-query.
+
+### How a transaction is added to the ledger
+
+```mermaid
+flowchart TD
+    file["File imported by hand"] --> usable
+    watched["File in a watched folder"] --> proven{"Can it run<br/>unattended?"}
+    proven -- "no" --> parked["Parked until someone acts"]
+    proven -- "yes" --> usable
+    sync["Sync from a connection"] --> usable
+    usable{"Usable row for a<br/>mapped account?"} -- "no" --> out["Left out"]
+    usable -- "yes" --> held{"Already in<br/>the ledger?"}
+    held -- "yes, unchanged" --> refused["Refused"]
+    held -- "yes, now posted or<br/>its amount revised" --> updated["Existing transaction updated"]
+    held -- "no, or not certain" --> rules["Categorized"]
+    hand["Entered by hand"] --> rules
+    rules --> ledger[("Ledger")]
+    ledger -- "imported and synced rows,<br/>after the commit" --> checks["Possible duplicates flagged,<br/>Amazon orders linked,<br/>wallet payments paired"]
+```
+
+- **Files and syncs run the same duplicate rules**, and only a certain match is refused. A possible one enters
+  the ledger and is flagged by the checks that follow (`data-model.md` → *Duplicate detection*).
+- **The checks run after the commit** because they read across the ledger, and doing that inside it would
+  block every other write. One that fails never undoes the import or sync, and is made again later
+  (`data-model.md` → *Checks owed to new rows*).
+- **A transaction entered by hand is not checked for duplicates**, though one that arrives later can be flagged
+  against it. The rules run only if it was entered without a category.
+- **Amazon order files are not shown.** They have their own pipeline
+  ([Amazon order import contract](#amazon-order-import-contract)).
+
+What sets the category is in `data-model.md` → *Categorization at import*, and what parks a file is in
+*Watched import folders* there.
 
 ## Major subsystems
 
