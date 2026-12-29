@@ -32,7 +32,24 @@ they are exposed through the API and the UI is in `architecture.md`.
 
 ## Core hierarchy
 
-`Owner -> Account -> Transaction -> Category (leaf) -> Category group`
+```mermaid
+erDiagram
+    owner |o--o{ account : "owns"
+    connection |o--o{ account : "feeds"
+    account ||--o{ txn : "holds"
+    import_batch |o--o{ txn : "brought in"
+    category |o--o{ category : "groups"
+    category |o--o{ txn : "classifies"
+    txn ||--o{ txn_split : "divided into"
+    category |o--o{ txn_split : "classifies"
+    category |o--o{ category_rule : "assigned by"
+    recurring_series |o--o{ txn : "groups"
+    txn ||--o{ txn_link_member : "takes part as"
+    txn_link ||--o{ txn_link_member : "joins"
+```
+
+The diagram shows only the core tables and the main links between them. The sections below cover the rest,
+such as tags, duplicate decisions and sync history.
 
 - an **owner** is a person or a shared household bucket
 - an **account** belongs to at most one owner
