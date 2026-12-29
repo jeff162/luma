@@ -560,6 +560,8 @@ What each source allows is in
 - **A row that a link keeps out of the totals is protected from a rule applied on its own, whatever its source**
   (`services/link_held_rows.py`), because a hand edit can make such a row `manual`. Unlinking it, or filing it in
   a counted category, releases it. *Run categorization* checks only the source.
+- **A row a [reimbursement](#reimbursement-records) claims money in stays in the Reimbursable group, whatever its
+  source.** A rule can move it to another category in the group. Removing it from the record releases it.
 - **`import` is not locked.** A rule wins over a file's category on arrival, so one created later has to win too,
   or the result would depend on which came first.
 - **A stored categorization is put back through `category_lock_for`.** Older ones locked `import` rows, and
@@ -1883,6 +1885,8 @@ that paid for it is moved to an excluded category and linked to it.
   would leave the order linked to a row in the Trash.
 - **A split charge is never linked, and a linked charge cannot be split**, because its parts count whatever category
   the row has. The order is the one to split.
+- **A charge a reimbursement claims money in is not linked either**, because linking would move that money out of the
+  Reimbursable group.
 - **The search stays on cards the order's owner could hold, unless the order names the card.** One person's card can
   pay on another's Amazon account, and then the order says so. An order that names no card is matched only to a charge
   whose payee looks like Amazon.
@@ -2031,6 +2035,7 @@ refund returns, `services/refund_links.py` pairs the two, and the refund takes t
 - **The refund follows its payment.** A trigger (`trg_refund_follows_payment`) moves it whenever the payment's category
   changes, because a category is written from many places.
 - **It does not follow a split payment**, which has no single category.
+- **A refund a reimbursement claims money in stays where it is**, and keeps that category if the pairing ends.
 - **A refund the user categorized is linked and left where it is.** Categorizing one later ends the following.
 - **The two can arrive in either order, in different imports.**
 
@@ -2550,9 +2555,9 @@ person or employer, and `metadata_json` holds the claims, a reminder date and, o
 - **That has to stay true when the transaction changes.** A source's new amount is handled
   [above](#when-a-source-revises-the-amount). Any other write that recategorizes a claimed row, changes its
   split or its amount, or moves or deletes the category it is in has to leave enough to cover the claims.
-  *(not yet built: [splits and claims that stay correct](backlog/split-and-claim-integrity.md))*
   Otherwise the report shows money nobody owes, or shows nothing owed when something is. An edit is refused with
-  the reason. A bulk edit or a rule skips the row, and a bulk edit reports how many it skipped.
+  the reason. A bulk edit reports how many rows it skipped. A write nobody is there to refuse (a rule, a file's
+  labels, a refund following its payment, an undo) leaves the row where it is (`ClaimedRows`).
 - **A claim's sign gives its role**: positive is an expense, negative a repayment.
 - **The amount expected back is not stored.** It is the sum of the expense claims.
 

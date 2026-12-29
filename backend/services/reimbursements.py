@@ -345,6 +345,26 @@ def claimed_txn_ids(conn: sqlite3.Connection, txn_ids: Sequence[str]) -> set[str
     }
 
 
+class ClaimedRows:
+    """The rows any reimbursement claims money in, loaded once for a pass that writes categories.
+
+    A category written by a rule, a file or a link has nobody to refuse to (`receivable_change_refusal` is for an
+    edit), so the pass leaves the row where it is."""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self.ids = {
+            txn_id
+            for row in conn.execute("SELECT metadata_json FROM txn_link WHERE kind = ?", (REIMBURSEMENT_LINK_KIND,))
+            for txn_id in _read_claims(row["metadata_json"])
+        }
+        self._leaves = set(reimbursable_leaf_ids(conn)) if self.ids else set()
+
+    def holds(self, txn_id: str, category_id: Optional[str]) -> bool:
+        """Whether filing the whole row in this category, or in none, would take claimed money out of the
+        Reimbursable group. Another category in the group still covers every claim."""
+        return txn_id in self.ids and category_id not in self._leaves
+
+
 def links_claiming(conn: sqlite3.Connection, txn_ids: Sequence[str]) -> set[str]:
     """The reimbursements holding a claim against any of these transactions, open or completed."""
     return {claim["link_id"] for claims in _claims_by_txn(conn, txn_ids).values() for claim in claims}

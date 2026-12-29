@@ -18,6 +18,7 @@ from backend.services.account_groups import joined_group_owner_sql
 from backend.services.connection_names import card_title_sql
 from backend.services.category_assignment import live_categorization, require_assignable_category
 from backend.services.link_held_rows import held_txn_ids_sql
+from backend.services.reimbursements import ClaimedRows
 from backend.services.categorizer import (
     _amount_rule_matches,
     normalize_clean_name,
@@ -219,13 +220,17 @@ def _rule_matches_txn(rule, txn) -> bool:
     return rule_matches_row(rule, txn)
 
 
-def _held_txn_ids(conn) -> set[str]:
-    """The rows a link holds out of the totals (`services/link_held_rows.py`): a rule apply, full-force
+def _held_txn_ids(conn, category_id: Optional[str]) -> set[str]:
+    """The rows a rule filing in `category_id` may not take: those a reimbursement claims money in, unless the
+    category is a Reimbursable one, and those a link holds out of the totals (`services/link_held_rows.py`):
+    a rule apply, full-force
     included, never takes one's category, since a rule's category un-excludes an Amazon charge, funding leg
     or PayPal pair row and counts the money twice. The link test does not read the source, so a hand edit
     that files a linked charge in an excluded category keeps it held."""
     held_sql, held_params = held_txn_ids_sql()
-    return {r[0] for r in conn.execute(held_sql, held_params)}
+    claimed = ClaimedRows(conn)
+    return {r[0] for r in conn.execute(held_sql, held_params)} | {
+        txn_id for txn_id in claimed.ids if claimed.holds(txn_id, category_id)}
 
 
 def _apply_protection(txn, held: set[str], *, full_force: bool) -> HandEditProtection:
@@ -318,7 +323,7 @@ def _apply_rule_to_existing(conn, rule_id: str, *, preserve_manual: bool = False
             return []
         where_sql = f"WHERE t.id IN ({','.join('?' * len(txn_ids))})"
         where_params = list(txn_ids)
-    held = _held_txn_ids(conn)
+    held = _held_txn_ids(conn, rule["category_id"])
 
     txns = conn.execute(
         f"""SELECT
@@ -506,7 +511,7 @@ def preview_rule(body: RulePreview):
 
     with get_db() as conn:
         rows = conn.execute(_RULE_PREVIEW_ROW_SQL).fetchall()
-        held = _held_txn_ids(conn)
+        held = _held_txn_ids(conn, body.category_id)
         matched = [txn for txn in map(dict, rows) if _rule_matches_txn(rule, txn)]
         # The rows' tags as they stand: needed for every match when the rule adds tags, else only for the
         # report's tag column on the rows that change.

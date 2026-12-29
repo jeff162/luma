@@ -75,6 +75,7 @@ from backend.services.categorizer import (
 )
 from backend.services import ingest_followups, rule_alerts, rule_conflicts
 from backend.services.recurring_detection import owe_full_recurring_scan, owe_recurring_rescan, settle_owed_rescans
+from backend.services.reimbursements import ClaimedRows
 from backend.services.txn_handover import give_back
 from backend.services.txn_trash import restore_txns
 from backend.services.account_types import require_account_type
@@ -2944,6 +2945,7 @@ def _adopt_batch_file_labels(conn, batch_id: str, txn_ids: Optional[list[str]] =
         """,
         (batch_id, *row_params),
     ).fetchall()
+    claimed = ClaimedRows(conn)
     for row in rows:
         # Same precedence as import: the file label only fills rows nothing else has claimed.
         # Skip manual mappings, rule-categorized rows, AND user-cleared rows — adopting file labels
@@ -2955,8 +2957,9 @@ def _adopt_batch_file_labels(conn, batch_id: str, txn_ids: Optional[list[str]] =
         # (which it still fills). A feature-owned row is skipped for the reason every automatic pass
         # skips it: an `enrichment` row's excluded category is reversible link state, a `split` row's
         # category is only the pre-split value its allocations replaced, and a `refund` row follows its
-        # payment.
-        if row["category_source"] in ("manual", "rule", "cleared", *FEATURE_OWNED_CATEGORY_SOURCES):
+        # payment. One a reimbursement claims money in stays where that money is.
+        if row["id"] in claimed.ids or row["category_source"] in (
+                "manual", "rule", "cleared", *FEATURE_OWNED_CATEGORY_SOURCES):
             continue
         scope_tokens = batch_account_tokens_by_id.get(row["account_id"]) or [
             _category_scope_token_for_import_row("", row["account_id"], False, snapshot.get("single_account_new"))
@@ -3027,8 +3030,9 @@ def _set_batch_imported_category_usage(conn, batch_id: str, is_enabled: bool) ->
                    category_source = NULL
             WHERE  import_batch_id = ?
               AND  category_source = 'import'
+              AND  id NOT IN (SELECT value FROM json_each(?))
             """,
-            (batch_id,),
+            (batch_id, json.dumps(sorted(ClaimedRows(conn).ids))),
         )
         apply_rules_to_batch(conn, batch_id, categorize=snapshot.get("apply_categorization", True))
         _remove_imported_batch_categories(conn, batch_id)

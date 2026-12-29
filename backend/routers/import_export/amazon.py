@@ -69,6 +69,7 @@ from backend.services.restore_state import require_no_pending_restore
 from backend.services.demo_gate import require_no_demo_data
 from backend.routers.import_export import marketplaces
 from backend.services.txn_summaries import txn_summaries
+from backend.services.reimbursements import claimed_txn_ids
 from backend.services.txn_handover import holds_split_or_claim
 from backend.services.txn_trash import trash_txns
 from backend.services.amazon_import import (
@@ -1913,6 +1914,8 @@ def _require_linkable(conn: sqlite3.Connection, charge_id: str, order: sqlite3.R
         raise ValueError("Only a posted charge can be linked to an order.")
     if charge["is_split"]:
         raise ValueError(_SPLIT_CHARGE)
+    if claimed_txn_ids(conn, [charge_id]):
+        raise ValueError("A reimbursement claims money in this charge. Remove it from the reimbursement first.")
     if effective_account_id(conn, charge["account_id"]) == effective_account_id(conn, order["account_id"]):
         raise ValueError("That row is on the Amazon account itself, not a card.")
     held_by = {r["kind"] for r in conn.execute(
@@ -3033,7 +3036,7 @@ def restore_released_links(conn: sqlite3.Connection, txn_ids: Iterable[str]) -> 
 
 def _relink_released(conn: sqlite3.Connection, link_id: str) -> None:
     """Put an order's released charges back on it. One still in the Trash is kept for its own restore. One that is
-    split, held by another link, or more than the order has room for since another charge took its place is
+    split, claimed by a reimbursement, held by another link, or more than the order has room for since another charge took its place is
     dropped, and the report offers it like any other."""
     order = _live_order(conn, link_id)
     if not order:
@@ -3058,7 +3061,7 @@ def _relink_released(conn: sqlite3.Connection, link_id: str) -> None:
         if charge and charge["trashed_at"]:
             waiting.append(entry)
             continue
-        if not charge or charge["is_split"] or charge["taken"]:
+        if not charge or charge["is_split"] or charge["taken"] or claimed_txn_ids(conn, [charge_id]):
             continue
         if entry["added"]:
             # Adding to a split order would clear its split, unless its amount still includes the charge.

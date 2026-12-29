@@ -53,6 +53,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   shown on the transaction. Category and outstanding totals could be wrong before, with nothing showing it.
 - Removing a duplicate no longer loses the split, reimbursement or documents of the copy that is removed. They go
   to the copy that is kept, whether the duplicate was replaced, discarded or found when accounts were merged.
+- Rules, a file's categories and undoing an accepted suggestion no longer move money a reimbursement claims out of
+  the **Reimbursable** group. The reimbursement stayed open, but what it was owed dropped out of the outstanding
+  total.
 - Changing a transaction's category no longer erases its note. Notes already lost this way cannot be recovered.
 - **Refresh accounts** no longer puts a detached account back in the group it was mapped to, or hides the whole
   group after one of its accounts was made the primary.

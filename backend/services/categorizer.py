@@ -609,8 +609,8 @@ def hand_edit_protection(category_source, category_overridden, display_name_sour
     """The protection a row's provenance gives it. A category is protected when it was set by hand — a
     `manual` source, or the lock as `category_lock_for` reads it (a legacy manual row carries the bit with
     no source recorded, and a legacy `import` row's bit is void) — when a feature owns it
-    (`FEATURE_OWNED_CATEGORY_SOURCES`), or when a link holds the row out of the totals (`held`, from
-    `services/link_held_rows.py`, which the caller resolves). A name is protected when it was typed by hand.
+    (`FEATURE_OWNED_CATEGORY_SOURCES`), or when a link needs the row where it is (`held`, which the caller
+    resolves: `services/link_held_rows.py` and `reimbursements.ClaimedRows`). A name is protected when it was typed by hand.
 
     `full_force` is the explicit "let this rule own its matches" apply: it overrides what was set by hand —
     category, name and a hand-removed tag — but never a category a feature owns or a link holds."""
@@ -841,14 +841,18 @@ class _RecategorizePass:
         self.retain_unmatched = retain_unmatched
         self.rules = RulePass(conn)
         self.tag_rows_by_txn = load_rule_tag_sync_rows(conn)
+        from backend.services.reimbursements import ClaimedRows  # lazy: it imports this module
+        self.claimed = ClaimedRows(conn)
 
     def plan(self, txn) -> _RowPlan:
         result = self.rules.categorize_row(self.conn, txn)
-        # `held` is left out on purpose, unlike a single-rule apply. A row a link holds can owe its excluded
-        # category to a rule (a PayPal money-movement `Type` rule), and has to leave that category when the
-        # rule is removed. One the link itself moved is protected by its `enrichment` source.
+        # Unlike a single-rule apply, a row a link keeps out of the totals is not `held` here. It can owe its
+        # excluded category to a rule (a PayPal money-movement `Type` rule), and has to leave that category when
+        # the rule is removed. One the link itself moved is protected by its `enrichment` source.
+        matched_category = result.get("category_id") if isinstance(result, dict) else None
         protection = hand_edit_protection(
-            txn["category_source"], txn["category_overridden"], txn["display_name_source"])
+            txn["category_source"], txn["category_overridden"], txn["display_name_source"],
+            held=self.claimed.holds(txn["id"], matched_category))
         effects = decide_rule_effects(result, protection)
         matched_tag_ids = result.get("tag_ids", []) if isinstance(result, dict) else []
         name_effects = rule_scalar_effects(effects, fallback_name=txn["merchant_name"] or txn["raw_name"])
@@ -894,7 +898,8 @@ def recategorize_all(conn: sqlite3.Connection, *, txn_ids: Optional[list[str]] =
     """Re-run the rules over the ledger (or `txn_ids`), writing only what `decide_rule_effects` allows: a
     hand-set category or name is kept, and so is a category a feature owns — an excluded Amazon funding
     charge or a suppressed wallet leg, which a rule reclaiming would un-exclude and count twice; a split,
-    whose allocations are the categorization; a refund, which follows its payment. Such a row still takes
+    whose allocations are the categorization; a refund, which follows its payment; a row whose money a
+    reimbursement claims, unless the rule's category is a Reimbursable one too. Such a row still takes
     the rules' tags, and a rule's rename unless the name was typed by hand.
 
     Trusted-import rows are included because a file's categories rank *below* the rules: at import a rule

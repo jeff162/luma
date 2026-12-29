@@ -1197,8 +1197,8 @@ export const HELP_TOPICS = [
         <p>
           While a record includes a transaction, the amount it claims has to stay in
           the <em>Reimbursable</em> group. Lowering a split's reimbursable portion below that amount,
-          recategorizing the row or removing the split is refused. Removing the transaction from the
-          record first frees it.
+          recategorizing the row or removing the split is refused, and rules leave the row where it is.
+          Removing the transaction from the record first frees it.
         </p>
         <p>
           If the bank changes the amount, a claim on the whole transaction changes with it. A claim that

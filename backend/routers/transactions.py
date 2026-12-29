@@ -71,6 +71,7 @@ from backend.services.purchase_links import purchase_for_txn, purchase_map_for
 from backend.services.refund_links import following_refund_ids, refund_map_for
 from backend.services.txn_links import partners_map
 from backend.services.reimbursements import (
+    ClaimedRows,
     claimed_txn_ids,
     receivable_amounts,
     receivable_change_refusal,
@@ -1721,7 +1722,7 @@ def set_imported_category(txn_id: str, body: CategoryOverride):
     # trust-flag re-toggle (which re-derives 'import' rows from their file label) can't revert it.
     # Contrast override_category, which marks the row 'manual' — an exception the rules leave alone.
     with get_db() as conn:
-        txn = conn.execute("SELECT id, is_split FROM txn WHERE id = ?", (txn_id,)).fetchone()
+        txn = conn.execute("SELECT id, is_split, amount FROM txn WHERE id = ?", (txn_id,)).fetchone()
         if not txn:
             raise HTTPException(status_code=404, detail="Transaction not found")
         # The file's category is not what files these rows, and writing it over what does would leave a split
@@ -1733,6 +1734,11 @@ def set_imported_category(txn_id: str, body: CategoryOverride):
                        "category does not apply.",
             )
         require_assignable_category(conn, body.category_id)
+        refusal = receivable_change_refusal(
+            conn, txn_id, receivable_of_category(conn, body.category_id, txn["amount"])
+        )
+        if refusal:
+            raise HTTPException(status_code=400, detail=refusal)
         cat = conn.execute("SELECT name FROM category WHERE id = ?", (body.category_id,)).fetchone()
         if not cat:
             raise HTTPException(status_code=404, detail="Category not found")
@@ -1782,7 +1788,8 @@ def settle_rejected_suggestion_rows(conn, transaction_ids: list[str], mode: str,
     #
     # All spare a row the user already settled by hand (`category_source = 'manual'`): a deliberate
     # per-transaction edit is the final say and is never undone here. All spare a row whose category a split, a
-    # refund or a link owns: a decision about a file's category says nothing about it.
+    # refund or a link owns, or whose money a reimbursement claims: a decision about a file's category says
+    # nothing about it.
     ids = [str(i) for i in transaction_ids if str(i).strip()]
     mode = (mode or "").strip().lower()
     if mode not in ("keep", "clear"):
@@ -1795,7 +1802,8 @@ def settle_rejected_suggestion_rows(conn, transaction_ids: list[str], mode: str,
     if keep_category_id:
         require_assignable_category(conn, keep_category_id)
     owned = _feature_owned_ids(conn, ids)
-    ids = [i for i in ids if i not in owned]
+    claimed = ClaimedRows(conn)
+    ids = [i for i in ids if i not in owned and not claimed.holds(i, keep_category_id)]
     # Snapshot the prior state of exactly the rows we are about to change (the same `IS NOT 'manual'`
     # filter the UPDATE uses) so the caller can stash it for Undo and later hand it to
     # `restore_categorization_rows`. Only the affected rows are returned, so restore touches nothing else.
@@ -1840,15 +1848,21 @@ def restore_categorization_rows(conn, rows: list[dict]) -> list[str]:
     # Undo support: set each row back to a previously captured (category_id, category_source,
     # category_overridden) snapshot — the shape `settle_rejected_suggestion_rows` and a capturing rule
     # apply return, so only the deliberately-changed rows are restored and exactly to their pre-change
-    # state, unless the category has been deleted meanwhile. Returns the restored ids; the caller owns the recurring rescan they need.
+    # state, unless the category has been deleted meanwhile. A row split or claimed by a reimbursement since then
+    # is left as it is, because its category now belongs to that. Returns the restored ids; the caller owns the recurring rescan they need.
     restored: list[str] = []
+    claimed = ClaimedRows(conn)
+    split = split_txn_ids(conn, [str(row.get("id") or "").strip() for row in rows])
     for row in rows:
         row_id = str(row.get("id") or "").strip()
-        if not row_id:
+        if not row_id or row_id in split:
+            continue
+        category = live_categorization(conn, row)
+        if claimed.holds(row_id, category[0]):
             continue
         conn.execute(
             "UPDATE txn SET category_id = ?, category_source = ?, category_overridden = ? WHERE id = ?",
-            (*live_categorization(conn, row), row_id),
+            (*category, row_id),
         )
         restored.append(row_id)
     return restored

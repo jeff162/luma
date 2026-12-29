@@ -57,6 +57,7 @@ from backend.services.money_movement import (
 )
 from backend.services.paypal_conversions import CONVERSION_EVIDENCE_HEADER
 from backend.services.recurring_detection import owe_recurring_rescan
+from backend.services.reimbursements import ClaimedRows, claimed_txn_ids
 
 LINK_KIND = "refund"
 PAYMENT_ROLE = "payment"
@@ -146,11 +147,11 @@ def _returns(refund: dict, payment: dict) -> bool:
 
 def _follow(conn: sqlite3.Connection, refund: dict, payment: dict) -> Optional[dict]:
     """Put the refund in the payment's category, returning what it held so a reversal can put it back —
-    or None, leaving it alone, where the refund's category is the user's or another feature's, or the
-    payment has no single category to follow."""
+    or None, leaving it alone, where the refund's category is the user's or another feature's, a reimbursement
+    claims money in it, or the payment has no single category to follow."""
     if refund["category_overridden"] or refund["category_source"] in FEATURE_OWNED_CATEGORY_SOURCES:
         return None
-    if payment["is_split"]:
+    if payment["is_split"] or claimed_txn_ids(conn, [refund["id"]]):
         return None
     conn.execute(
         "UPDATE txn SET category_id = ?, category_source = ?, category_overridden = 0 WHERE id = ?",
@@ -164,15 +165,21 @@ def _follow(conn: sqlite3.Connection, refund: dict, payment: dict) -> Optional[d
 
 
 def _release(conn: sqlite3.Connection, link_id: str) -> list[str]:
-    """Delete a pairing, putting the refund's category back if it survives and is still following. Returns
-    the refunds it had."""
+    """Delete a pairing, putting the refund's category back if it survives and is still following. One whose money
+    a reimbursement claims keeps the category that holds it, as the user's own. Returns the refunds it had."""
     link = txn_links.get_link(conn, link_id)
     if not link or link["kind"] != LINK_KIND:
         return []
     refund_ids = [m["txn_id"] for m in link["members"] if m["role"] == REFUND_ROLE]
     prior = (link.get("metadata") or {}).get("refund_prior")
     if isinstance(prior, dict):
+        claimed = ClaimedRows(conn)
         for refund_id in refund_ids:
+            if claimed.holds(refund_id, prior.get("category_id")):
+                conn.execute(
+                    "UPDATE txn SET category_source = 'manual', category_overridden = 1 "
+                    "WHERE id = ? AND category_source = ?", (refund_id, REFUND_CATEGORY_SOURCE))
+                continue
             conn.execute(
                 """UPDATE txn SET category_id = ?, category_source = ?, category_overridden = ?
                    WHERE id = ? AND category_source = ?""",

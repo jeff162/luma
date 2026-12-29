@@ -1874,12 +1874,15 @@ def _create_purchase_link_prune_trigger(conn: sqlite3.Connection) -> None:
 # site, for the reason the triggers above give: a transaction's category is written from many places —
 # a hand edit, bulk edit, every rule apply, Run categorization, an import's file labels, a split undone — and a missed one would leave the refund quietly counting against a category
 # its payment has left. Only a refund still following (`category_source = 'refund'`) moves, and not while
-# the payment is split, when its `category_id` is only the value the allocations replaced.
+# the payment is split, when its `category_id` is only the value the allocations replaced. One in a reimbursement
+# stays, because its category holds the money that record claims.
 def _create_refund_follow_trigger(conn: sqlite3.Connection) -> None:
-    """Create (idempotently) the trigger that moves a following refund with its payment's category. Runs
-    after run_migrations so every table it reads exists on fresh and migrated databases alike."""
+    """Create the trigger that moves a following refund with its payment's category. Runs after run_migrations so
+    every table it reads exists on fresh and migrated databases alike. Dropped first, so a changed body takes
+    effect."""
+    conn.execute("DROP TRIGGER IF EXISTS trg_refund_follows_payment")
     conn.execute("""
-        CREATE TRIGGER IF NOT EXISTS trg_refund_follows_payment
+        CREATE TRIGGER trg_refund_follows_payment
         AFTER UPDATE OF category_id ON txn
         WHEN NEW.category_id IS NOT OLD.category_id AND NEW.is_split = 0
         BEGIN
@@ -1889,7 +1892,9 @@ def _create_refund_follow_trigger(conn: sqlite3.Connection) -> None:
                           FROM   txn_link_member p
                           JOIN   txn_link l ON l.id = p.link_id AND l.kind = 'refund'
                           JOIN   txn_link_member r ON r.link_id = p.link_id AND r.role = 'refund'
-                          WHERE  p.txn_id = NEW.id AND p.role = 'payment');
+                          WHERE  p.txn_id = NEW.id AND p.role = 'payment')
+              AND  NOT EXISTS (SELECT 1 FROM txn_link_member c JOIN txn_link cl ON cl.id = c.link_id
+                               WHERE c.txn_id = txn.id AND cl.kind = 'reimbursement');
         END
     """)
 
