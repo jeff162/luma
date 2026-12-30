@@ -86,6 +86,10 @@ _SETTLED_FRACTION = 0.02
 # A series needs this many occurrences before its amounts say anything at all.
 _MIN_OCCURRENCES_FOR_PRICE = 3
 
+# How far from exactly a year back a charge may fall and still be the same bill a year earlier: half a
+# cycle, so it is the nearest one, and never so far that it belongs to another season.
+_YEAR_EARLIER_MAX_OFFSET_DAYS = 31
+
 # How recently a series must have first been detected to count as new. Rests on `created_at` being
 # carried across the auto-series re-mint (see `recurring_detection._insert_series`); without that it
 # would mean "last rebuilt" and every daily catch-up would re-announce the whole list.
@@ -399,6 +403,18 @@ def _new_series(series, today: date) -> dict | None:
     }
 
 
+def _year_earlier(series, latest: dict, prior: list[dict]) -> dict | None:
+    """The charge from about the same date a year before `latest`. It is context for the reader and does not
+    decide whether a change is reported: a price rise that happens to match last year's amount is still a
+    rise."""
+    target = latest["date"] - timedelta(days=365)
+    reach = min(float(series["period_days"] or 0) / 2, _YEAR_EARLIER_MAX_OFFSET_DAYS)
+    nearest = min(prior, key=lambda o: abs((o["date"] - target).days), default=None)
+    if nearest is None or abs((nearest["date"] - target).days) > reach:
+        return None
+    return {"date": nearest["date"].isoformat(), "amount": round(nearest["amount"], 2)}
+
+
 def _price_change(series, occurrences: list[dict], accepted: list[float] | None = None,
                   one_offs: set[str] | None = None) -> dict | None:
     """The latest charge judged against the ones before it — the comparison the stored band cannot make.
@@ -470,6 +486,7 @@ def _price_change(series, occurrences: list[dict], accepted: list[float] | None 
         "percent": round(abs(delta) / baseline * 100, 1),
         "direction": "increase" if delta > 0 else "decrease",
         "amount_kind": "fixed" if tight else "variable",
+        "year_earlier": None if tight else _year_earlier(series, latest, prior),
         # The gate, so the finding can offer to move it. Carried only on this signal (rather than on
         # every one via `_series_payload`) because it is the only one that proposes a band edit.
         #

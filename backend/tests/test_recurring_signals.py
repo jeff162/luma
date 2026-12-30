@@ -227,6 +227,22 @@ class RecurringSignalsTests(unittest.TestCase):
         signals = self._signals("price_change")
         self.assertEqual([s["amount_kind"] for s in signals], ["variable"])
 
+    def test_a_seasonal_rise_is_reported_with_the_charge_from_a_year_earlier(self):
+        # The heating bill that rises every December: reported against its autumn charges, with last
+        # December's to compare it to.
+        self._monthly(payee="Harborline Gas", category="Water",
+                      amounts=[620.00, 880.00, 905.00, 700.00, 410.00, 240.00, 90.00, 45.00, 40.00,
+                               42.00, 70.00, 150.00, 480.00])
+        self._scan()
+        signal = self._signals("price_change")[0]
+        self.assertEqual(signal["year_earlier"],
+                         {"date": (date.today() - timedelta(days=360)).isoformat(), "amount": 620.00})
+
+    def test_a_series_younger_than_a_year_has_no_year_earlier_charge(self):
+        self._monthly(payee="City Water", category="Water", amounts=[41.10, 92.40, 55.80, 47.20, 61.00, 150.00])
+        self._scan()
+        self.assertIsNone(self._signals("price_change")[0]["year_earlier"])
+
     def _seasonal_peak_accepted(self):
         """A gas bill that peaked last winter, was reported, and had its warning dismissed — then a
         summer's worth of ordinary months, so the peak has left the recent window entirely."""

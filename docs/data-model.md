@@ -1228,6 +1228,8 @@ Upcoming, missed, new and changed-amount findings are derived on read.
 - **A closed account's series raises nothing due after the closing date.**
 - **A changed amount is judged against earlier charges**, since the stored range already includes the new one.
   A change that has already repeated is not reported again.
+- **The charge from a year earlier is shown, not judged.** On a varying bill the finding quotes it, so a
+  seasonal rise can be recognized. Hiding a finding that matches last year would also hide a real price rise.
 - **What dismissing a changed amount does depends on how steady the earlier charges were**, not on
   `amount_mode`. With steady amounts it settles that charge only. Otherwise the amount becomes part of the
   accepted range. A one-off dismissal leaves the charge out of later comparisons.

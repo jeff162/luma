@@ -27,6 +27,7 @@ vi.mock('../../lib/api.js', () => ({
     getTransferReview: vi.fn(),
     getDismissedRecurringSignals: vi.fn(),
     dismissRecurringSignal: vi.fn(),
+    setRecurringMembership: vi.fn(),
     restoreRecurringSignal: vi.fn(),
     deleteRecurring: vi.fn(() => Promise.resolve({ ok: true })),
     getTags: vi.fn(() => Promise.resolve([])),
@@ -255,5 +256,41 @@ describe('Recurring page controls', () => {
     expect(header.textContent).toContain('$19.99')
     expect(header.textContent).not.toContain('$219.99')
     expect(screen.queryByText('Alpha Transfer')).toBeNull()
+  })
+})
+
+describe('The open report when its finding is resolved', () => {
+  const MISSED_SIGNAL = {
+    kind: 'missed', key: 'missed:streamly', severity: 'warning', series_id: 's1', series_name: 'Streamly',
+    cadence: 'monthly', expected_date: '2026-09-13', days_late: 20, periods_missed: 1, presumed_ended: false,
+  }
+  const closeReport = () => screen.queryByRole('button', { name: 'Close matching transactions' })
+
+  // Opens the first finding's report, then resolves that finding with the named button.
+  async function resolveFirst(signals, button) {
+    mockApi()
+    const answer = (list) => ({ signals: list, counts: {}, anomaly_count: list.length, dismissed_count: 0, horizon_days: 30 })
+    api.getRecurringSeries.mockResolvedValue({ series: [SERIES, MOVEMENT] })
+    api.getRecurringSignals.mockResolvedValue(answer(signals))
+    api.dismissRecurringSignal.mockResolvedValue({ ok: true })
+    api.setRecurringMembership.mockResolvedValue(SERIES)
+    render(<MemoryRouter initialEntries={['/recurring']}><Recurring /></MemoryRouter>)
+    await screen.findByText('Streamly')
+    await userEvent.click(screen.getByText('Needs attention'))
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Open this series' }))[0])
+    await waitFor(() => expect(closeReport()).toBeTruthy())
+    api.getRecurringSignals.mockResolvedValue(answer(signals.slice(1)))
+    await userEvent.click(screen.getAllByRole('button', { name: button })[0])
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Open this series' })).toHaveLength(signals.length - 1))
+  }
+
+  it.each(['Dismiss', 'Dismiss as one-off', 'Exclude from series'])('closes on %s', async (button) => {
+    await resolveFirst([PRICE_SIGNAL, MOVEMENT_PRICE_SIGNAL], button)
+    expect(closeReport()).toBeNull()
+  })
+
+  it('stays open while another listed finding is about the same series', async () => {
+    await resolveFirst([PRICE_SIGNAL, MISSED_SIGNAL], 'Dismiss')
+    expect(closeReport()).toBeTruthy()
   })
 })

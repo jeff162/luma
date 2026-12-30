@@ -47,7 +47,7 @@ import { useState } from 'react'
 import { AppDialog, Button, EmptyState, LoadFailed, Spinner, FilterChip, IconButton, LinkButton, Tooltip, BusyLabel } from './ui.jsx'
 import { formatCurrency, formatDate } from '../lib/utils.js'
 import { getTransactionAmountColor } from '../lib/moneyDisplay.js'
-import { priceChangeBand, signalTarget } from '../lib/recurringSignals.js'
+import { listedFindings, priceChangeBand, signalTarget } from '../lib/recurringSignals.js'
 
 // Per kind: the label its group carries, the tone of its accent, and whether it is an anomaly (and so
 // belongs to the reviewable set) or the forward view.
@@ -79,7 +79,12 @@ function describe(signal) {
       // A fixed price is judged against its usual amount; a varying bill against the range of its last few
       // charges — not its whole history, which may well have gone higher.
       const usual = signal.amount_kind === 'fixed' ? 'its usual amount' : 'its recent charges'
-      return `${formatCurrency(signal.baseline_amount)} → ${formatCurrency(Math.abs(signal.amount))} on ${formatDate(signal.txn_date)} — ${dir} ${signal.percent}% from ${usual}.`
+      // A seasonal bill departs from its recent charges every year; last year's shows whether this one is
+      // in line with the season.
+      const yearEarlier = signal.year_earlier
+        ? ` A year earlier: ${formatCurrency(Math.abs(signal.year_earlier.amount))} on ${formatDate(signal.year_earlier.date)}.`
+        : ''
+      return `${formatCurrency(signal.baseline_amount)} → ${formatCurrency(Math.abs(signal.amount))} on ${formatDate(signal.txn_date)} — ${dir} ${signal.percent}% from ${usual}.${yearEarlier}`
     }
     case 'new_series':
       return `First detected ${formatDate(signal.first_seen)} · ${signal.occurrence_count} charges · ~${formatCurrency(signal.expected_amount)} ${String(signal.cadence || '')}.`
@@ -344,13 +349,8 @@ export function RecurringSignalsView({
   // the series is not loaded.
   renderSeries = null,
 }) {
-  const anomalies = (signals || []).filter(s => s.kind !== 'upcoming')
+  const { anomalies, effectiveKind, ofKind, shown } = listedFindings(signals, { kind, matches })
   const activeKinds = ANOMALY_KIND_ORDER.filter(k => (counts?.[k] || 0) > 0)
-  // The filter actually in force: a kind arriving from elsewhere (a Tasks link) that has nothing open
-  // by the time the page loads falls back to everything, rather than an empty list with no explanation.
-  const effectiveKind = kind && counts?.[kind] ? kind : 'all'
-  const ofKind = effectiveKind === 'all' ? anomalies : anomalies.filter(s => s.kind === effectiveKind)
-  const shown = ofKind.filter(matches)
 
   return (
     <div>

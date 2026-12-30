@@ -46,7 +46,7 @@ import {
 import TransactionListTable from '../components/TransactionListTable.jsx'
 import TransactionDetail from '../components/TransactionDetail.jsx'
 import { RecurringSignalsView, RecurringUpcomingView, ResolvedFindingsDialog } from '../components/RecurringSignals.jsx'
-import { priceChangeBand, signalTarget } from '../lib/recurringSignals.js'
+import { listedFindings, priceChangeBand, signalTarget } from '../lib/recurringSignals.js'
 import RecurringAmountMatchDialog from '../components/RecurringAmountMatchDialog.jsx'
 import SplitButton from '../components/SplitButton.jsx'
 import { UndoToast } from '../components/CategoryTreePrimitives.jsx'
@@ -1164,10 +1164,20 @@ export default function Recurring() {
     ) : null
   }
 
+  // The report docks under the findings, so one left open after its finding goes reads as belonging to
+  // whichever finding is still listed. It stays while another listed finding is about the same series.
+  function closeReportOfResolved(signal) {
+    const remaining = (signalData?.signals || []).filter(s => s.key !== signal.key)
+    const { shown } = listedFindings(remaining, { kind: signalKind, matches: matchesSignal })
+    if (shown.some(s => s.series_id === signal.series_id)) return
+    setOpenSeries(prev => (prev && prev.id === signal.series_id ? null : prev))
+  }
+
   function dismissSignal(signal, { oneOff = false } = {}) {
     return runAction('Could not dismiss the finding', async () => {
       await api.dismissRecurringSignal(signal.key, signal.kind, { oneOff })
       setSignalUndo({ key: signal.key, kind: signal.kind, oneOff, baseline: signal.baseline_amount })
+      closeReportOfResolved(signal)
       loadSignals()
     })
   }
@@ -1183,6 +1193,7 @@ export default function Recurring() {
         seriesId: signal.series_id, txnId: signal.txn_id, seriesName: signal.series_name,
         amount: signal.amount, date: signal.txn_date,
       })
+      closeReportOfResolved(signal)
       loadSignals()
       refreshReport()
     })

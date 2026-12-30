@@ -2273,7 +2273,8 @@ export const HELP_TOPICS = [
           </li>
           <li>
             <strong>Varying amount</strong> (gas, electricity, water) -- a charge well outside anything the
-            series has charged recently.
+            series has charged recently. The finding also gives the charge from about the same date a year
+            earlier, where there is one, which shows whether a seasonal bill is in line with the season.
           </li>
         </ul>
         <p>

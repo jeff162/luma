@@ -16,6 +16,16 @@ export function signalTarget(signal) {
   return signal.series_id ? { type: 'series', id: signal.series_id } : null
 }
 
+// The findings the review lists: everything but the forward view, of the chosen kind, that the page's
+// search matches. A kind with nothing open falls back to all of them, so a filter arriving from elsewhere
+// (a Tasks link), or one whose last finding was just resolved, never leaves an unexplained empty list.
+export function listedFindings(signals, { kind, matches = () => true } = {}) {
+  const anomalies = (signals || []).filter(s => s.kind !== 'upcoming')
+  const effectiveKind = anomalies.some(s => s.kind === kind) ? kind : 'all'
+  const ofKind = effectiveKind === 'all' ? anomalies : anomalies.filter(s => s.kind === effectiveKind)
+  return { anomalies, effectiveKind, ofKind, shown: ofKind.filter(matches) }
+}
+
 // The band a price-change finding proposes: the series' current one **extended** to take in the charge,
 // never relocated onto it. Every scan matches the series again from about two years of rows, so a band moved
 // onto the new amount stops matching the series' own history — measured, it drops an eight-charge series
