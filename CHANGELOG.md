@@ -7,21 +7,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-29
+
 ### Added
 
 - **Data problems**, on the Import page, follows up wrong data from a connection or file. Extra copies with a
   garbled amount are found after each sync and import, and any transaction can be reported for a wrong date or
-  amount or as an extra copy. Each problem keeps the source's original data, takes lines from the account
-  statement as proof, and writes the report to send or records one already sent, with its ticket number. The
-  ledger can be corrected right away. A sync then checks whether the provider's data was corrected, and Tasks says
-  when it was, or when a claimed fix was not. An extra copy removed here stays out of later syncs.
+  amount or as an extra copy. Each problem keeps the source's original data and lines from the account statement
+  as proof, and writes the report to send. The ledger can be corrected right away, and later syncs check whether
+  the provider's data was. A balance that does not reconcile names the transaction that probably explains it,
+  when only one fits.
 - **Data validation**, on the Import page, compares what a connection delivered with a file from the bank
-  or another service, without importing it. It lists transactions that are only in Luma, only in the file, or
-  in the Trash, and those that seem to have a wrong amount or each other's dates. The chosen ones are recorded in
-  Data problems, and the bank's file is used as evidence for those it covers.
-- A balance that does not reconcile names the transaction that probably explains it, when only one fits: an extra
-  one, or the missing other side of a transfer from another account. It can be added to the list of data problems
-  from there.
+  or another service, without importing it. It lists transactions that are missing from either side or seem to
+  have a wrong amount or date, and the chosen ones are recorded in Data problems.
 - **Top margin**, in Settings, keeps the top of the screen clear on a device that draws over it, such as an
   iPad running Luma from the Home Screen. It is set per device.
 
@@ -32,7 +30,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   replaces the separate unlock and lock buttons: opening it unlocks the vault and closing it locks it.
 - A rule can no longer be limited to the Shared owner, which matched only the shared accounts and not everyone's.
   Limit it to the shared account instead. Rules already limited to Shared keep working.
-
 - Adding a sign-in passkey asks for the current password, and an administrator's own password is changed under
   **Security** in Settings instead of in the user list.
 
@@ -44,164 +41,47 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Two-factor can no longer be moved to another authenticator without a code from the current one.
 - A device that has not signed in can no longer add false entries to the **Error log** or flood it until the real
   errors are gone.
-- Text that a spreadsheet would run as a formula is now also kept as text in the formatted copy of a table, not
-  only in the plain copy and the CSV export.
 
 ### Fixed
 
-- Replacing the vault key can no longer lock members out, or lose the stored bank credentials, if it is
-  interrupted or if a recovery code or passkey sets a new passphrase before it finishes.
-- Closing the vault or signing out while a bank is being connected, or while credentials are being replaced, no
-  longer loses the new credential.
-- Two members setting the vault's first passphrase at the same moment no longer end up with different keys. The
-  second one asks for access instead.
-- A split or a reimbursement stays correct when the bank changes the amount of its transaction. A larger amount
-  adds the difference to the split as uncategorized, and a split that no longer fits is removed, with what it held
-  shown on the transaction. Category and outstanding totals could be wrong before, with nothing showing it.
-- Removing a duplicate no longer loses the split, reimbursement or documents of the copy that is removed. They go
-  to the copy that is kept, whether the duplicate was replaced, discarded or found when accounts were merged. The
-  copy that is kept also takes the other's place in a multi-payment purchase and stays linked to its refund.
-- Trashing a repayment after its reimbursement was completed puts the money back in the outstanding total. The
-  reimbursement stayed complete, and nothing showed that the money was owed again.
-- Rules, a file's categories and undoing an accepted suggestion no longer move money a reimbursement claims out of
-  the **Reimbursable** group. The reimbursement stayed open, but what it was owed dropped out of the outstanding
-  total.
-- The category list stays where it is scrolled instead of jumping back to the current category, and the arrow keys
-  work in it without a search.
 - Changing a transaction's category no longer erases its note. Notes already lost this way cannot be recovered.
-- **Refresh accounts** no longer puts a detached account back in the group it was mapped to, or hides the whole
-  group after one of its accounts was made the primary.
-- Grouping an existing account from a connection's account mapping follows the same rules as merging it on the
-  Accounts page. It could put an account in a group of another type or owner, or a group inside a group.
-- Deleting an account with its transactions brings back transactions on other accounts that had been left out or
-  removed as duplicates of the deleted ones.
-- Emptying the Trash no longer lets a duplicate of a deleted transaction be imported later. It could when the
-  Trash held the last transaction of a sync.
-- Choosing a new account for one that a connection's mapping had grouped takes it out of the group.
-- Merging or detaching a wallet account pairs its transactions with their bank and card charges straight away.
-- A vault that locks partway through connecting a bank, adding a passkey, replacing the vault key or
-  replacing connection credentials asks to be unlocked and then finishes, rather than having to start over.
-- A sync that fails partway no longer leaves behind transactions the provider had removed, or part of a page of
-  new ones. If Plaid's data changes while it is being read, the sync starts that read again instead of failing.
-  The checks for duplicates and matching Amazon orders that follow a sync or import are run again if they fail.
-- After **Remove synced transactions**, a connection whose full history had already been fetched brings that
-  history back on the next sync. The older transactions used to stay missing.
+- A date changed by hand is kept when a data connection updates the transaction. Dates changed before this version
+  are not recognized as changed by hand until they are set again.
+- Replacing the vault key, or closing the vault while a bank is being connected, can no longer lose stored bank
+  credentials or lock members out.
 - A Plaid connection receives as much history as was chosen when it was connected, where Plaid had sent only its
   default of 90 days. Plaid sets this when the bank is linked, so a bank connected before this needs to be
   disconnected and connected again to get more, and **Fetch more history** is no longer offered for Plaid.
-- Transactions from a file are no longer refused as duplicates for dates a Plaid connection never received.
-- A Plaid account mapped after the bank's first sync receives its earlier transactions. They used to be left out,
-  and only transactions from after the mapping arrived. An account that has already received newer ones this way
-  is not corrected; **Remove synced transactions** followed by a sync brings the rest.
-- A sync's import card counts a transaction it left out once, not again on every sync.
-- A change that could not be saved now says so and gives the reason, throughout the app. Many failed with
-  nothing on screen, and some messages appeared where they were scrolled out of view.
-- A list that could not be loaded says so and offers Retry, instead of showing as empty or loading forever.
-- An imported file keeps its card in the import history when it only corrected transactions already held, or when
-  every row was refused. The card used to be dropped, leaving no record of what changed or was left out.
-- Two accounts that different files call by the same name, such as "Checking", are no longer treated as one when
-  checking for duplicates. Importing one could drop its transactions as duplicates of the other's, or change an
-  amount on the other account.
-- Editing a recurring rule so that it merges into another rule no longer loses its recurring series.
-- Restoring a deleted rule from the trash, or undoing a change while reviewing rule suggestions, no longer
-  resets its recurring series to monthly or loses the series' name and the transactions removed from it.
-- Deleting an owner deletes the rules limited to that owner. They used to stay and apply to everyone's
-  transactions. The confirmation now lists what will be deleted.
-- **Rule checkup** no longer offers to delete a rule that still does something the other rule does not: one that
-  also matches the imported text, or one with its own recurring series. It also reports two rules with the same
-  conditions, which merging accounts can produce.
-- Removing an account and moving its transactions to another no longer leaves two rules with the same conditions.
-  They are merged, or if they disagree the removed account's rule goes to the trash.
-- Undoing a change while reviewing rule suggestions is refused if it would bring back a rule with the same
-  conditions as a newer one.
-- A rule that only tracks a recurring series shows when it was last used, and is no longer offered for clean-up
-  as never used.
-- Marking a series as not recurring, or deleting it, no longer deletes its rule when the rule also raises an
-  alert.
-- Accepting a suggested recurring rule whose category disagrees with an existing rule's reports the conflict. It
-  used to keep the existing category without saying so.
-- Replacing an existing rule with a suggested one also brings the suggestion's tags and alert.
-- Re-evaluating a rule's transactions, when deleting or editing the rule, also takes back the name it gave them.
-- Restarting Luma no longer undoes changes to the built-in category groups. It turned **Exclude from totals**
-  back on for Transfers, reset the other groups' exclusion and income or expense type, and brought back groups
-  that had been deleted or renamed.
-- Deleting a category with a replacement moves its rules to the replacement. They used to be deleted without
-  saying so. With no replacement they are still deleted, and the confirmation now says so.
-- A confirmed recurring transfer keeps both sides of every payment and its usual amount. The next scan used to
-  drop one side when both posted on the same day, and to set the amount to zero otherwise.
-- Deleting a category no longer empties the recurring series confirmed for its transactions and suggests them
-  again as new ones.
-- A recurring series marked as ended keeps its transactions. They used to drop out of it as they passed about two
-  years old. Renaming an ended series no longer makes it active again.
-- A series marked **Not recurring** no longer comes back as a new suggestion after it, or its transactions, are
-  renamed. Restoring one brings its transactions back at once instead of after the next scan.
-- A transaction removed from a recurring series stays out when the series goes back to Suggested.
-- When one payee bills two subscriptions at different prices, dismissing a finding about one no longer hides the
-  same finding about the other.
-- Recurring series are brought up to date after every change that affects them. Pairing a wallet transaction,
-  linking an Amazon charge, completing a reimbursement, applying an import's categories or changing which
-  categories are excluded from totals used to leave them out of date until the next daily scan.
-- Deleting a group keeps its categories' labels out of later imports, as deleting a category does. An import
-  used to create them again.
-- Turning off a file's categories for an import, or applying its category mappings, no longer lets a rule
-  categorize a refund whose payment is uncategorized. The refund stopped following its payment.
-- Undoing an import no longer removes a category that part of a split transaction uses.
-- A category's report includes recent split transactions. Its chart used to end at the category's last transaction
-  that was not split.
-- The Duplicate detection report names a merged account by its own name, followed by the group's, so a
-  transaction can be looked up at its source. It showed only the group's name for every account in the group.
-- A watched folder set to delete files after import keeps a file whose import was undone. It used to delete it,
-  leaving neither the transactions nor the file. An Amazon file with rows that matched no order is also kept until
-  those orders are imported.
-- A file a watched folder could not delete is tried again at every check, and one whose import failed is no longer
-  listed once it has been imported by hand.
-- Trashing or deleting an Amazon order puts its card charge back in the totals. The charge used to stay excluded,
-  so the money was counted nowhere, and a deleted order could not be imported again. Orders already deleted are
-  corrected.
-- An Amazon import no longer links a pending charge, a split charge, or one that two orders of the same amount could
-  both have been paid with. A charge already linked to an order can no longer be split, which counted it twice.
-- A pending charge can no longer be linked to an Amazon order by hand. When it posted, the order could be left with no
-  charge, and the money counted twice.
-- Merging duplicate Amazon charges is no longer offered while an order from another import has the same amount and no
-  charge, since the second charge may be that order's.
-- Amazon orders whose items are imported later are categorized by rules that match the items, and keep the items when
-  their import is undone and they are imported again.
-- Changing a card's payment account for an Amazon account that others were merged into takes effect. The old one could
-  stay in use.
-- A card charge paired with a PayPal or other wallet payment can no longer be split, which counted it twice. The
-  payment can be split instead.
-- Unlinking an Amazon charge or undoing an import keeps a category chosen since for the charge.
-- A refund follows the copy that was kept when its payment is trashed as a duplicate.
+- A Plaid account mapped after the bank's first sync receives its earlier transactions. An account that has
+  already received newer ones without them is not corrected; **Remove synced transactions** followed by a sync
+  brings the rest.
+- **Remove synced transactions** no longer leaves the older transactions missing after the next sync, and a sync
+  that fails partway no longer leaves part of its changes behind.
+- Transactions from a file are no longer dropped as duplicates because another file's account has the same name,
+  such as "Checking", or for dates a Plaid connection never received.
+- A pending transaction keeps its notes, category and tags when the posted one replaces it, and one in the Trash
+  stays there.
+- Splits, reimbursements, purchases and refunds stay correct when the bank changes an amount, a duplicate is
+  removed, a transaction is trashed or a rule changes a category. Category and outstanding totals could be wrong
+  with nothing showing it.
+- Card charges matched to Amazon orders or to PayPal and other wallet payments are no longer counted twice or left
+  out of the totals. This could follow from splitting a matched charge, deleting an order, or linking a charge that
+  was pending or could have paid for more than one order. Charges left out by orders already deleted are corrected.
+- Restarting Luma no longer undoes changes to the built-in category groups, or brings back ones that were deleted
+  or renamed.
+- Deleting a category moves its rules to the replacement, and deleting an owner deletes the rules limited to that
+  owner. The confirmation says which rules will be deleted.
+- Recurring series keep their transactions, amounts and names, and stay up to date, through later scans and changes
+  to rules and categories. A series marked **Not recurring** no longer comes back as a suggestion.
+- **Rule checkup** and rule suggestions no longer remove or replace a rule that still does something the other rule
+  does not, or leave two rules with the same conditions.
+- A watched folder set to delete files after import keeps a file whose import was undone or is not complete.
+- A change that could not be saved, or a list that could not be loaded, now says so throughout the app. Many
+  failed with nothing on screen, and a list could show as empty or load forever.
 - An upgrade that fails partway leaves the database as it was and runs again at the next start. It could leave a
-  partly upgraded database that Luma could not open.
-- The categories imports file transfers and matched Amazon charges into, **Money movement** and **Amazon purchase**,
-  can no longer be deleted, or moved to a group that counts toward totals, which counted the same payment twice.
-  They can still be renamed, or moved to another excluded group, and unlinking a payment then still puts its
-  category back.
-- Deleting a category no longer leaves a transaction to be filed in it later, when a payment is unlinked, a change
-  to rule suggestions is undone or a refused transaction is brought in. A refund still follows its payment after
-  the payment's category is deleted. Transactions already in a deleted category become uncategorized.
-- A rule, a transaction or a setting can no longer be given a deleted category.
-- A date changed by hand is kept when a data connection updates the transaction. Dates changed before this version
-  are not recognized as changed by hand until they are set again. An earlier date set this way no longer causes
-  transactions from a file to be refused as duplicates.
-- A pending transaction in the Trash stays there when the posted version arrives. It used to come back as new.
-- Notes, categories and tags set on a pending transaction are kept when it is removed as a duplicate of the posted one,
-  and a pending transaction that was split is no longer removed.
-- Pasted text that starts with a line such as "Date:" is attached as it is. It was read as an email, and lost its first
-  lines or was refused.
-- A synced check keeps its number when it posts.
-- Two equal payments that could both match one transfer received are listed under **Transfers to match**. One of
-  them used to be picked.
-- Removing an account and moving its transactions to another applies the rules and wallet pairing of the account
-  they move to.
-- Approving a PayPal source's money-movement types takes effect when its account is merged into another.
-- Rejecting a rule suggestion no longer changes the category of a split transaction, a refund or a payment kept out
-  of totals.
-- Undoing an import no longer removes a category that a data source's settings use.
-- Restoring a backup keeps rules that have no category, such as one that only renames or adds a tag.
-- Restoring a backup from an older version no longer marks duplicates that need review as settled, or drops them
-  from the duplicate report.
+  database that Luma could not open.
+- Restoring a backup keeps rules that have no category, and one from an older version no longer marks duplicates
+  that need review as settled.
 
 ## [0.3.3] - 2026-12-15
 
@@ -327,7 +207,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 First public release. What it does is described under [Features](README.md#features) in the README;
 from here on, this log records what changes between releases.
 
-[Unreleased]: https://github.com/jeff162/luma/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/jeff162/luma/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/jeff162/luma/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/jeff162/luma/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/jeff162/luma/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/jeff162/luma/compare/v0.3.0...v0.3.1
