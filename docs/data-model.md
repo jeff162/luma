@@ -1732,10 +1732,10 @@ wrong day. A **data problem** tracks such rows until the source is right
 - **Flag, never block or correct.** A garbled copy can look like a genuine charge, so the row stays in the
   ledger and its totals until the user removes it.
 - **The source saying it is fixed is not the fix.** Only a check against its data marks a problem fixed.
-- **Evidence is the source's own record**, the provider's response or the file's line, never Luma's stored
+- **Evidence is the source's record**, the provider's response or the file's line, never Luma's stored
   row, which could be wrong through a fault of Luma's. On `data_problem_txn`, `record_json` is that record as
   first received and `latest_json` as last received, each with Luma's reading of it (`{"row", "record"}`; a
-  file's has only `record`). `statement_json` holds what the account's own statements say of each
+  file's has only `record`). `statement_json` holds what the account statements show of each
   transaction, with the lines that show it.
 
 **What is recognized.** A live, posted row is a suspect when another row of the same source, on the same
@@ -1777,7 +1777,7 @@ listed again, but only when another row arrives for that account and day.
 **A missing transaction** (`missing`) is one the source never sent, found by [data validation](#data-validation) or as
 the likely cause of a [balance discrepancy](#balance-reconciliation). Its values and `record_json` come from the other
 export, with account numbers cut to their last four digits and whose export it is, or from the other side of the
-transfer (`other_side`), named by the source's own ids. That side's category is given to the row if it is added to the
+transfer (`other_side`), named by the source's ids. That side's category is given to the row if it is added to the
 ledger, which would otherwise count as income or spending.
 
 - **It is fixed when a record not sent before matches it**: the same amount, dated within `CHECK_MARGIN_DAYS`, whether
@@ -1809,7 +1809,7 @@ The other row has to be there for an absence to count, because a provider that s
 would otherwise look like one that fixed them.
 
 **A correction reaches the ledger only when asked**, and it does not have to wait for the source. *Correct in ledger*
-writes the provider's own correction once a check has found one, and until then the right value recorded with the
+writes the provider's correction once a check has found one, and until then the right value recorded with the
 problem. A date written that way counts as the user's (`date_source`), so a source that sends the row again does not
 put its own back. A sync ignores changes to a posted row of a provider with no change feed, so a row now sent with
 values that are neither the wrong ones nor the right ones offers those separately. An amount is refused on a split or
@@ -1818,7 +1818,7 @@ reimbursable row, whose parts rest on it.
 **A file's problem cannot be checked**, since there is nothing to ask again. It carries the line from the
 file, kept when the import finds the row, and is closed by hand. So is one whose connection was removed.
 
-**The account's own statement is the independent proof.** It comes from whoever holds the account: a bank, a
+**The account statement is the independent proof.** It comes from whoever holds the account: a bank, a
 card company, or a payment service such as PayPal. Its text is read in memory, and only the lines
 that show something about the problem's transactions are kept, never the file, with account numbers cut to their
 last four digits (`services/statement_evidence.py`).
@@ -1840,14 +1840,14 @@ Trash stays.
 
 ## Data validation
 
-Data validation compares what a connection delivered with a file from elsewhere, such as the bank's own export
+Data validation compares what a connection delivered with a file from elsewhere, such as the bank's export
 (`services/data_validation.py`). It finds what Data problems cannot recognize: a transaction that never arrived, and
 a false one that looks genuine. **The file is never imported**, so its rows add no duplicates or import history, and
 neither it nor the result is kept. **It finds and records; Data problems resolves**, so nothing here changes the
 ledger. What the user leaves unrecorded is raised again the next time, and what is already recorded or was dismissed
 is not.
 
-- **The account holder's own file is evidence for the problems already recorded** in its account and days, added when
+- **The bank's file is evidence for the problems already recorded** in its account and days, added when
   it is compared. An aggregator's is not, because it can be wrong too, or have the same supplier as the connection. So
   the user has to say whose the file is.
 - **The file has to match first.** One where fewer than half the rows match is probably another account's, so it gives

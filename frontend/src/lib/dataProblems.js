@@ -62,7 +62,7 @@ export function lacksEvidence(problem) {
 // report can cover some of them.
 export function reportBlocked(problem) {
   if (problem.transactions.some(entry => entry.has_record)) return null
-  if (problem.can_check) return 'The report quotes the provider’s own data. Get it first.'
+  if (problem.can_check) return 'The report quotes the provider’s data. Get it first.'
   return problem.from_connection
     ? 'The provider’s data was never received, and there is no connection left to ask.'
     : 'The line from the file was not kept, so there is nothing to quote.'

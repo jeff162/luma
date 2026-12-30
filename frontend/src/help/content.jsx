@@ -2015,7 +2015,7 @@ export const HELP_TOPICS = [
           each transaction, counted in the order of the date the list is sorted by, with a day&apos;s credits
           before its debits as banks post them. Where some of an account&apos;s transactions posted on a later day
           than they were made, its &#9881; adds a <strong>Posted</strong> column; sorted by that, the list and
-          its balances match a bank&apos;s own listing.
+          its balances match the bank&apos;s listing.
         </p>
         <p>
           *needs review* An account&apos;s balance is compared with the transactions allowing their dates to be up to
@@ -3215,7 +3215,7 @@ export const HELP_TOPICS = [
     section: 'importing',
     title: 'Adding purchase detail from Amazon and PayPal',
     surfaces: ['Import (Data Import)'],
-    summary: 'A card or bank line for a marketplace purchase names the marketplace and an amount. The marketplace\'s own export says what was bought, and is worth importing whether the card arrives by file or by data connection.',
+    summary: 'A card or bank line for a marketplace purchase names the marketplace and an amount. The marketplace\'s export says what was bought, and is worth importing whether the card arrives by file or by data connection.',
     body: () => (
       <>
         <p>*needs review*</p>
@@ -3223,7 +3223,7 @@ export const HELP_TOPICS = [
           A card or bank line for a marketplace purchase says only <strong>AMAZON.COM</strong> or
           PAYPAL and an amount, whether a file or a{' '}
           <HelpLink to="/help/data-providers">data connection</HelpLink> brought it in. The
-          marketplace&apos;s own export says what was bought, and is worth importing alongside either.
+          marketplace&apos;s export says what was bought, and is worth importing alongside either.
         </p>
         <ul>
           <li>
@@ -3916,8 +3916,8 @@ export const HELP_TOPICS = [
           </li>
           <li>
             <strong>Matched another account</strong> &mdash; the same charge is already on another account,
-            usually because two sources both recorded it, such as an aggregator's export and the card's own
-            download.
+            usually because two sources both recorded it, such as an aggregator's export and a
+            download from the card company.
           </li>
           <li>
             <strong>Matched transfer</strong> &mdash; the other half of a transfer is already on another
@@ -3992,7 +3992,7 @@ export const HELP_TOPICS = [
     section: 'importing',
     title: 'Data validation',
     surfaces: ['Import (Data validation)'],
-    summary: 'Comparing synced transactions with the bank’s own export, to find transactions that are missing or should not exist.',
+    summary: 'Comparing synced transactions with a file from the bank, to find transactions that are missing or should not exist.',
     body: () => (
       <>
         <p>*needs review*</p>
@@ -4100,7 +4100,7 @@ export const HELP_TOPICS = [
         <p>
           A balance that does not reconcile can show one without a file, when another account has the other side of a
           transfer. It is added from the balance&apos;s &#9888; or the account&apos;s report, and takes the
-          category of the other side when it is added to the ledger. The account&apos;s own statement
+          category of the other side when it is added to the ledger. The account statement
           is still the proof to send with a report.
         </p>
         <h4>Reporting it</h4>

@@ -327,7 +327,7 @@ function AccountReport({ account, entry, busy, onSplit, onTick, onOpenProblems }
       </Group>
       {account.too_recent ? (
         <Muted>
-          {plural(account.too_recent, 'transaction')} after {formatDate(account.through)} not compared, because the connection may still deliver {account.too_recent === 1 ? 'it' : 'them'}.
+          {plural(account.too_recent, 'transaction')} after {formatDate(account.through)} not compared, because {account.too_recent === 1 ? 'it' : 'they'} may still show up.
         </Muted>
       ) : null}
     </section>

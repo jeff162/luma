@@ -244,7 +244,7 @@ class SyncedProblemTests(LedgerCase):
         statement = f"Date,Description,Amount\n{DAY},HARBOR RENT,-75.00\n"
         self.assertEqual(self.act(data_problems.read_statement, problem_id, "Date,Description,Amount\n", is_csv=True), 0)
         self.assertEqual(self.act(data_problems.read_statement, problem_id, statement, is_csv=True), 1)
-        self.assertIn("own statement has it:\n      " + f"{DAY},HARBOR RENT", self.act(data_problems.report_text, problem_id))
+        self.assertIn("The Checking statement contains:\n      " + f"{DAY},HARBOR RENT", self.act(data_problems.report_text, problem_id))
 
     def test_an_account_no_connection_feeds_has_nothing_missing(self):
         with get_db() as conn:
@@ -458,7 +458,11 @@ class SyncedProblemTests(LedgerCase):
         self.sync()
         problem, entry = self.only()
         with get_db() as conn:
-            self.assertIn("[Add the matching lines", data_problems.report_text(conn, problem["id"]))
+            # The source gets its own name for the account, and the user, who has to find the statement, theirs.
+            conn.execute("UPDATE account SET display_name = 'Household' WHERE id = 'acct'")
+            text = data_problems.report_text(conn, problem["id"])
+            self.assertIn("Account: Checking, Demo Checking\n", text)
+            self.assertIn("[Add the matching lines of the Household statement here]", text)
             statement = f"{DAY}  HARBOR GROCERY  42.17\n{DAY}  CORNER FUEL  18.35"
             self.assertEqual(data_problems.read_statement(conn, problem["id"], statement, is_csv=False), 1)
             (listed,) = data_problems.list_problems(conn, lambda _provider: True)
@@ -469,7 +473,7 @@ class SyncedProblemTests(LedgerCase):
             text = data_problems.report_text(conn, problem["id"])
             self.assertIn("Id: bad\n", text)
             self.assertIn('"amount": "-42.00"', text)
-            self.assertIn("It is not on the account's own statement, which shows for that day:\n"
+            self.assertIn("It is missing from the Household statement, which for that day contains:\n"
                           f"      page 1: {DAY}  HARBOR GROCERY  42.17\n      page 1: {DAY}  CORNER FUEL  18.35", text)
             data_problems.mark_reported(conn, problem["id"], text)
             self.assertIn("still sent unchanged", data_problems.closing_summary(conn, problem["id"]))
@@ -639,7 +643,7 @@ class ApiTests(unittest.TestCase):
                              (0, None))
             read = client.post(f"{url}/statement", files={"file": ("june.pdf", pdf, "application/pdf")}).json()
             self.assertEqual((read["covered"], read["problems"][0]["transactions"][0]["statement"]["verdict"]), (1, "wrong"))
-            self.assertIn("HARBOR GROCERY", client.get(f"{url}/report").json()["text"].split("own statement")[1])
+            self.assertIn("HARBOR GROCERY", client.get(f"{url}/report").json()["text"].split("Checking statement")[1])
             cleared = client.delete(f"{url}/statement").json()["problems"][0]
             self.assertIsNone(cleared["transactions"][0]["statement"])
 

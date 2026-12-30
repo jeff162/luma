@@ -222,8 +222,8 @@ class DataValidationTest(unittest.TestCase):
 
     def test_the_report_names_whose_export_has_a_missing_transaction(self):
         [missing] = self.one(("2026-03-02", "First", -10), ("2026-03-05", "Ride", -6))["missing"]
-        for source, name in (({"from_holder": True}, "the account's own export"), ({"service": "Budget Friend"}, "Budget Friend"),
-                             ({}, "another export of the account")):
+        for source, name in (({"from_holder": True}, "on the checking-fed statement"), ({"service": "Budget Friend"}, "in Budget Friend"),
+                             ({}, "in another service's data")):
             with self.subTest(name):
                 self.record(self.missing(missing, **source))
                 problem = self.problems()["missing"]
@@ -231,7 +231,7 @@ class DataValidationTest(unittest.TestCase):
                     in_browser_session(client)
                     text = client.get(f"/api/data-problems/{problem['id']}/report").json()["text"]
                     client.delete(f"/api/data-problems/{problem['id']}")
-                self.assertIn(f"As {name} has it:", text)
+                self.assertIn(f"As it appears {name}:", text)
 
     def test_only_what_a_source_sent_can_be_reported_as_extra(self):
         self.add("synced", "2026-03-05", 5.0)

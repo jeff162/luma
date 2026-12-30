@@ -1218,33 +1218,50 @@ _KIND_TEXT = {
 
 _KIND_WORD = {KIND_EXTRA: "Extra", KIND_MISSING: "Missing"}
 
-# What the statement says of a transaction, by whether it has it as sent.
+# What the statement says of a transaction, by whether it has it as sent. `account` is the user's name for the
+# account, since the user has to find the statement: SimpleFIN asks for a picture of it.
 _STATEMENT_TEXT = {
     False: {
-        KIND_EXTRA: "It is not on the account's own statement, which shows for that day:",
-        KIND_DATE: "The account's own statement has the right date:",
-        KIND_AMOUNT: "The account's own statement has the right amount:",
-        KIND_MISSING: "The account's own statement has it:",
+        KIND_EXTRA: "It is missing from the {account} statement, which for that day contains:",
+        KIND_DATE: "The {account} statement has the correct date:",
+        KIND_AMOUNT: "The {account} statement has the correct amount:",
+        KIND_MISSING: "The {account} statement contains:",
     },
-    True: dict.fromkeys(KINDS, "The account's own statement has a transaction like the one sent:"),
+    True: dict.fromkeys(KINDS, "The {account} statement contains a transaction like the one sent:"),
 }
 
 
 # Where the statement has nothing at all on the day, so the lines are the ones on either side of it.
-_AROUND_TEXT = "It is not on the account's own statement, which has nothing that day. Before and after it:"
+_AROUND_TEXT = ("It is missing from the {account} statement, which has nothing for that day."
+                " The transactions before and after it:")
 
 
-def _missing_evidence_title(entry: dict) -> str:
+def _missing_evidence_title(entry: dict, account: str) -> str:
     held = json.loads(entry["record_json"])
     if held.get("other_side"):
         return "The other side of the transfer, in another account:"
-    name = "the account's own export" if held.get("from_holder") else held.get("service") or "another export of the account"
-    return f"As {name} has it:"
+    if held.get("from_holder"):
+        return f"As it appears on the {account} statement:"
+    name = held.get("service") or "another service's data"
+    return f"As it appears in {name}:"
 
 
 def _bare_id(entry) -> str:
     """The provider's own id, without the prefix it is stored under."""
     return (entry["external_transaction_id"] or "").rsplit(":", 1)[-1]
+
+
+def _account_names(conn, problem: dict, entry: dict) -> tuple[str | None, str]:
+    """The provider's name for a transaction's account, which the source can look up, and the user's."""
+    sent = conn.execute(
+        "SELECT provider_name FROM connection_account WHERE connection_id = ? AND external_account_id = ?",
+        (problem["connection_id"], entry["external_account_id"])).fetchone()
+    held = conn.execute(
+        "SELECT COALESCE(NULLIF(display_name, ''), name) AS name FROM account WHERE id = COALESCE("
+        " (SELECT account_id FROM txn WHERE id = ?), (SELECT id FROM account WHERE external_account_id = ?))",
+        (entry["txn_id"], entry["external_account_id"])).fetchone()
+    mask = statement_evidence.mask_numbers
+    return mask(sent["provider_name"] or "") if sent else None, mask(held["name"] or "") if held else ""
 
 
 def report_text(conn, problem_id: str, entry_ids: Iterable[str] | None = None) -> str:
@@ -1256,42 +1273,48 @@ def report_text(conn, problem_id: str, entry_ids: Iterable[str] | None = None) -
     suspects = _chosen(conn, problem_id, entry_ids)
     if any(not entry["record_json"] for entry in suspects):
         raise ProblemError(
-            "The report needs the source's own data for every transaction. Get the provider's data first."
+            "The report needs the source's data for every transaction. Get the provider's data first."
             if problem["connection_id"] else
             "The line from the file was not kept for every transaction, so there is no evidence to report.")
     verdicts = {entry["id"]: verdict for entry in suspects if (verdict := _verdicts(problem).get(entry["id"]))}
     lines = [_KIND_TEXT[problem["kind"]], ""]
     if problem["last_checked_at"] and any(entry["result"] not in (None, "unknown") for entry in suspects):
         lines += [f"Last checked: {problem['last_checked_at'][:10]}", ""]
+    names = {entry["id"]: _account_names(conn, problem, entry) for entry in suspects}
     for number, entry in enumerate(suspects, start=1):
+        sent_name, account = names[entry["id"]][0], names[entry["id"]][1] or "account"
         beside = next((other for other in entries if other["suspect_id"] == entry["id"]), None)
         lines.append(f"{number}. {_KIND_WORD.get(problem['kind'], 'Wrong')} transaction")
         if entry["external_transaction_id"]:
             lines.append(f"   Id: {_bare_id(entry)}")
         if entry["external_transaction_id"] or problem["kind"] == KIND_MISSING:
-            lines.append(f"   Account: {(entry['external_account_id'] or '').rsplit(':', 1)[-1]}")
+            account_id = (entry["external_account_id"] or "").rsplit(":", 1)[-1]
+            lines.append("   Account: " + ", ".join(dict.fromkeys(filter(None, (sent_name, account_id)))))
         if entry["expected_date"]:
-            lines.append(f"   Date sent: {entry['date']}. Right date: {entry['expected_date']}")
+            lines.append(f"   Date sent: {entry['date']}. Correct date: {entry['expected_date']}")
         if entry["expected_amount"] is not None:
             sent = json.loads(entry["record_json"])["record"].get("amount")
             lines.append(f"   Amount sent: {sent if sent is not None else 'see the record'}."
-                         f" Right amount (positive is money out): {entry['expected_amount']:.2f}")
+                         f" Correct amount (positive is money out): {entry['expected_amount']:.2f}")
         if problem["kind"] == KIND_MISSING:
             lines += [f"   Date: {entry['date']}", f"   Amount (positive is money out): {entry['amount']:.2f}",
-                      f"   {_missing_evidence_title(entry)}", _indented(entry["record_json"])]
+                      f"   {_missing_evidence_title(entry, account)}", _indented(entry["record_json"])]
         else:
             lines += ["   As sent:", _indented(entry["record_json"])]
         if beside and beside["record_json"]:
             lines += ["   The real transaction, as sent:", _indented(beside["record_json"])]
         if verdict := verdicts.get(entry["id"]):
-            lines.append(f"   {_AROUND_TEXT if verdict.get('around') else _STATEMENT_TEXT[verdict['verdict'] == AS_SENT][problem['kind']]}")
+            text = _AROUND_TEXT if verdict.get("around") else _STATEMENT_TEXT[verdict["verdict"] == AS_SENT][problem["kind"]]
+            lines.append("   " + text.format(account=account))
             lines += [f"      {'' if line['page'] is None else 'page %d: ' % line['page']}{line['text']}"
                       for line in verdict["lines"]]
         elif verdicts:
-            lines.append("   [Add what the account's own statement shows for this one here]")
+            lines.append(f"   [Add what the {account} statement shows for this one here]")
         lines.append("")
     if not verdicts:
-        lines.append("[Add the matching lines of the account's own statement here]")
+        accounts = sorted({account for _, account in names.values() if account})
+        lines.append(f"[Add the matching lines of the {' and '.join(accounts) or 'account'}"
+                     f" statement{'s' if len(accounts) > 1 else ''} here]")
     return "\n".join(lines).rstrip("\n") + "\n"
 
 

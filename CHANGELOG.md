@@ -11,14 +11,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **Data problems**, on the Import page, follows up wrong data from a connection or file. Extra copies with a
   garbled amount are found after each sync and import, and any transaction can be reported for a wrong date or
-  amount or as an extra copy. Each problem keeps the source's original data, takes lines from the account's
-  own statement as proof, and writes the report to send or records one already sent, with its ticket number. The
+  amount or as an extra copy. Each problem keeps the source's original data, takes lines from the account
+  statement as proof, and writes the report to send or records one already sent, with its ticket number. The
   ledger can be corrected right away. A sync then checks whether the provider's data was corrected, and Tasks says
   when it was, or when a claimed fix was not. An extra copy removed here stays out of later syncs.
-- **Data validation**, on the Import page, compares what a connection delivered with the bank's own export
-  or another service's, without importing it. It lists transactions that are only in Luma, only in the file, or
+- **Data validation**, on the Import page, compares what a connection delivered with a file from the bank
+  or another service, without importing it. It lists transactions that are only in Luma, only in the file, or
   in the Trash, and those that seem to have a wrong amount or each other's dates. The chosen ones are recorded in
-  Data problems, and the bank's own file is kept as evidence for those it covers.
+  Data problems, and the bank's file is used as evidence for those it covers.
 - A balance that does not reconcile names the transaction that probably explains it, when only one fits: an extra
   one, or the missing other side of a transfer from another account. It can be added to the list of data problems
   from there.
