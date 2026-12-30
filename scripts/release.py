@@ -10,8 +10,8 @@ afterwards, and `--set-version` exists so every declaration is updated together 
 
 Deliberately not included:
 
-- **Tagging and CHANGELOG edits.** Both want a human deciding what the release is; a script that writes
-  history is a script that has to be undone when the build fails.
+- **Tagging and CHANGELOG edits.** This runs on every platform's build machine, after the tag exists.
+  `start_release.py` does both, once, on the machine of the person cutting the release.
 - **Running the test suite.** This gates *packaging*, not correctness — it is not a CI replacement, and
   making an 80-second suite part of every build invites skipping the script instead of the suite.
 - **Signing.** An unsigned artifact carries an OS warning, and someone who downloads one is choosing

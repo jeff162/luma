@@ -6,11 +6,11 @@
 #
 # Three deliberate omissions:
 #
-# - **No tagging.** `scripts/release.py` does not tag either. A person decides what a release is; this
+# - **No tagging.** A person decides what a release is, by answering `scripts/start_release.py`; this
 #   workflow reacts to that decision rather than making it.
 # - **No publishing.** The jobs upload build artifacts, they do not create a GitHub Release. Publishing
-#   is outward-facing and belongs to whoever is cutting the release, who can attach these files to a
-#   release they write themselves.
+#   is outward-facing and belongs to whoever is cutting the release: `scripts/stage_release.py` attaches
+#   these files to a draft, and they publish it.
 # - **No signing.** The macOS artifacts are unsigned and unnotarized, so Gatekeeper refuses them until
 #   the user allows them explicitly. The README inside the disk image says how; certificates are a
 #   recurring cost and a separate decision from being able to build.

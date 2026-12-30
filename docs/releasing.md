@@ -294,11 +294,12 @@ workflow nobody reads until a build has already shipped.
 
 Three deliberate omissions, all documented in the workflow header:
 
-- **No tagging.** A person decides what a release is; the workflow reacts to that decision.
+- **No tagging.** A person decides what a release is, by answering `scripts/start_release.py`; the workflow
+  reacts to that decision.
 - **No publishing.** The jobs upload *workflow* artifacts; they do not create a GitHub Release.
-  Publishing is outward-facing and belongs to whoever is cutting the release. **This is a manual step**
-  — until the files are attached to a written release, nothing is downloadable by a visitor, since
-  workflow artifacts expire and require a signed-in GitHub account.
+  Publishing is outward-facing and belongs to whoever is cutting the release. `scripts/stage_release.py`
+  prepares a draft, and **publishing it is a manual step**. Until then nothing is downloadable by a visitor,
+  since workflow artifacts expire and require a signed-in GitHub account.
 - **No signing.** Unsigned builds carry the operating system's warning, and someone who downloads one
   accepts that. Notarization and code-signing certificates cost money every year, so they wait until the
   audience makes them worth it. macOS still needs the ad-hoc signature described above.
@@ -368,80 +369,45 @@ guessability estimate.
 
 ## Release checklist
 
-1. `npm run ui:smoke` in `frontend/` — the built bundle loads and routes. Cheap, and the one check
-   nothing else in the pipeline performs (see `CONTRIBUTING.md` → *The smoke lane*).
-   If a page pictured in `docs/images/` has changed visibly since the last capture, also run
-   `npm run screenshots` and review the new images. Not on every release: the demo ledger dates its rows
-   from the day it loads, so each capture differs in pixels even when no page changed.
-   If `npm run ui:stress` has not been run since the last release, run it and compare its report with
-   the figures in `scale-and-limits.md` → *Many sessions on one server*. It runs here rather than in CI,
-   whose machines are too small for its figures to mean anything.
-   If the vault's cryptography has not been reviewed in the past year, review it
-   (*Reviewing the vault's cryptography*) and update its date.
-2. `release.py --set-version X.Y.Z`, commit.
-3. `release.py --check` — version declarations agree, tree clean.
-4. **`CHANGELOG.md` updates:**
-   - Rename the `## [Unreleased]` heading to `## [X.Y.Z] - YYYY-MM-DD` and open a fresh empty
-     `[Unreleased]` above it. The release date enters here and nowhere else, which is why this is a
-     rename rather than a placeholder filled in later — the file is never in a wrong state.
-   - Update the link definitions at the foot of the file to match.
-   - Consider reviewing the commits since the last release (`git log --oneline vPREV..HEAD`) for any
-     that should be mentioned and are not.
-   - Commit:
+Two scripts do the mechanical steps and stop to ask at each decision. Both take `--dry-run`, and both are run
+with `backend/venv/bin/python`.
 
-     ```bash
-     git add CHANGELOG.md 
-     git commit -m "CHANGELOG updates for vX.Y.Z"
-     git push
-     ```
+1. **Do the checks CI does not.** `start_release.py` asks about each, and can run the first.
+   - `npm run ui:smoke` in `frontend/`: the built bundle loads and routes. Cheap, and the one check
+     nothing else in the pipeline performs (see `CONTRIBUTING.md` → *The smoke lane*).
+   - `npm run screenshots`, then a review of the new images, if a page pictured in `docs/images/` has changed
+     visibly since the last capture. Not on every release: the demo ledger dates its rows from the day it
+     loads, so each capture differs in pixels even when no page changed.
+   - `npm run ui:stress`, if it has not been run since the last release, comparing its report with the figures in
+     `scale-and-limits.md` → *Many sessions on one server*. It runs here rather than in CI, whose machines are too
+     small for its figures to mean anything.
+   - The vault's cryptography, if it has not been reviewed in the past year
+     (*Reviewing the vault's cryptography*). The script reads the date there.
+2. **Bring `[Unreleased]` in `CHANGELOG.md` up to date**, then commit and push. The script shows it beside the
+   commits since the last release.
+3. **`scripts/start_release.py X.Y.Z`** starts from a clean `main` that matches GitHub. It sets the version, moves
+   the `[Unreleased]` entries under the version and today's date, and shows the diff. On a yes it commits, tags
+   `vX.Y.Z` and pushes both, which starts the Release workflow. Stopped before the commit, it puts every file back.
 
-5. Tag `vX.Y.Z` on the release commit and push the tag. Pushing the branch does not push its tags, and
-   the tag push is what starts the Release workflow, which builds all five artifacts:
-
-   ```bash
-   git tag vX.Y.Z
-   git push origin vX.Y.Z
-   gh run list -w release.yml -L 1        # the run the push started; its id is <run-id> in step 6
-   ```
-
-   To move a tag to a later commit — a fix landed after tagging — delete it locally and on GitHub,
-   then tag and push again; the new push starts a fresh run. Only before the release is published:
-   once it is, its downloads and container image belong to the commit the tag named.
+   If the build needs a fix, commit and push it, then move the tag to it. The new push starts a fresh run. Only
+   before the release is published: once it is, its downloads and container image belong to the commit the tag
+   named.
 
    ```bash
    git tag -d vX.Y.Z
    git push origin :refs/tags/vX.Y.Z
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
    ```
 
-6. Write the GitHub Release and **attach four of the five artifacts and their `.sha256` files** — every
-   one but `luma-macos-x64`, which is built and not published — along with `docker-compose.yml` from
-   the tagged tree. Nothing is downloadable until this happens, and it has to happen before the run's
-   artifacts expire (the date is on the run page). With `gh`, where `<run-id>` is the tag's Release run:
-
-   ```bash
-   gh run download <run-id> -D dl          # unpacks each artifact into dl/luma-<slug>/
-   git show vX.Y.Z:docker-compose.yml > docker-compose.yml
-   git show vX.Y.Z:CHANGELOG.md | awk -v v="X.Y.Z" '
-     index($0, "## [" v "]") == 1 {f=1; next}
-     /^## \[/ || /^\[[^]]+\]: / {f=0}
-     !f {next}
-     /^$/ {if (n) b++; next}
-     /^  +[^ -]/ && n && !b {sub(/^ +/, ""); line = line " " $0; next}
-     {if (n) print line; while (b) {print ""; b--} line = $0; n=1}
-     END {if (n) print line}' > notes.md
-   gh release create vX.Y.Z --verify-tag --draft --title "Luma X.Y.Z" --notes-file notes.md \
-     dl/luma-linux-x64/* dl/luma-linux-arm64/* dl/luma-windows-x64/* dl/luma-macos-arm64/* \
-     docker-compose.yml
-   ```
-
-   The notes are the release's section of `CHANGELOG.md`, read from the tagged tree like the compose
-   file, so these run from any directory inside the checkout. The `awk` joins each bullet's wrapped
-   lines, since the Releases page shows a line break wherever the file has one. `--draft` leaves it
-   unpublished for a look on the Releases page; **Publish release** there finishes it. From the browser
-   instead, the run page's **Artifacts** list downloads each as a wrapper zip: attach the archive and
-   `.sha256` from inside it, not the wrapper.
-7. Publishing the release starts the *Container image* workflow. Check that it finished, since the
-   compose file just attached pulls what it pushes.
+4. **`scripts/stage_release.py X.Y.Z`**, once the build has finished and before its artifacts expire (the date is
+   on the run page). It downloads the build of the tagged commit into `release/`, checks each archive against its
+   checksum, and creates a draft release with every platform but `luma-macos-x64`, which is built and not
+   published. The notes are the release's section of `CHANGELOG.md` and the compose file comes from the tag. It
+   needs `gh` signed in with permission to write releases.
+5. **Look the draft over on the Releases page and press Publish release.** Nothing is downloadable until then.
+6. **Check that the *Container image* workflow finished.** Publishing starts it, and the compose file attached to
+   the release pulls what it pushes.
 
 ## Repository settings
 
@@ -458,7 +424,7 @@ to keep the other in step.
 - **Private vulnerability reporting stays enabled**, because `SECURITY.md` and the issue form's contact
   link send reporters there rather than to a public issue.
 - **Releases are immutable.** Once a release is published, its tag cannot be moved or deleted and its
-  assets cannot be replaced or removed; its title and notes stay editable. The draft in step 6 of the
+  assets cannot be replaced or removed; its title and notes stay editable. The draft in step 4 of the
   release checklist is the last point at which a release can be corrected, and a mistake found after
   publishing is fixed by a new version. A workflow cannot attach anything to a release once it is
   published, so one that needs to must do it before then.
