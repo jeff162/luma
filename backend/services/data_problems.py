@@ -266,9 +266,9 @@ def report_by_hand(conn, kind: str, *, txn_id: str | None = None, provider_id: s
         try:
             expected_date = date.fromisoformat(expected_date or "").isoformat()
         except ValueError:
-            raise ProblemError("Enter the right date.") from None
+            raise ProblemError("Enter the correct date.") from None
     if kind == KIND_AMOUNT and expected_amount is None:
-        raise ProblemError("Enter the right amount.")
+        raise ProblemError("Enter the correct amount.")
     row = _row_for(conn, txn_id=txn_id, provider_id=provider_id)
     if not row["source_id"]:
         raise ProblemError("Only a transaction that came from a connection or a saved file source can be reported.")
@@ -564,14 +564,14 @@ def report_by_ids(conn, kind: str, text: str) -> list[str]:
             if kind != KIND_EXTRA:
                 split = _id_and_value(line)
                 if not split:
-                    raise ProblemError("Enter the transaction id and the right date, such as 2026-03-04."
+                    raise ProblemError("Enter the transaction id and the correct date, such as 2026-03-04."
                                        if kind == KIND_DATE else
-                                       "Enter the transaction id and the right amount, such as 42.17.")
+                                       "Enter the transaction id and the correct amount, such as 42.17.")
                 provider_id, value = split
             expected_amount = None
             if kind == KIND_AMOUNT:
                 if not re.fullmatch(r"\d+(\.\d{1,2})?", value):
-                    raise ProblemError("Enter the right amount as digits only, such as 1042.17.")
+                    raise ProblemError("Enter the correct amount as digits only, such as 1042.17.")
                 expected_amount = math.copysign(float(value), _row_for(conn, provider_id=provider_id)["amount"])
             problem_ids.append(report_by_hand(
                 conn, kind, provider_id=provider_id, expected_date=value if kind == KIND_DATE else None,
@@ -707,7 +707,7 @@ def correct_in_ledger(conn, problem_id: str, entry_id: str) -> None:
         update_from_source(conn, problem_id, entry_id)
         return
     if _has_right_value(entry, row):
-        raise ProblemError("The ledger already has the right value.")
+        raise ProblemError("The ledger already has the correct value.")
     amount, day, source = row["amount"], row["date"], row["date_source"]
     if problem["kind"] == KIND_AMOUNT:
         if blocked := _amount_blocked(conn, row):

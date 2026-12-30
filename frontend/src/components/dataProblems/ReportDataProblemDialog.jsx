@@ -14,8 +14,8 @@ import { AppDialog, Button, FormLabel, Input, SegmentedToggle, getFormControlSty
 
 const ID_LINES = {
   extra: { label: 'The provider’s transaction ids, one a line', example: 'TRN-1234' },
-  wrong_date: { label: 'One a line: the provider’s transaction id, then the right date', example: 'TRN-1234 2026-03-04' },
-  wrong_amount: { label: 'One a line: the provider’s transaction id, then the right amount without a sign', example: 'TRN-1234 42.17' },
+  wrong_date: { label: 'One a line: the provider’s transaction id, then the correct date', example: 'TRN-1234 2026-03-04' },
+  wrong_amount: { label: 'One a line: the provider’s transaction id, then the correct amount without a sign', example: 'TRN-1234 42.17' },
 }
 
 /*
@@ -111,16 +111,16 @@ export default function ReportDataProblemDialog({ txn = null, onListed, onClose 
         )}
         {txn && kind === 'wrong_date' ? (
           <div>
-            <FormLabel htmlFor="data-problem-date">Right date</FormLabel>
+            <FormLabel htmlFor="data-problem-date">Correct date</FormLabel>
             <input id="data-problem-date" type="date" value={rightDate} onChange={e => setRightDate(e.target.value)} style={getFormControlStyle()} />
           </div>
         ) : null}
         {txn && kind === 'wrong_amount' ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <SegmentedToggle value={direction} onChange={setDirection} options={DIRECTIONS} ariaLabel="Direction" />
-            <Input value={magnitude} onChange={setMagnitude} inputMode="decimal" aria-label="Right amount" style={{ width: 120, textAlign: 'right' }} />
+            <Input value={magnitude} onChange={setMagnitude} inputMode="decimal" aria-label="Correct amount" style={{ width: 120, textAlign: 'right' }} />
             <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>
-              {amount === null ? 'Enter the right amount' : `Right amount: ${formatTransactionAmount(amount)}`}
+              {amount === null ? 'Enter the correct amount' : `Correct amount: ${formatTransactionAmount(amount)}`}
             </span>
           </div>
         ) : null}

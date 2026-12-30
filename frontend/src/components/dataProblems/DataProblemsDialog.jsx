@@ -80,8 +80,8 @@ function ProblemTransaction({ problem, entry, busy, onRemove, onDismiss, onCorre
     <div style={{ display: 'grid', gap: 4, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
       <ValueRow label={{ extra: 'Extra', missing: 'Missing' }[problem.kind] || 'Received'} values={entry} />
       {entry.beside ? <ValueRow label="Real" values={entry.beside} /> : null}
-      {entry.expected_date ? <ValueRow label="Right" values={{ date: entry.expected_date }} /> : null}
-      {entry.expected_amount != null ? <ValueRow label="Right" values={{ amount: entry.expected_amount }} /> : null}
+      {entry.expected_date ? <ValueRow label="Correct" values={{ date: entry.expected_date }} /> : null}
+      {entry.expected_amount != null ? <ValueRow label="Correct" values={{ amount: entry.expected_amount }} /> : null}
       {sentDiffers ? <ValueRow label="Now sent" values={entry.sent} /> : null}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', fontSize: 12, color: 'var(--muted)' }}>
         {[entry.account_name, ledgerNote, result].filter(Boolean).map(text => <span key={text}>{text}</span>)}
@@ -94,7 +94,7 @@ function ProblemTransaction({ problem, entry, busy, onRemove, onDismiss, onCorre
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 2 }}>
         {entry.can_correct && !entry.correct_blocked ? (
           <Button size="compact" variant="secondary" disabled={busy} onClick={onCorrect}
-            title="Gives the transaction the right value">Correct in ledger</Button>
+            title="Gives the transaction the correct value">Correct in ledger</Button>
         ) : null}
         {entry.can_update ? (
           <Button size="compact" variant="secondary" disabled={busy} onClick={onUpdate}
@@ -310,7 +310,7 @@ export default function DataProblemsDialog({ onClose }) {
     check: p => act(() => withVaultOpen(() => api.checkDataProblem(p.id)), result => {
       const now = result.problems.find(other => other.id === p.id)
       if (!now) return null
-      if (now.status === 'fixed') return 'The source now sends the right data.'
+      if (now.status === 'fixed') return 'The source now sends the correct data.'
       return now.transactions.every(e => e.result === 'unknown')
         ? 'The provider’s answer did not cover these transactions, so nothing could be concluded.'
         : 'Checked. The result is shown with each transaction.'

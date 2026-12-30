@@ -37,7 +37,7 @@ const LEDGER_DONE = { extra: 'removed', missing: 'added', wrong_date: 'corrected
 // Where the ledger stands, which does not wait for the source.
 export function ledgerStatusOf(problem) {
   const left = problem.transactions.filter(entry => !entry.ledger_right).length
-  return left ? { label: `${left} to resolve`, tone: 'warning' } : { label: LEDGER_DONE[problem.kind] || 'right', tone: 'success' }
+  return left ? { label: `${left} to resolve`, tone: 'warning' } : { label: LEDGER_DONE[problem.kind] || 'correct', tone: 'success' }
 }
 
 // What the last check said about one transaction, or null before any check.

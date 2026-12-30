@@ -4067,8 +4067,8 @@ export const HELP_TOPICS = [
         <p>
           A connection or a file sometimes carries wrong data, such as a second copy of a deposit with a
           garbled amount, or a charge with the wrong date. <strong>Data problems</strong> on the Import page
-          keeps track of each one until the source is right. Resolving one has two
-          separate parts, and each problem shows where both stand: making the ledger right, and getting the source to
+          keeps track of each one until the source is correct. Resolving one has two
+          separate parts, and each problem shows where both stand: making the ledger correct, and getting the source to
           fix its data.
         </p>
         <h4>How a problem gets listed</h4>
@@ -4081,12 +4081,12 @@ export const HELP_TOPICS = [
           </li>
           <li>
             <strong>Report a data problem&hellip;</strong> in a transaction&apos;s right-click menu, or under
-            Origin in its details, adds any other, with the right date or amount.
+            Origin in its details, adds any other, with the correct date or amount.
             Once a transaction is listed, its details show the problem&apos;s status there instead.
           </li>
           <li>
             <strong>Add by id&hellip;</strong> takes the provider&apos;s ids, one a line, each followed by the
-            right date or amount where one is wrong. It adds several at once, and reaches a transaction that was
+            correct date or amount where one is wrong. It adds several at once, and reaches a transaction that was
             set aside as a duplicate and is not in the ledger.
           </li>
         </ul>
@@ -4126,7 +4126,7 @@ export const HELP_TOPICS = [
         <p>
           A connection&apos;s problems are checked after a sync, about once a day, and with <strong>Check
           now</strong>. The provider is asked for the same transactions again, so a problem is only marked fixed
-          when its data is right, whatever the provider has said. <strong>Said to be fixed</strong> records the
+          when its data is correct, whatever the provider has said. <strong>Said to be fixed</strong> records the
           claim, and Tasks reports it if the next check finds the data still wrong. A file cannot be checked, so
           its problems are closed by hand.
         </p>
@@ -4140,16 +4140,16 @@ export const HELP_TOPICS = [
             Trash is emptied, unless the provider changes it. Restoring it lets it back in.
           </li>
           <li>
-            <strong>Correct in ledger</strong> gives a transaction its right date or amount, without waiting for the
+            <strong>Correct in ledger</strong> gives a transaction its correct date or amount, without waiting for the
             source. The amount of a split or reimbursable transaction cannot change until its parts are undone.
           </li>
           <li>
             <strong>Use the values now sent</strong> appears when the provider sends values that are neither the wrong
-            ones nor the right ones.
+            ones nor the correct ones.
           </li>
           <li>
             <strong>Dismiss</strong> takes a transaction off the list for good, with the ledger as it is. Data
-            validation does not raise it again either. Once the ledger is right it is no longer offered, and the
+            validation does not raise it again either. Once the ledger is correct it is no longer offered, and the
             transaction stays listed until <strong>Close&hellip;</strong>, for following up with the source.
           </li>
           <li>
